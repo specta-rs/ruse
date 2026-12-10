@@ -406,6 +406,30 @@ fn request_body(part: &PartMeta, types: &Types) -> Result<Value, Error> {
 }
 
 fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
+    for meta in endpoint.responses().iter().chain(endpoint.errors()) {
+        let reserved = match meta.status() {
+            StatusCode::BAD_REQUEST => {
+                Some("400 is always the DecodeError response, so it cannot also be declared")
+            }
+            StatusCode::UNSUPPORTED_MEDIA_TYPE if endpoint.input().payload().body().is_some() => {
+                Some(
+                    "415 is always the unsupported media type response for an endpoint with a payload",
+                )
+            }
+            _ => None,
+        };
+        if let Some(reason) = reserved {
+            return Err(Error::UnsupportedType {
+                message: format!(
+                    "`{} {}` declares status {}: {reason}",
+                    endpoint.method().as_str(),
+                    endpoint.path(),
+                    meta.status().as_u16()
+                ),
+            });
+        }
+    }
+
     let mut responses: BTreeMap<String, Value> = BTreeMap::new();
     for meta in endpoint.responses() {
         responses.insert(status_key(meta.status()), response(meta, types)?);

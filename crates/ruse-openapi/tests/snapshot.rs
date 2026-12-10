@@ -141,6 +141,7 @@ fn parameter_names_follow_serde_renames() {
     #[derive(Deserialize, Type)]
     struct RenamedPath {
         #[serde(rename = "user-id")]
+        #[allow(dead_code)]
         user_id: u32,
     }
 

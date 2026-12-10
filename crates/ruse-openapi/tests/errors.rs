@@ -79,3 +79,51 @@ fn an_invalid_router_is_rejected() {
         other => panic!("expected a validation error, got {other:?}"),
     }
 }
+
+#[derive(serde::Serialize, specta::Type)]
+struct Problem;
+
+#[derive(serde::Deserialize, specta::Type)]
+struct Body;
+
+async fn problem_handler(
+    _request: Request<Input<()>>,
+) -> Result<Responses<()>, ruse::Errors<(Problem,)>> {
+    Err(ruse::Errors::new(Problem))
+}
+
+async fn payload_problem_handler(
+    _request: Request<Input<(), (), (), Body>>,
+) -> Result<Responses<()>, ruse::Errors<(Problem,)>> {
+    Err(ruse::Errors::new(Problem))
+}
+
+#[test]
+fn reserved_statuses_cannot_be_declared() {
+    let bad_request = Router::new().with(
+        Endpoint::get("bad400", "/bad")
+            .errors((Response::bad_request::<Problem>(),))
+            .handle(problem_handler),
+    );
+    match generate(&bad_request, Info::new("Basic", "0.1.0")) {
+        Err(Error::UnsupportedType { message }) => {
+            assert!(message.contains("400"), "{message}");
+        }
+        other => panic!("expected a reserved status error, got {other:?}"),
+    }
+
+    let unsupported_media_type = Router::new().with(
+        Endpoint::post("bad415", "/bad")
+            .payload(ruse::Payload::json::<Body>())
+            .errors((Response::status::<Problem>(
+                ruse::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),))
+            .handle(payload_problem_handler),
+    );
+    match generate(&unsupported_media_type, Info::new("Basic", "0.1.0")) {
+        Err(Error::UnsupportedType { message }) => {
+            assert!(message.contains("415"), "{message}");
+        }
+        other => panic!("expected a reserved status error, got {other:?}"),
+    }
+}
