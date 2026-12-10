@@ -18,7 +18,7 @@ http-body-util.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 specta = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
