@@ -102,10 +102,11 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
 /// Registers every type the endpoint mentions in `types`.
 fn register_types(endpoint: &ErasedEndpoint, types: &mut Types) {
     let input = endpoint.input();
-    for part in [input.path(), input.query(), input.headers()] {
-        if let Some(body) = part {
-            body.register(types);
-        }
+    for body in [input.path(), input.query(), input.headers()]
+        .into_iter()
+        .flatten()
+    {
+        body.register(types);
     }
     if let Some(payload) = input.payload() {
         payload.body().register(types);
