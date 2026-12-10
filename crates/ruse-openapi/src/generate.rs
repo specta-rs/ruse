@@ -1,9 +1,6 @@
 //! Turning a router into an `OpenAPI` document.
 
-use std::{
-    any::TypeId,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use ruse::{
     Annotation, Annotations, ErasedEndpoint, Method, PayloadMeta, ResponseMeta, Router, StatusCode,
@@ -471,9 +468,7 @@ fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {
         }
     }
 
-    let body_is_empty =
-        meta.status() == StatusCode::NO_CONTENT || meta.body().type_id() == TypeId::of::<()>();
-    if !body_is_empty {
+    if meta.has_body() {
         let body = meta.body();
         response.insert(
             "content".into(),

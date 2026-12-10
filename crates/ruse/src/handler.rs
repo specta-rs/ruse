@@ -1,4 +1,4 @@
-use std::{any::TypeId, fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
+use std::{fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
 
 use http::StatusCode;
 
@@ -179,12 +179,7 @@ impl RawResponse {
 /// Encodes a declared response, returning a `500` if the body won't serialize.
 fn encode_response(meta: &ResponseMeta, value: &(dyn std::any::Any + Send)) -> RawResponse {
     let mut headers = (meta.header_encoder)(value);
-    let empty_status =
-        meta.status == StatusCode::NO_CONTENT || meta.status == StatusCode::NOT_MODIFIED;
-    let unit_body = meta.body.type_id() == TypeId::of::<()>();
-    let body = if empty_status || unit_body {
-        Vec::new()
-    } else {
+    let body = if meta.has_body() {
         match meta.body.encode(value) {
             Some(Ok(body)) => {
                 headers.push(("content-type".to_owned(), "application/json".to_owned()));
@@ -192,6 +187,8 @@ fn encode_response(meta: &ResponseMeta, value: &(dyn std::any::Any + Send)) -> R
             }
             Some(Err(_)) | None => return RawResponse::new(StatusCode::INTERNAL_SERVER_ERROR),
         }
+    } else {
+        Vec::new()
     };
     RawResponse {
         status: meta.status,

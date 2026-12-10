@@ -166,6 +166,15 @@ impl ResponseMeta {
     pub const fn annotations(self) -> Annotations {
         self.annotations
     }
+
+    /// Whether the response carries a JSON body.
+    ///
+    /// `204` and `304` responses never do, and neither does a `()` body.
+    pub fn has_body(self) -> bool {
+        self.status != StatusCode::NO_CONTENT
+            && self.status != StatusCode::NOT_MODIFIED
+            && self.body.type_id() != TypeId::of::<()>()
+    }
 }
 
 /// Maps a tuple of response body types to the tuple of declarations for those
