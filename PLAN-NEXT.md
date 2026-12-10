@@ -77,7 +77,8 @@ Effect 4). Nothing here starts until the MVP is done.
 - [ ] `.on_decode_error(fn)` replaces the default `400` at endpoint, group or
   router scope, for example with a `422 ValidationError`. OpenAPI shows the
   replacement.
-- [ ] Middleware errors are added to each endpoint's error union.
+- [ ] Middleware errors are added to each endpoint's error union (their IDs
+  join the endpoint's `L::IDS`).
 
 ## 3. Composition
 - [ ] `Group::new(id)`:
