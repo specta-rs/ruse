@@ -28,7 +28,7 @@ pub use annotation::{Annotation, Annotations};
 pub use body::{BodyList, BodyMeta, PartMeta, ResponseList, ResponseMeta};
 pub use codec::{DecodeError, DecodeLocation};
 pub use endpoint::Endpoint;
-pub use handler::{ErasedEndpoint, Handler, Request};
+pub use handler::{ErasedEndpoint, Request};
 pub use http::StatusCode;
 pub use input::{Input, InputMeta, InputType};
 pub use method::Method;

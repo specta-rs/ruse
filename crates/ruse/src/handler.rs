@@ -57,40 +57,6 @@ impl<In: InputType> fmt::Debug for Request<In> {
     }
 }
 
-/// A handler for an endpoint.
-///
-/// This is implemented automatically for any
-/// `Fn(Request<In>) -> impl Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static`
-/// that is itself `Send + Sync + 'static`. Plain async functions and closures
-/// both qualify.
-///
-/// The compiler uses this bound to reject a handler whose signature doesn't
-/// match its endpoint, or whose result mentions a response or error type the
-/// endpoint didn't declare.
-pub trait Handler<In: InputType, Out, Err>: Send + Sync + 'static {
-    /// Calls the handler, boxing its future.
-    #[allow(clippy::type_complexity)]
-    fn handle(
-        &self,
-        request: Request<In>,
-    ) -> Pin<Box<dyn Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static>>;
-}
-
-impl<F, Fut, In, Out, Err> Handler<In, Out, Err> for F
-where
-    In: InputType,
-    F: Fn(Request<In>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static,
-{
-    #[allow(clippy::type_complexity)]
-    fn handle(
-        &self,
-        request: Request<In>,
-    ) -> Pin<Box<dyn Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static>> {
-        Box::pin(self(request))
-    }
-}
-
 /// An endpoint with its handler attached and its types erased.
 ///
 /// This is what [`Endpoint::handle`](crate::Endpoint::handle) returns and what
@@ -100,46 +66,25 @@ pub struct ErasedEndpoint {
     method: Method,
     id: &'static str,
     path: &'static str,
-    input: InputMeta,
-    responses: Vec<ResponseMeta>,
-    errors: Vec<ResponseMeta>,
     annotations: Annotations,
     handler: Arc<dyn ErasedHandler>,
 }
 
 impl ErasedEndpoint {
-    #[allow(clippy::too_many_arguments, clippy::large_types_passed_by_value)]
-    pub(crate) fn new<F, In, Out, Err>(
+    #[allow(clippy::large_types_passed_by_value)]
+    pub(crate) fn new(
         method: Method,
         id: &'static str,
         path: &'static str,
-        input: InputMeta,
-        responses: Vec<ResponseMeta>,
-        errors: Vec<ResponseMeta>,
         annotations: Annotations,
-        handler: F,
-    ) -> Self
-    where
-        F: Handler<In, Out, Err>,
-        In: InputType + 'static,
-        Out: 'static,
-        Err: 'static,
-    {
+        handler: Arc<dyn ErasedHandler>,
+    ) -> Self {
         Self {
             method,
             id,
             path,
-            input,
-            responses: responses.clone(),
-            errors: errors.clone(),
             annotations,
-            handler: Arc::new(HandlerAdapter {
-                handler,
-                input,
-                responses,
-                errors,
-                _marker: PhantomData,
-            }),
+            handler,
         }
     }
 
@@ -162,17 +107,17 @@ impl ErasedEndpoint {
 
     /// The request parts' runtime metadata.
     pub fn input(&self) -> InputMeta {
-        self.input
+        self.handler.input()
     }
 
     /// The declared success responses.
     pub fn responses(&self) -> &[ResponseMeta] {
-        &self.responses
+        self.handler.responses()
     }
 
     /// The declared errors.
     pub fn errors(&self) -> &[ResponseMeta] {
-        &self.errors
+        self.handler.errors()
     }
 
     /// The endpoint's annotations.
@@ -192,9 +137,9 @@ impl fmt::Debug for ErasedEndpoint {
             .field("method", &self.method)
             .field("id", &self.id)
             .field("path", &self.path)
-            .field("input", &self.input)
-            .field("responses", &self.responses)
-            .field("errors", &self.errors)
+            .field("input", &self.input())
+            .field("responses", &self.responses())
+            .field("errors", &self.errors())
             .field("annotations", &self.annotations)
             .finish_non_exhaustive()
     }
@@ -287,25 +232,44 @@ fn is_json_content_type(value: &str) -> bool {
 }
 
 /// A type-erased handler the router can call.
-trait ErasedHandler: Send + Sync + 'static {
+pub(crate) trait ErasedHandler: Send + Sync + 'static {
+    fn input(&self) -> InputMeta;
+
+    fn responses(&self) -> &[ResponseMeta];
+
+    fn errors(&self) -> &[ResponseMeta];
+
     fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<RawResponse>;
 }
 
-struct HandlerAdapter<F, In, Out, Err> {
-    handler: F,
-    input: InputMeta,
-    responses: Vec<ResponseMeta>,
-    errors: Vec<ResponseMeta>,
-    _marker: PhantomData<fn(In) -> (Out, Err)>,
+pub(crate) struct HandlerAdapter<F, In, Out, Err> {
+    pub(crate) handler: F,
+    pub(crate) input: InputMeta,
+    pub(crate) responses: Vec<ResponseMeta>,
+    pub(crate) errors: Vec<ResponseMeta>,
+    pub(crate) _marker: PhantomData<fn(In) -> (Out, Err)>,
 }
 
-impl<F, In, Out, Err> ErasedHandler for HandlerAdapter<F, In, Out, Err>
+impl<F, Fut, In, Out, Err> ErasedHandler for HandlerAdapter<F, In, Out, Err>
 where
-    F: Handler<In, Out, Err>,
+    F: Fn(Request<In>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static,
     In: InputType + 'static,
     Out: 'static,
     Err: 'static,
 {
+    fn input(&self) -> InputMeta {
+        self.input
+    }
+
+    fn responses(&self) -> &[ResponseMeta] {
+        &self.responses
+    }
+
+    fn errors(&self) -> &[ResponseMeta] {
+        &self.errors
+    }
+
     fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<RawResponse> {
         Box::pin(async move {
             let has_payload = self.input.payload().body().is_some();
@@ -356,7 +320,7 @@ where
             };
 
             let request = Request::new(path, query, headers, payload);
-            match self.handler.handle(request).await {
+            match (self.handler)(request).await {
                 Ok(responses) => {
                     let (value, index) = responses.into_parts();
                     match self.responses.get(index) {

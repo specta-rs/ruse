@@ -1,14 +1,15 @@
-use std::fmt;
+use std::{fmt, future::Future, marker::PhantomData, sync::Arc};
 
 use specta::Type;
 
 use crate::{
     annotation::{Annotation, Annotations},
     body::{BodyList, ResponseList},
-    handler::{ErasedEndpoint, Handler},
+    handler::{ErasedEndpoint, HandlerAdapter, Request},
     input::{Input, InputType},
     method::Method,
     payload::Payload,
+    union::{Errors, Responses},
 };
 
 /// A typed endpoint definition.
@@ -243,19 +244,23 @@ where
     /// The handler must be
     /// `Fn(Request<In>) -> impl Future<Output = Result<Responses<Out>, Errors<Err>>>`.
     /// Plain async functions and closures both satisfy it.
-    pub fn handle<F>(self, handler: F) -> ErasedEndpoint
+    pub fn handle<F, Fut>(self, handler: F) -> ErasedEndpoint
     where
-        F: Handler<In, Out, Err>,
+        F: Fn(Request<In>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static,
     {
         ErasedEndpoint::new(
             self.method,
             self.id,
             self.path,
-            self.input.metadata(),
-            self.responses.metas(),
-            self.errors.metas(),
             self.annotations,
-            handler,
+            Arc::new(HandlerAdapter {
+                handler,
+                input: self.input.metadata(),
+                responses: self.responses.metas(),
+                errors: self.errors.metas(),
+                _marker: PhantomData,
+            }),
         )
     }
 }
