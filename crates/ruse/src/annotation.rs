@@ -52,11 +52,6 @@ impl Annotation {
         }
     }
 
-    /// The marker type's [`TypeId`].
-    pub const fn key(self) -> TypeId {
-        self.key
-    }
-
     /// The value if this is a string annotation.
     pub const fn as_str(self) -> Option<&'static str> {
         match self.value {
@@ -121,16 +116,6 @@ impl Annotations {
     /// Iterates over the annotations in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = &Annotation> {
         self.items[..self.len].iter().filter_map(Option::as_ref)
-    }
-
-    /// The number of annotations.
-    pub const fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Whether there are no annotations.
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
     }
 }
 
