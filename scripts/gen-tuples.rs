@@ -78,7 +78,7 @@ fn generate() -> String {
         "use specta::Type;",
         "",
         "use crate::{",
-        "    body::{BodyList, BodyMeta, ResponseList, ResponseMeta},",
+        "    body::{BodyList, ResponseList, ResponseMeta},",
         "    response::Response,",
         "    union::{Contains, Here, There},",
         "};",
@@ -100,12 +100,8 @@ fn generate() -> String {
             out.push_str(&format!("    A{i}: Type + 'static,\n"));
         }
         out.push_str("{\n");
-        out.push_str(&format!("    type Responses = {responses};\n\n"));
-        out.push_str("    const BODIES: &'static [BodyMeta] = &[\n");
-        for i in 0..n {
-            out.push_str(&format!("        BodyMeta::of::<A{i}>(),\n"));
-        }
-        out.push_str("    ];\n}\n\n");
+        out.push_str(&format!("    type Responses = {responses};\n"));
+        out.push_str("}\n\n");
 
         out.push_str(&format!(
             "impl<{params}> ResponseList for {responses}\nwhere\n"
@@ -115,15 +111,15 @@ fn generate() -> String {
         }
         out.push_str("{\n");
         out.push_str(&format!("    type Bodies = {tuple};\n\n"));
-        out.push_str("    #[allow(clippy::vec_init_then_push)]\n");
         out.push_str("    fn metas(&self) -> Vec<ResponseMeta> {\n");
-        out.push_str(&format!(
-            "        let mut metas = Vec::with_capacity({n});\n"
-        ));
+        out.push_str("        vec![");
         for i in 0..n {
-            out.push_str(&format!("        metas.push(self.{i}.meta());\n"));
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("self.{i}.meta()"));
         }
-        out.push_str("        metas\n    }\n}\n\n");
+        out.push_str("]\n    }\n}\n\n");
 
         for position in 0..n {
             out.push_str(&format!(

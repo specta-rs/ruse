@@ -183,15 +183,10 @@ pub trait BodyList {
     /// The tuple of [`Response`](crate::Response) declarations matching these
     /// bodies.
     type Responses: ResponseList + Copy;
-
-    /// The body types in declaration order.
-    const BODIES: &'static [BodyMeta];
 }
 
 impl BodyList for () {
     type Responses = ();
-
-    const BODIES: &'static [BodyMeta] = &[];
 }
 
 /// Maps a tuple of [`Response`](crate::Response) declarations to the tuple of
