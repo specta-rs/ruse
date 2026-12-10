@@ -106,7 +106,7 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
 fn register_types(endpoint: &ErasedEndpoint, types: &mut Types) {
     let input = endpoint.input();
     for part in [input.path(), input.query(), input.headers()] {
-        if let Some(body) = part.body() {
+        if let Some(body) = part {
             body.register(types);
         }
     }
@@ -115,7 +115,7 @@ fn register_types(endpoint: &ErasedEndpoint, types: &mut Types) {
     }
     for meta in endpoint.responses().iter().chain(endpoint.errors()) {
         meta.body().register(types);
-        if let Some(headers) = meta.headers().body() {
+        if let Some(headers) = meta.headers() {
             headers.register(types);
         }
     }
@@ -301,7 +301,7 @@ fn parameters(endpoint: &ErasedEndpoint, types: &Types) -> Result<Vec<Value>, Er
     let input = endpoint.input();
     let mut parameters = Vec::new();
 
-    if let Some(body) = input.path().body() {
+    if let Some(body) = input.path() {
         let fields = schema::struct_fields(&schema::data_type_of(body), types)?;
         for name in path_params(endpoint.path()) {
             let Some(field) = fields
@@ -315,7 +315,7 @@ fn parameters(endpoint: &ErasedEndpoint, types: &Types) -> Result<Vec<Value>, Er
         }
     }
 
-    if let Some(body) = input.query().body() {
+    if let Some(body) = input.query() {
         for (name, field) in schema::struct_fields(&schema::data_type_of(body), types)? {
             let required = !schema::is_optional(&field);
             let mut parameter = parameter(&name, "query", &field, required, types)?;
@@ -332,7 +332,7 @@ fn parameters(endpoint: &ErasedEndpoint, types: &Types) -> Result<Vec<Value>, Er
         }
     }
 
-    if let Some(body) = input.headers().body() {
+    if let Some(body) = input.headers() {
         for (name, field) in schema::struct_fields(&schema::data_type_of(body), types)? {
             let required = !schema::is_optional(&field);
             parameters.push(parameter(
@@ -450,7 +450,7 @@ fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {
         Value::String(description(&meta.annotations()).unwrap_or("Success").into()),
     );
 
-    if let Some(headers) = meta.headers().body() {
+    if let Some(headers) = meta.headers() {
         let mut map = Map::new();
         for (name, field) in schema::struct_fields(&schema::data_type_of(headers), types)? {
             let mut header = Map::new();

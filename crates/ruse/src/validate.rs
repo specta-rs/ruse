@@ -121,7 +121,7 @@ pub(crate) fn validate(endpoints: &[ErasedEndpoint]) -> Result<(), ValidationErr
 fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
     let input = endpoint.input();
 
-    let path_fields = match input.path().body() {
+    let path_fields = match input.path() {
         Some(body) => flat_struct_fields(body, endpoint, "path")?,
         None => Vec::new(),
     };
@@ -155,10 +155,10 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
         }
     }
 
-    if let Some(body) = input.query().body() {
+    if let Some(body) = input.query() {
         flat_struct_fields(body, endpoint, "query")?;
     }
-    if let Some(body) = input.headers().body() {
+    if let Some(body) = input.headers() {
         flat_struct_fields(body, endpoint, "headers")?;
     }
 

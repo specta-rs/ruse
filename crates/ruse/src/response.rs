@@ -6,7 +6,7 @@ use specta::{Type, Types, datatype::DataType};
 
 use crate::{
     annotation::{Annotation, Annotations},
-    body::{BodyMeta, HeaderEncoder, PartMeta, ResponseMeta},
+    body::{BodyMeta, HeaderEncoder, ResponseMeta},
 };
 
 /// Gives a response body type its default status code.
@@ -37,7 +37,7 @@ pub trait HttpStatus {
 pub struct Response<A = ()> {
     status: StatusCode,
     body: BodyMeta,
-    headers: PartMeta,
+    headers: Option<BodyMeta>,
     header_encoder: HeaderEncoder,
     annotations: Annotations,
     _marker: PhantomData<fn() -> A>,
@@ -163,7 +163,7 @@ impl Response<()> {
         Response {
             status,
             body: BodyMeta::encodable::<A>(),
-            headers: PartMeta::NONE,
+            headers: None,
             header_encoder: no_headers,
             annotations: Annotations::EMPTY,
             _marker: PhantomData,
@@ -184,7 +184,7 @@ impl<A> Response<A> {
         Response {
             status: self.status,
             body: BodyMeta::encodable::<WithHeaders<A, H>>(),
-            headers: PartMeta::of::<H>(),
+            headers: Some(BodyMeta::of::<H>()),
             header_encoder: encode_headers::<A, H>,
             annotations: self.annotations,
             _marker: PhantomData,

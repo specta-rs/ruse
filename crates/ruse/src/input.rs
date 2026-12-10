@@ -3,30 +3,30 @@ use std::marker::PhantomData;
 use serde::de::DeserializeOwned;
 use specta::Type;
 
-use crate::body::{PartMeta, PayloadMeta};
+use crate::body::{BodyMeta, PayloadMeta};
 
 /// The runtime metadata of an [`Input`]'s four parts.
 #[derive(Clone, Copy, Debug)]
 pub struct InputMeta {
-    pub(crate) path: PartMeta,
-    pub(crate) query: PartMeta,
-    pub(crate) headers: PartMeta,
+    pub(crate) path: Option<BodyMeta>,
+    pub(crate) query: Option<BodyMeta>,
+    pub(crate) headers: Option<BodyMeta>,
     pub(crate) payload: Option<PayloadMeta>,
 }
 
 impl InputMeta {
-    /// The path parameters.
-    pub const fn path(self) -> PartMeta {
+    /// The path parameters, if the endpoint declares them.
+    pub const fn path(self) -> Option<BodyMeta> {
         self.path
     }
 
-    /// The query parameters.
-    pub const fn query(self) -> PartMeta {
+    /// The query parameters, if the endpoint declares them.
+    pub const fn query(self) -> Option<BodyMeta> {
         self.query
     }
 
-    /// The typed headers.
-    pub const fn headers(self) -> PartMeta {
+    /// The typed headers, if the endpoint declares them.
+    pub const fn headers(self) -> Option<BodyMeta> {
         self.headers
     }
 
@@ -50,9 +50,9 @@ impl InputMeta {
 /// `Input` is a value only so it can carry runtime metadata; users never
 /// construct it.
 pub struct Input<Path = (), Query = (), Headers = (), Payload = ()> {
-    path: PartMeta,
-    query: PartMeta,
-    headers: PartMeta,
+    path: Option<BodyMeta>,
+    query: Option<BodyMeta>,
+    headers: Option<BodyMeta>,
     payload: Option<PayloadMeta>,
     #[allow(clippy::type_complexity)]
     _marker: PhantomData<fn() -> (Path, Query, Headers, Payload)>,
@@ -61,9 +61,9 @@ pub struct Input<Path = (), Query = (), Headers = (), Payload = ()> {
 impl Input<(), (), (), ()> {
     /// An input with no parts.
     pub(crate) const EMPTY: Self = Self {
-        path: PartMeta::NONE,
-        query: PartMeta::NONE,
-        headers: PartMeta::NONE,
+        path: None,
+        query: None,
+        headers: None,
         payload: None,
         _marker: PhantomData,
     };
@@ -85,7 +85,7 @@ impl<Q, H, B> Input<(), Q, H, B> {
     /// Sets the path type.
     pub(crate) const fn with_path<P: Type + 'static>(self) -> Input<P, Q, H, B> {
         Input {
-            path: PartMeta::of::<P>(),
+            path: Some(BodyMeta::of::<P>()),
             query: self.query,
             headers: self.headers,
             payload: self.payload,
@@ -99,7 +99,7 @@ impl<P, H, B> Input<P, (), H, B> {
     pub(crate) const fn with_query<Q: Type + 'static>(self) -> Input<P, Q, H, B> {
         Input {
             path: self.path,
-            query: PartMeta::of::<Q>(),
+            query: Some(BodyMeta::of::<Q>()),
             headers: self.headers,
             payload: self.payload,
             _marker: PhantomData,
@@ -113,7 +113,7 @@ impl<P, Q, B> Input<P, Q, (), B> {
         Input {
             path: self.path,
             query: self.query,
-            headers: PartMeta::of::<H>(),
+            headers: Some(BodyMeta::of::<H>()),
             payload: self.payload,
             _marker: PhantomData,
         }

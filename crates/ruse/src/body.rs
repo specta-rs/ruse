@@ -98,32 +98,6 @@ impl fmt::Debug for BodyMeta {
     }
 }
 
-/// Runtime metadata for one request or response part.
-///
-/// A part is absent when it has no body type, which is how an endpoint with no
-/// path, query or headers is represented.
-#[derive(Clone, Copy, Debug)]
-pub struct PartMeta {
-    body: Option<BodyMeta>,
-}
-
-impl PartMeta {
-    /// An absent part.
-    pub(crate) const NONE: Self = Self { body: None };
-
-    /// A part with the body type `T`.
-    pub(crate) const fn of<T: Type + 'static>() -> Self {
-        Self {
-            body: Some(BodyMeta::of::<T>()),
-        }
-    }
-
-    /// The part's body type, if it has one.
-    pub const fn body(self) -> Option<BodyMeta> {
-        self.body
-    }
-}
-
 /// Runtime metadata for a request payload.
 ///
 /// Only payloads can carry annotations, so this is the one part that stores
@@ -167,7 +141,7 @@ impl PayloadMeta {
 #[derive(Clone, Copy, Debug)]
 pub struct ResponseMeta {
     pub(crate) status: StatusCode,
-    pub(crate) headers: PartMeta,
+    pub(crate) headers: Option<BodyMeta>,
     pub(crate) body: BodyMeta,
     pub(crate) annotations: Annotations,
     pub(crate) header_encoder: HeaderEncoder,
@@ -180,7 +154,7 @@ impl ResponseMeta {
     }
 
     /// The response's typed headers, if it declares any.
-    pub const fn headers(self) -> PartMeta {
+    pub const fn headers(self) -> Option<BodyMeta> {
         self.headers
     }
 
