@@ -10,25 +10,17 @@
 //! rustfmt --edition 2024 crates/ruse/src/union/tuples.rs
 //! ```
 
-use specta::Type;
-
 use crate::{
     body::{BodyList, ResponseList, ResponseMeta},
     response::Response,
     union::{Contains, Here, There},
 };
 
-impl<A0> BodyList for (A0,)
-where
-    A0: Type + 'static,
-{
+impl<A0> BodyList for (A0,) {
     type Responses = (Response<A0>,);
 }
 
-impl<A0> ResponseList for (Response<A0>,)
-where
-    A0: Type + 'static,
-{
+impl<A0> ResponseList for (Response<A0>,) {
     type Bodies = (A0,);
 
     fn metas(&self) -> Vec<ResponseMeta> {
@@ -38,19 +30,11 @@ where
 
 impl<A0> Contains<A0, Here> for (A0,) {}
 
-impl<A0, A1> BodyList for (A0, A1)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-{
+impl<A0, A1> BodyList for (A0, A1) {
     type Responses = (Response<A0>, Response<A1>);
 }
 
-impl<A0, A1> ResponseList for (Response<A0>, Response<A1>)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-{
+impl<A0, A1> ResponseList for (Response<A0>, Response<A1>) {
     type Bodies = (A0, A1);
 
     fn metas(&self) -> Vec<ResponseMeta> {
@@ -62,21 +46,11 @@ impl<A0, A1> Contains<A0, Here> for (A0, A1) {}
 
 impl<A0, A1> Contains<A1, There<Here>> for (A0, A1) {}
 
-impl<A0, A1, A2> BodyList for (A0, A1, A2)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-{
+impl<A0, A1, A2> BodyList for (A0, A1, A2) {
     type Responses = (Response<A0>, Response<A1>, Response<A2>);
 }
 
-impl<A0, A1, A2> ResponseList for (Response<A0>, Response<A1>, Response<A2>)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-{
+impl<A0, A1, A2> ResponseList for (Response<A0>, Response<A1>, Response<A2>) {
     type Bodies = (A0, A1, A2);
 
     fn metas(&self) -> Vec<ResponseMeta> {
@@ -90,23 +64,11 @@ impl<A0, A1, A2> Contains<A1, There<Here>> for (A0, A1, A2) {}
 
 impl<A0, A1, A2> Contains<A2, There<There<Here>>> for (A0, A1, A2) {}
 
-impl<A0, A1, A2, A3> BodyList for (A0, A1, A2, A3)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-{
+impl<A0, A1, A2, A3> BodyList for (A0, A1, A2, A3) {
     type Responses = (Response<A0>, Response<A1>, Response<A2>, Response<A3>);
 }
 
-impl<A0, A1, A2, A3> ResponseList for (Response<A0>, Response<A1>, Response<A2>, Response<A3>)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-{
+impl<A0, A1, A2, A3> ResponseList for (Response<A0>, Response<A1>, Response<A2>, Response<A3>) {
     type Bodies = (A0, A1, A2, A3);
 
     fn metas(&self) -> Vec<ResponseMeta> {
@@ -122,14 +84,7 @@ impl<A0, A1, A2, A3> Contains<A2, There<There<Here>>> for (A0, A1, A2, A3) {}
 
 impl<A0, A1, A2, A3> Contains<A3, There<There<There<Here>>>> for (A0, A1, A2, A3) {}
 
-impl<A0, A1, A2, A3, A4> BodyList for (A0, A1, A2, A3, A4)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-{
+impl<A0, A1, A2, A3, A4> BodyList for (A0, A1, A2, A3, A4) {
     type Responses = (
         Response<A0>,
         Response<A1>,
@@ -147,12 +102,6 @@ impl<A0, A1, A2, A3, A4> ResponseList
         Response<A3>,
         Response<A4>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
 {
     type Bodies = (A0, A1, A2, A3, A4);
 
@@ -177,15 +126,7 @@ impl<A0, A1, A2, A3, A4> Contains<A3, There<There<There<Here>>>> for (A0, A1, A2
 
 impl<A0, A1, A2, A3, A4> Contains<A4, There<There<There<There<Here>>>>> for (A0, A1, A2, A3, A4) {}
 
-impl<A0, A1, A2, A3, A4, A5> BodyList for (A0, A1, A2, A3, A4, A5)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-{
+impl<A0, A1, A2, A3, A4, A5> BodyList for (A0, A1, A2, A3, A4, A5) {
     type Responses = (
         Response<A0>,
         Response<A1>,
@@ -205,13 +146,6 @@ impl<A0, A1, A2, A3, A4, A5> ResponseList
         Response<A4>,
         Response<A5>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
 {
     type Bodies = (A0, A1, A2, A3, A4, A5);
 
@@ -245,16 +179,7 @@ impl<A0, A1, A2, A3, A4, A5> Contains<A5, There<There<There<There<There<Here>>>>
 {
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6> BodyList for (A0, A1, A2, A3, A4, A5, A6)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-{
+impl<A0, A1, A2, A3, A4, A5, A6> BodyList for (A0, A1, A2, A3, A4, A5, A6) {
     type Responses = (
         Response<A0>,
         Response<A1>,
@@ -276,14 +201,6 @@ impl<A0, A1, A2, A3, A4, A5, A6> ResponseList
         Response<A5>,
         Response<A6>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
 {
     type Bodies = (A0, A1, A2, A3, A4, A5, A6);
 
@@ -326,17 +243,7 @@ impl<A0, A1, A2, A3, A4, A5, A6> Contains<A6, There<There<There<There<There<Ther
 {
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-{
+impl<A0, A1, A2, A3, A4, A5, A6, A7> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7) {
     type Responses = (
         Response<A0>,
         Response<A1>,
@@ -360,15 +267,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7> ResponseList
         Response<A6>,
         Response<A7>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
 {
     type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7);
 
@@ -424,18 +322,7 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7>
 {
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-{
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {
     type Responses = (
         Response<A0>,
         Response<A1>,
@@ -461,16 +348,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> ResponseList
         Response<A7>,
         Response<A8>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
 {
     type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8);
 
@@ -537,19 +414,7 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8>
 {
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-{
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {
     type Responses = (
         Response<A0>,
         Response<A1>,
@@ -577,17 +442,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> ResponseList
         Response<A8>,
         Response<A9>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
 {
     type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9);
 
@@ -663,18 +517,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9>
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> BodyList
     for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
 {
     type Responses = (
         Response<A0>,
@@ -705,18 +547,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> ResponseList
         Response<A9>,
         Response<A10>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
 {
     type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10);
 
@@ -800,19 +630,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10>
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> BodyList
     for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
-    A11: Type + 'static,
 {
     type Responses = (
         Response<A0>,
@@ -845,19 +662,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> ResponseList
         Response<A10>,
         Response<A11>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
-    A11: Type + 'static,
 {
     type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11);
 
@@ -949,20 +753,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11>
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> BodyList
     for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
-    A11: Type + 'static,
-    A12: Type + 'static,
 {
     type Responses = (
         Response<A0>,
@@ -997,20 +787,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> ResponseList
         Response<A11>,
         Response<A12>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
-    A11: Type + 'static,
-    A12: Type + 'static,
 {
     type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12);
 
@@ -1111,21 +887,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12>
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> BodyList
     for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
-    A11: Type + 'static,
-    A12: Type + 'static,
-    A13: Type + 'static,
 {
     type Responses = (
         Response<A0>,
@@ -1162,21 +923,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> ResponseList
         Response<A12>,
         Response<A13>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
-    A11: Type + 'static,
-    A12: Type + 'static,
-    A13: Type + 'static,
 {
     type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13);
 
@@ -1307,22 +1053,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> BodyList
         A13,
         A14,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
-    A11: Type + 'static,
-    A12: Type + 'static,
-    A13: Type + 'static,
-    A14: Type + 'static,
 {
     type Responses = (
         Response<A0>,
@@ -1361,22 +1091,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> ResponseLi
         Response<A13>,
         Response<A14>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
-    A11: Type + 'static,
-    A12: Type + 'static,
-    A13: Type + 'static,
-    A14: Type + 'static,
 {
     type Bodies = (
         A0,
@@ -1785,23 +1499,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> BodyL
         A14,
         A15,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
-    A11: Type + 'static,
-    A12: Type + 'static,
-    A13: Type + 'static,
-    A14: Type + 'static,
-    A15: Type + 'static,
 {
     type Responses = (
         Response<A0>,
@@ -1842,23 +1539,6 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Respo
         Response<A14>,
         Response<A15>,
     )
-where
-    A0: Type + 'static,
-    A1: Type + 'static,
-    A2: Type + 'static,
-    A3: Type + 'static,
-    A4: Type + 'static,
-    A5: Type + 'static,
-    A6: Type + 'static,
-    A7: Type + 'static,
-    A8: Type + 'static,
-    A9: Type + 'static,
-    A10: Type + 'static,
-    A11: Type + 'static,
-    A12: Type + 'static,
-    A13: Type + 'static,
-    A14: Type + 'static,
-    A15: Type + 'static,
 {
     type Bodies = (
         A0,

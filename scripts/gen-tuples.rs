@@ -75,8 +75,6 @@ fn generate() -> String {
     out.push('\n');
 
     let imports = [
-        "use specta::Type;",
-        "",
         "use crate::{",
         "    body::{BodyList, ResponseList, ResponseMeta},",
         "    response::Response,",
@@ -95,21 +93,13 @@ fn generate() -> String {
         let tuple = plain_tuple(n);
         let responses = response_tuple(n);
 
-        out.push_str(&format!("impl<{params}> BodyList for {tuple}\nwhere\n"));
-        for i in 0..n {
-            out.push_str(&format!("    A{i}: Type + 'static,\n"));
-        }
-        out.push_str("{\n");
+        out.push_str(&format!("impl<{params}> BodyList for {tuple} {{\n"));
         out.push_str(&format!("    type Responses = {responses};\n"));
         out.push_str("}\n\n");
 
         out.push_str(&format!(
-            "impl<{params}> ResponseList for {responses}\nwhere\n"
+            "impl<{params}> ResponseList for {responses} {{\n"
         ));
-        for i in 0..n {
-            out.push_str(&format!("    A{i}: Type + 'static,\n"));
-        }
-        out.push_str("{\n");
         out.push_str(&format!("    type Bodies = {tuple};\n\n"));
         out.push_str("    fn metas(&self) -> Vec<ResponseMeta> {\n");
         out.push_str("        vec![");
