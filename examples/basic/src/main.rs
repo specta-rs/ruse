@@ -26,7 +26,7 @@ const COMPLEX_ENDPOINT: Endpoint<
     (PathParams, QueryParms, CommonRequestHeaders),
     (A, B, C),
     (Unauthorized, ValidationError),
-> = Endpoint::new("complexEndpoint", Method::Get, "/complex")
+> = Endpoint::get("complexEndpoint", "/complex")
     .annotate(OpenAPI::Summary, "bruh")
     .annotate(OpenAPI::Deprecated, false)
     .path::<PathParams>()
@@ -65,7 +65,7 @@ fn complex_endpoint() -> Result<Response<(A, B, C)>, Any<(Unauthorized, Validati
 }
 
 fn inline_endpoint() -> ErasedEndpoint {
-    Endpoint::new(Method::Get, "/complex")
+    Endpoint::get("inlineComplexEndpoint", "/complex/inline")
         .path::<PathParams>()
         .query::<QueryParms>()
         .headers::<CommonRequestHeaders>()
