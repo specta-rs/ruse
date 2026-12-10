@@ -1,2 +1,3 @@
-# ruse
-A modern typesafe web framework
+# Ruse
+
+A modern typesafe web framework.
