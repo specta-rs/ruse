@@ -1,1 +1,1 @@
-pub struct Endpoint;
+pub struct Endpoint<Request, Response, Error>;

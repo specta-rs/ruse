@@ -7,8 +7,12 @@
 #![forbid(unsafe_code)]
 
 mod endpoint;
+mod method;
 mod openapi;
+mod response;
 mod router;
 
 pub use endpoint::Endpoint;
+pub use method::Method;
+pub use response::Response;
 pub use router::Router;
