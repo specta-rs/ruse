@@ -1,0 +1,27 @@
+[package]
+name = "ruse-openapi"
+description = "OpenAPI 3.1 generation for Ruse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+ruse.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+specta = { workspace = true, features = ["derive", "serde_json1"] }
+specta-serde.workspace = true
+specta-jsonschema.workspace = true
+
+[dev-dependencies]
+http.workspace = true
+insta.workspace = true
+jsonschema.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

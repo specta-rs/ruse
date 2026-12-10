@@ -37,6 +37,14 @@ impl Router {
         self
     }
 
+    /// The endpoints in the order they were added.
+    ///
+    /// The runtime metadata of each endpoint is available here, which is what
+    /// `ruse-openapi` uses to generate a document.
+    pub fn endpoints(&self) -> &[ErasedEndpoint] {
+        &self.endpoints
+    }
+
     /// Checks every endpoint and the router as a whole.
     ///
     /// The rules are listed in [`ValidationErrorKind`]. `ruse-hyper::serve` and

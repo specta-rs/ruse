@@ -34,6 +34,7 @@ pub(crate) type HeaderEncoder = fn(&(dyn Any + Send)) -> Vec<(String, String)>;
 pub struct BodyMeta {
     type_id: TypeId,
     definition: fn(&mut Types) -> DataType,
+    register: fn(Types) -> Types,
     encode: Option<BodyEncoder>,
 }
 
@@ -46,6 +47,7 @@ impl BodyMeta {
         Self {
             type_id: TypeId::of::<T>(),
             definition: <T as Type>::definition,
+            register: Types::register::<T>,
             encode: None,
         }
     }
@@ -55,6 +57,7 @@ impl BodyMeta {
         Self {
             type_id: TypeId::of::<T>(),
             definition: <T as Type>::definition,
+            register: Types::register::<T>,
             encode: Some(encode_json::<T>),
         }
     }
@@ -67,6 +70,15 @@ impl BodyMeta {
     /// Builds the body type's `specta` definition.
     pub fn data_type(self, types: &mut Types) -> DataType {
         (self.definition)(types)
+    }
+
+    /// Registers the body type and its dependencies as roots of `types`.
+    ///
+    /// Exporters need the root: a generic instantiation like `Page<User>` is
+    /// only materialised when something concrete reaches it from a root.
+    pub fn register(self, types: &mut Types) {
+        let registered = (self.register)(Types::default());
+        types.extend(&registered);
     }
 
     /// Encodes a boxed value of this type as JSON.
@@ -120,13 +132,12 @@ impl PartMeta {
     }
 
     /// The part's body type, if it has one.
-    pub(crate) const fn body(self) -> Option<BodyMeta> {
+    pub const fn body(self) -> Option<BodyMeta> {
         self.body
     }
 
     /// The part's annotations.
-    #[allow(dead_code)] // read by OpenAPI generation
-    pub(crate) const fn annotations(self) -> Annotations {
+    pub const fn annotations(self) -> Annotations {
         self.annotations
     }
 }

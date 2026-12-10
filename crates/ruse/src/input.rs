@@ -16,22 +16,22 @@ pub struct InputMeta {
 
 impl InputMeta {
     /// The path parameters.
-    pub(crate) const fn path(self) -> PartMeta {
+    pub const fn path(self) -> PartMeta {
         self.path
     }
 
     /// The query parameters.
-    pub(crate) const fn query(self) -> PartMeta {
+    pub const fn query(self) -> PartMeta {
         self.query
     }
 
     /// The typed headers.
-    pub(crate) const fn headers(self) -> PartMeta {
+    pub const fn headers(self) -> PartMeta {
         self.headers
     }
 
     /// The JSON payload.
-    pub(crate) const fn payload(self) -> PartMeta {
+    pub const fn payload(self) -> PartMeta {
         self.payload
     }
 }

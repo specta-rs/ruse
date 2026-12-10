@@ -144,38 +144,39 @@ impl ErasedEndpoint {
     }
 
     /// The endpoint's HTTP method.
-    pub(crate) fn method(&self) -> Method {
+    pub fn method(&self) -> Method {
         self.method
     }
 
     /// The endpoint's identifier.
-    pub(crate) fn id(&self) -> &'static str {
+    ///
+    /// It becomes the `OpenAPI` `operationId` and must be unique in a router.
+    pub fn id(&self) -> &'static str {
         self.id
     }
 
-    /// The endpoint's route pattern.
-    pub(crate) fn path(&self) -> &'static str {
+    /// The endpoint's route pattern, with `:name` path parameters.
+    pub fn path(&self) -> &'static str {
         self.path
     }
 
     /// The request parts' runtime metadata.
-    pub(crate) fn input(&self) -> InputMeta {
+    pub fn input(&self) -> InputMeta {
         self.input
     }
 
     /// The declared success responses.
-    pub(crate) fn responses(&self) -> &[ResponseMeta] {
+    pub fn responses(&self) -> &[ResponseMeta] {
         &self.responses
     }
 
     /// The declared errors.
-    pub(crate) fn errors(&self) -> &[ResponseMeta] {
+    pub fn errors(&self) -> &[ResponseMeta] {
         &self.errors
     }
 
     /// The endpoint's annotations.
-    #[allow(dead_code)] // read by OpenAPI generation
-    pub(crate) fn annotations(&self) -> Annotations {
+    pub fn annotations(&self) -> Annotations {
         self.annotations
     }
 
