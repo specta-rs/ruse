@@ -164,7 +164,9 @@ async fn handle(router: &Router, request: Request<hyper::body::Incoming>) -> Res
         .await
         .map(http_body_util::Collected::to_bytes)
     else {
-        return Response::new(Full::new(Bytes::new()));
+        let mut response = Response::new(Full::new(Bytes::new()));
+        *response.status_mut() = hyper::StatusCode::BAD_REQUEST;
+        return response;
     };
 
     let response = router
