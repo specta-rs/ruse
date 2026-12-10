@@ -11,7 +11,7 @@ publish = false
 ruse.workspace = true
 ruse-hyper.workspace = true
 ruse-openapi.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 specta = { workspace = true, features = ["derive"] }
 tokio.workspace = true
 
