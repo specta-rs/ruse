@@ -59,6 +59,11 @@ struct Queued {
 }
 
 #[derive(Serialize, Deserialize, Type)]
+struct Teapot {
+    message: String,
+}
+
+#[derive(Serialize, Deserialize, Type)]
 struct Location {
     location: String,
 }
@@ -129,6 +134,12 @@ const EMPTY: Endpoint<Input<()>, ((),)> =
 const PROTECTED: Endpoint<Input<()>, (), (Unauthorized,)> =
     Endpoint::post("protected", "/protected").errors((Response::unauthorized::<Unauthorized>(),));
 
+const TEAPOT: Endpoint<Input<()>, (Teapot,)> = Endpoint::get("teapot", "/teapot")
+    .responses((Response::status::<Teapot>(StatusCode::IM_A_TEAPOT),));
+
+const NO_CONTENT_BODY: Endpoint<Input<()>, (User,)> =
+    Endpoint::get("noContentBody", "/no-content").responses((Response::no_content::<User>(),));
+
 async fn get_user(req: Request<GetUserIn>) -> Result<Responses<(User,)>, Errors<(NotFound,)>> {
     if req.path.id == 0 {
         return Err(Errors::new(NotFound { id: 0 }));
@@ -186,6 +197,19 @@ async fn protected(_req: Request<Input<()>>) -> Result<Responses<()>, Errors<(Un
     Err(Errors::new(Unauthorized))
 }
 
+async fn teapot(_req: Request<Input<()>>) -> Result<Responses<(Teapot,)>> {
+    Ok(Responses::new(Teapot {
+        message: "short and stout".into(),
+    }))
+}
+
+async fn no_content_body(_req: Request<Input<()>>) -> Result<Responses<(User,)>> {
+    Ok(Responses::new(User {
+        id: 1,
+        name: "ignored".into(),
+    }))
+}
+
 fn router() -> Router {
     Router::new()
         .with(GET_USER.handle(get_user))
@@ -195,6 +219,8 @@ fn router() -> Router {
         .with(COUNT.handle(count))
         .with(EMPTY.handle(empty))
         .with(PROTECTED.handle(protected))
+        .with(TEAPOT.handle(teapot))
+        .with(NO_CONTENT_BODY.handle(no_content_body))
 }
 
 struct Reply {
@@ -312,6 +338,8 @@ async fn wrong_method_on_param_route_lists_its_methods() {
 async fn path_decode_failure_is_400() {
     let reply = send(&router(), "GET", "/users/abc", &[], &[]).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let raw: serde_json::Value = json(&reply);
+    assert_eq!(raw["location"], "path");
     let error: DecodeError = json(&reply);
     assert_eq!(error.location, DecodeLocation::Path);
     assert!(error.message.contains("integer"));
@@ -456,6 +484,35 @@ async fn unit_body_is_empty() {
     let reply = send(&router(), "GET", "/empty", &[], &[]).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.body, Vec::<u8>::new());
+}
+
+#[tokio::test]
+async fn encodes_an_explicit_status() {
+    let reply = send(&router(), "GET", "/teapot", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::IM_A_TEAPOT);
+    let teapot: Teapot = json(&reply);
+    assert_eq!(teapot.message, "short and stout");
+}
+
+#[tokio::test]
+async fn no_content_status_drops_the_body() {
+    let reply = send(&router(), "GET", "/no-content", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    assert_eq!(reply.body, Vec::<u8>::new());
+    assert!(reply.headers.get("content-type").is_none());
+}
+
+#[tokio::test]
+async fn encodes_the_second_declared_error() {
+    let reply = send(
+        &router(),
+        "POST",
+        "/users",
+        &[("content-type", "application/json")],
+        b"{\"name\":\"nobody\"}",
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
