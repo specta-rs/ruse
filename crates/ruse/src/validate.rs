@@ -84,6 +84,11 @@ impl fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
+/// The `METHOD path` prefix every error message starts with.
+fn route(endpoint: &ErasedEndpoint) -> String {
+    format!("`{} {}`", endpoint.method().as_str(), endpoint.path())
+}
+
 /// Validates every endpoint and the relationships between them.
 pub(crate) fn validate(endpoints: &[ErasedEndpoint]) -> Result<(), ValidationError> {
     for (index, endpoint) in endpoints.iter().enumerate() {
@@ -94,9 +99,8 @@ pub(crate) fn validate(endpoints: &[ErasedEndpoint]) -> Result<(), ValidationErr
             return Err(ValidationError::new(
                 ValidationErrorKind::DuplicateIdentifier,
                 format!(
-                    "`{} {}` and another endpoint both use the identifier `{}`",
-                    endpoint.method().as_str(),
-                    endpoint.path(),
+                    "{} and another endpoint both use the identifier `{}`",
+                    route(endpoint),
                     endpoint.id()
                 ),
             ));
@@ -107,11 +111,7 @@ pub(crate) fn validate(endpoints: &[ErasedEndpoint]) -> Result<(), ValidationErr
         {
             return Err(ValidationError::new(
                 ValidationErrorKind::DuplicateRoute,
-                format!(
-                    "the route `{} {}` is declared more than once",
-                    endpoint.method().as_str(),
-                    endpoint.path()
-                ),
+                format!("the route {} is declared more than once", route(endpoint)),
             ));
         }
     }
@@ -131,9 +131,8 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
             return Err(ValidationError::new(
                 ValidationErrorKind::PathParams,
                 format!(
-                    "`{} {}` has the path parameter `:{}` but the path type has no `{}` field",
-                    endpoint.method().as_str(),
-                    endpoint.path(),
+                    "{} has the path parameter `:{}` but the path type has no `{}` field",
+                    route(endpoint),
                     param,
                     param
                 ),
@@ -145,9 +144,8 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
             return Err(ValidationError::new(
                 ValidationErrorKind::PathParams,
                 format!(
-                    "`{} {}` has no `:{}` path parameter for the path type's `{}` field",
-                    endpoint.method().as_str(),
-                    endpoint.path(),
+                    "{} has no `:{}` path parameter for the path type's `{}` field",
+                    route(endpoint),
                     field,
                     field
                 ),
@@ -166,9 +164,8 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
         return Err(ValidationError::new(
             ValidationErrorKind::PayloadOnBodyless,
             format!(
-                "`{} {}` declares a payload, but {} requests cannot have one",
-                endpoint.method().as_str(),
-                endpoint.path(),
+                "{} declares a payload, but {} requests cannot have one",
+                route(endpoint),
                 endpoint.method().as_str()
             ),
         ));
@@ -181,9 +178,8 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
             return Err(ValidationError::new(
                 ValidationErrorKind::DuplicateStatus,
                 format!(
-                    "`{} {}` declares the status {} more than once",
-                    endpoint.method().as_str(),
-                    endpoint.path(),
+                    "{} declares the status {} more than once",
+                    route(endpoint),
                     meta.status().as_u16()
                 ),
             ));
@@ -194,9 +190,8 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
             return Err(ValidationError::new(
                 ValidationErrorKind::DuplicateBody,
                 format!(
-                    "`{} {}` declares the same body type more than once",
-                    endpoint.method().as_str(),
-                    endpoint.path()
+                    "{} declares the same body type more than once",
+                    route(endpoint)
                 ),
             ));
         }
@@ -230,20 +225,15 @@ fn flat_struct_fields(
         ValidationError::new(
             ValidationErrorKind::PartShape,
             format!(
-                "`{} {}`'s {part} type has serde attributes that cannot be applied: {error}",
-                endpoint.method().as_str(),
-                endpoint.path()
+                "{}'s {part} type has serde attributes that cannot be applied: {error}",
+                route(endpoint)
             ),
         )
     })?;
     let fields = struct_fields(&data_type, &types).ok_or_else(|| {
         ValidationError::new(
             ValidationErrorKind::PartShape,
-            format!(
-                "`{} {}`'s {part} type must be a flat struct",
-                endpoint.method().as_str(),
-                endpoint.path()
-            ),
+            format!("{}'s {part} type must be a flat struct", route(endpoint)),
         )
     })?;
 
@@ -253,9 +243,8 @@ fn flat_struct_fields(
             return Err(ValidationError::new(
                 ValidationErrorKind::PartShape,
                 format!(
-                    "`{} {}`'s {part} type has a skipped `{name}` field",
-                    endpoint.method().as_str(),
-                    endpoint.path()
+                    "{}'s {part} type has a skipped `{name}` field",
+                    route(endpoint)
                 ),
             ));
         };
@@ -263,9 +252,8 @@ fn flat_struct_fields(
             return Err(ValidationError::new(
                 ValidationErrorKind::PartShape,
                 format!(
-                    "`{} {}`'s {part} type field `{name}` is not a string-decodable value",
-                    endpoint.method().as_str(),
-                    endpoint.path()
+                    "{}'s {part} type field `{name}` is not a string-decodable value",
+                    route(endpoint)
                 ),
             ));
         }
