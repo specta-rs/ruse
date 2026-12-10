@@ -253,15 +253,17 @@ fn accepts_json(headers: &[(String, String)]) -> bool {
         .is_some_and(is_json_content_type)
 }
 
-/// Encodes the body at `index` with its declared metadata.
+/// Encodes `value` with the metadata for its type.
 ///
-/// Returns `None` when the index is out of range, which happens for
+/// Returns `None` when the type is not declared, which happens for
 /// `Responses::empty` and for a missing error declaration.
 fn encode_selected(
     metas: &[ResponseMeta],
-    (value, index): (Box<dyn std::any::Any + Send>, usize),
+    value: Box<dyn std::any::Any + Send>,
 ) -> Option<RawResponse> {
-    metas.get(index).map(|meta| encode_response(meta, &*value))
+    let type_id = value.as_ref().type_id();
+    let meta = metas.iter().find(|meta| meta.body().type_id() == type_id)?;
+    Some(encode_response(meta, &*value))
 }
 
 /// A type-erased handler the router can call.

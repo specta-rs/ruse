@@ -7,7 +7,6 @@ error[E0283]: type annotations needed
    = note: multiple `impl`s satisfying `(User, User): Contains<User, _>` found in the `ruse` crate:
            - impl<A0, A1> Contains<A0, Here> for (A0, A1);
            - impl<A0, A1> Contains<A1, There<Here>> for (A0, A1);
-   = note: the type must also implement `ruse::union::Index`
 note: required by a bound in `Responses::<L>::new`
   --> src/union/mod.rs
    |
@@ -17,15 +16,6 @@ note: required by a bound in `Responses::<L>::new`
 ...
    |         L: Contains<T, I>,
    |            ^^^^^^^^^^^^^^ required by this bound in `Responses::<L>::new`
-note: required by a bound in `Responses::<L>::new`
-  --> src/union/mod.rs
-   |
-   | impl<L> Responses<L> {
-...
-   |     pub fn new<T, I>(value: T) -> Self
-...
-   |         I: Index,
-   |            ^^^^^ required by this bound in `Responses::<L>::new`
 help: consider specifying the generic arguments
    |
 29 |     let _responses: Responses<(User, User)> = Responses::new::<User, I>(user);

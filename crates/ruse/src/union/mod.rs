@@ -21,35 +21,18 @@ pub struct Here;
 #[derive(Clone, Copy, Debug)]
 pub struct There<I>(PhantomData<I>);
 
-/// `T` appears in the tuple `Self` at the position named by `I`.
+/// `T` appears in the tuple `Self` at the position marked by `I`.
 ///
 /// The implementations live in the generated `tuples.rs` file, one per
-/// position for tuples up to 16 elements.
+/// position for tuples up to 16 elements. `I` exists to make a type declared
+/// twice ambiguous, not to identify the position at runtime.
 pub trait Contains<T, I> {}
-
-/// The numeric value of a position marker.
-#[doc(hidden)]
-pub trait Index {
-    /// The zero-based position.
-    const INDEX: usize;
-}
-
-impl Index for Here {
-    const INDEX: usize = 0;
-}
-
-impl<I: Index> Index for There<I> {
-    const INDEX: usize = I::INDEX + 1;
-}
 
 /// A successful response whose body is one of the endpoint's declared types.
 ///
-/// A value is stored boxed together with its declared position, so the encoder
-/// can find the status, headers and encoding for it.
+/// A value is stored boxed; the encoder finds its declaration by `TypeId`.
 pub struct Responses<L> {
-    #[allow(dead_code)] // read by the encoder
     value: Box<dyn Any + Send>,
-    index: usize,
     _marker: PhantomData<fn() -> L>,
 }
 
@@ -62,19 +45,16 @@ impl<L> Responses<L> {
     where
         T: Send + 'static,
         L: Contains<T, I>,
-        I: Index,
     {
         Self {
             value: Box::new(value),
-            index: I::INDEX,
             _marker: PhantomData,
         }
     }
 
-    /// The value and its declared position.
-    #[allow(dead_code)] // used by the encoder
-    pub(crate) fn into_parts(self) -> (Box<dyn Any + Send>, usize) {
-        (self.value, self.index)
+    /// The boxed value.
+    pub(crate) fn into_parts(self) -> Box<dyn Any + Send> {
+        self.value
     }
 }
 
@@ -83,7 +63,6 @@ impl Responses<()> {
     pub fn empty() -> Self {
         Self {
             value: Box::new(()),
-            index: 0,
             _marker: PhantomData,
         }
     }
@@ -91,20 +70,15 @@ impl Responses<()> {
 
 impl<L> fmt::Debug for Responses<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Responses")
-            .field("index", &self.index)
-            .finish_non_exhaustive()
+        f.debug_struct("Responses").finish_non_exhaustive()
     }
 }
 
 /// An error response whose body is one of the endpoint's declared error types.
 ///
-/// A value is stored boxed together with its declared position, so the encoder
-/// can find the status, headers and encoding for it.
+/// A value is stored boxed; the encoder finds its declaration by `TypeId`.
 pub struct Errors<L> {
-    #[allow(dead_code)] // read by the encoder
     value: Box<dyn Any + Send>,
-    index: usize,
     _marker: PhantomData<fn() -> L>,
 }
 
@@ -117,27 +91,22 @@ impl<L> Errors<L> {
     where
         T: Send + 'static,
         L: Contains<T, I>,
-        I: Index,
     {
         Self {
             value: Box::new(value),
-            index: I::INDEX,
             _marker: PhantomData,
         }
     }
 
-    /// The value and its declared position.
-    #[allow(dead_code)] // used by the encoder
-    pub(crate) fn into_parts(self) -> (Box<dyn Any + Send>, usize) {
-        (self.value, self.index)
+    /// The boxed value.
+    pub(crate) fn into_parts(self) -> Box<dyn Any + Send> {
+        self.value
     }
 }
 
 impl<L> fmt::Debug for Errors<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Errors")
-            .field("index", &self.index)
-            .finish_non_exhaustive()
+        f.debug_struct("Errors").finish_non_exhaustive()
     }
 }
 
@@ -155,8 +124,7 @@ pub trait Declared {
     /// Converts the error into the endpoint's declared error union.
     fn declared<L, I>(self) -> Result<Self::Output, Errors<L>>
     where
-        L: Contains<Self::Error, I>,
-        I: Index;
+        L: Contains<Self::Error, I>;
 }
 
 impl<T, E> Declared for Result<T, E>
@@ -169,7 +137,6 @@ where
     fn declared<L, I>(self) -> Result<T, Errors<L>>
     where
         L: Contains<E, I>,
-        I: Index,
     {
         match self {
             Ok(value) => Ok(value),
