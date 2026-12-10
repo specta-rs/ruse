@@ -28,29 +28,21 @@ pub struct There<I>(PhantomData<I>);
 /// twice ambiguous, not to identify the position at runtime.
 pub trait Contains<T, I> {}
 
-/// The type-erased value shared by [`Responses`] and [`Errors`].
-struct Union<L> {
+/// The type-erased storage shared by [`Responses`] and [`Errors`].
+struct Union {
     value: Box<dyn Any + Send>,
-    _marker: PhantomData<fn() -> L>,
 }
 
-impl<L> Union<L> {
-    fn new<T: Send + 'static>(value: T) -> Self {
-        Self {
-            value: Box::new(value),
-            _marker: PhantomData,
-        }
-    }
-
-    fn into_parts(self) -> Box<dyn Any + Send> {
-        self.value
+impl Union {
+    fn new(value: Box<dyn Any + Send>) -> Self {
+        Self { value }
     }
 }
 
 /// A successful response whose body is one of the endpoint's declared types.
 ///
 /// A value is stored boxed; the encoder finds its declaration by `TypeId`.
-pub struct Responses<L>(Union<L>);
+pub struct Responses<L>(Union, PhantomData<fn() -> L>);
 
 impl<L> Responses<L> {
     /// Wraps a declared response body.
@@ -62,19 +54,19 @@ impl<L> Responses<L> {
         T: Send + 'static,
         L: Contains<T, I>,
     {
-        Self(Union::new(value))
+        Self(Union::new(Box::new(value)), PhantomData)
     }
 
     /// The boxed value.
     pub(crate) fn into_parts(self) -> Box<dyn Any + Send> {
-        self.0.into_parts()
+        self.0.value
     }
 }
 
 impl Responses<()> {
     /// An empty response for an endpoint with no declared success bodies.
     pub fn empty() -> Self {
-        Self(Union::new(()))
+        Self(Union::new(Box::new(())), PhantomData)
     }
 }
 
@@ -87,7 +79,7 @@ impl<L> fmt::Debug for Responses<L> {
 /// An error response whose body is one of the endpoint's declared error types.
 ///
 /// A value is stored boxed; the encoder finds its declaration by `TypeId`.
-pub struct Errors<L>(Union<L>);
+pub struct Errors<L>(Union, PhantomData<fn() -> L>);
 
 impl<L> Errors<L> {
     /// Wraps a declared error body.
@@ -99,12 +91,12 @@ impl<L> Errors<L> {
         T: Send + 'static,
         L: Contains<T, I>,
     {
-        Self(Union::new(value))
+        Self(Union::new(Box::new(value)), PhantomData)
     }
 
     /// The boxed value.
     pub(crate) fn into_parts(self) -> Box<dyn Any + Send> {
-        self.0.into_parts()
+        self.0.value
     }
 }
 
