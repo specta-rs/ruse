@@ -656,6 +656,9 @@ version = "0.1.0"
 dependencies = [
  "ruse",
  "ruse-hyper",
+ "ruse-openapi",
+ "serde",
+ "specta",
  "tokio",
 ]
 

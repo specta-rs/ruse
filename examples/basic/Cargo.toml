@@ -9,8 +9,11 @@ publish = false
 
 [dependencies]
 ruse.workspace = true
-tokio.workspace = true
 ruse-hyper.workspace = true
+ruse-openapi.workspace = true
+serde.workspace = true
+specta = { workspace = true, features = ["derive"] }
+tokio.workspace = true
 
 [lints]
 workspace = true
