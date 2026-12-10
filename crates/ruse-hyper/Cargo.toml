@@ -11,13 +11,13 @@ categories.workspace = true
 
 [dependencies]
 ruse.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt", "net"] }
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
 serde.workspace = true
 specta = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

@@ -19,7 +19,7 @@ specta-serde.workspace = true
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }
 specta = { workspace = true, features = ["derive"] }
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 trybuild.workspace = true
 
 [lints]

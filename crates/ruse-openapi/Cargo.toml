@@ -22,7 +22,7 @@ specta = { workspace = true, features = ["derive"] }
 http.workspace = true
 insta.workspace = true
 jsonschema.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

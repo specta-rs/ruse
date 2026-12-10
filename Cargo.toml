@@ -19,7 +19,7 @@ serde = "1"
 serde_json = "1"
 trybuild = "1"
 
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { version = "1.54", features = [] }
 ruse-hyper = { version = "0.1.0", path = "crates/ruse-hyper" }
 
 hyper = { version = "1", features = ["server", "http1"] }
