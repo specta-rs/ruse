@@ -125,9 +125,8 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
         Some(body) => flat_struct_fields(body, endpoint, "path")?,
         None => Vec::new(),
     };
-    let path_params = path_params(endpoint.path());
-    for param in &path_params {
-        if !path_fields.contains(param) {
+    for param in endpoint.path_params() {
+        if !path_fields.iter().any(|field| field == param) {
             return Err(ValidationError::new(
                 ValidationErrorKind::PathParams,
                 format!(
@@ -140,7 +139,7 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
         }
     }
     for field in &path_fields {
-        if !path_params.contains(field) {
+        if !endpoint.path_params().any(|param| param == field) {
             return Err(ValidationError::new(
                 ValidationErrorKind::PathParams,
                 format!(
@@ -199,15 +198,6 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
     }
 
     Ok(())
-}
-
-/// The `:name` parameters of a route pattern.
-fn path_params(path: &str) -> Vec<String> {
-    path.trim_start_matches('/')
-        .split('/')
-        .filter_map(|segment| segment.strip_prefix(':'))
-        .map(str::to_owned)
-        .collect()
 }
 
 /// The field names of a flat struct, checking that every field decodes from a

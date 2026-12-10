@@ -301,15 +301,15 @@ fn parameters(endpoint: &ErasedEndpoint, types: &Types) -> Result<Vec<Value>, Er
 
     if let Some(body) = input.path() {
         let fields = schema::struct_fields(&schema::data_type_of(body), types)?;
-        for name in path_params(endpoint.path()) {
+        for name in endpoint.path_params() {
             let Some(field) = fields
                 .iter()
-                .find(|(field, _)| *field == name)
+                .find(|(field, _)| field == name)
                 .map(|(_, field)| field)
             else {
                 continue;
             };
-            parameters.push(parameter(&name, "path", field, true, types)?);
+            parameters.push(parameter(name, "path", field, true, types)?);
         }
     }
 
@@ -493,14 +493,6 @@ fn openapi_path(path: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("/")
-}
-
-fn path_params(path: &str) -> Vec<String> {
-    path.trim_start_matches('/')
-        .split('/')
-        .filter_map(|segment| segment.strip_prefix(':'))
-        .map(str::to_owned)
-        .collect()
 }
 
 fn method_key(method: Method) -> String {

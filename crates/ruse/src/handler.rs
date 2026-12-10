@@ -105,6 +105,13 @@ impl ErasedEndpoint {
         self.path
     }
 
+    /// The `:name` path parameters of the route pattern, in order.
+    pub fn path_params(&self) -> impl Iterator<Item = &'static str> {
+        self.path
+            .split('/')
+            .filter_map(|segment| segment.strip_prefix(':'))
+    }
+
     /// The request parts' runtime metadata.
     pub fn input(&self) -> InputMeta {
         self.handler.input()
