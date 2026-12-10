@@ -9,8 +9,5 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
-[dependencies]
-ruse.workspace = true
-
 [lints]
 workspace = true
