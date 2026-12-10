@@ -231,6 +231,55 @@ fn is_json_content_type(value: &str) -> bool {
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
 }
 
+/// Decodes every request part into the handler's `Request`.
+fn decode_request<In: InputType>(
+    input: InputMeta,
+    request: RawRequest,
+) -> Result<Request<In>, RawResponse> {
+    let has_payload = input.payload().body().is_some();
+    if has_payload && !accepts_json(&request.headers) {
+        return Err(RawResponse::unsupported_media_type());
+    }
+
+    let path = codec::from_pairs::<In::Path>(request.path_params)
+        .map_err(|message| decode_error(&DecodeError::new(DecodeLocation::Path, message)))?;
+    let query_pairs = request
+        .query
+        .as_deref()
+        .map(codec::parse_query)
+        .unwrap_or_default();
+    let query = codec::from_pairs::<In::Query>(query_pairs)
+        .map_err(|message| decode_error(&DecodeError::new(DecodeLocation::Query, message)))?;
+    let headers = codec::from_pairs::<In::Headers>(request.headers)
+        .map_err(|message| decode_error(&DecodeError::new(DecodeLocation::Headers, message)))?;
+    // A request without a payload still decodes `()` from `null`.
+    let body: &[u8] = if has_payload { &request.body } else { b"null" };
+    let payload = codec::from_json::<In::Payload>(body)
+        .map_err(|message| decode_error(&DecodeError::new(DecodeLocation::Body, message)))?;
+
+    Ok(Request::new(path, query, headers, payload))
+}
+
+/// Whether the request's `Content-Type` is JSON.
+fn accepts_json(headers: &[(String, String)]) -> bool {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.as_str())
+        .is_some_and(is_json_content_type)
+}
+
+/// Encodes the body at `index` with its declared metadata.
+///
+/// Returns `None` when the index is out of range, which happens for
+/// `Responses::empty` and for a missing error declaration.
+fn encode_selected(
+    metas: &[ResponseMeta],
+    (value, index): (Box<dyn std::any::Any + Send>, usize),
+) -> Option<RawResponse> {
+    metas.get(index).map(|meta| encode_response(meta, &*value))
+}
+
 /// A type-erased handler the router can call.
 pub(crate) trait ErasedHandler: Send + Sync + 'static {
     fn input(&self) -> InputMeta;
@@ -272,69 +321,16 @@ where
 
     fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<RawResponse> {
         Box::pin(async move {
-            let has_payload = self.input.payload().body().is_some();
-            if has_payload {
-                let content_type = request
-                    .headers
-                    .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-                    .map(|(_, value)| value.as_str());
-                if !content_type.is_some_and(is_json_content_type) {
-                    return RawResponse::unsupported_media_type();
-                }
-            }
-
-            let path = match codec::from_pairs::<In::Path>(request.path_params) {
-                Ok(path) => path,
-                Err(message) => {
-                    return decode_error(&DecodeError::new(DecodeLocation::Path, message));
-                }
-            };
-            let query_pairs = request
-                .query
-                .as_deref()
-                .map(codec::parse_query)
-                .unwrap_or_default();
-            let query = match codec::from_pairs::<In::Query>(query_pairs) {
-                Ok(query) => query,
-                Err(message) => {
-                    return decode_error(&DecodeError::new(DecodeLocation::Query, message));
-                }
-            };
-            let headers = match codec::from_pairs::<In::Headers>(request.headers) {
-                Ok(headers) => headers,
-                Err(message) => {
-                    return decode_error(&DecodeError::new(DecodeLocation::Headers, message));
-                }
-            };
-            let payload = if has_payload {
-                codec::from_json::<In::Payload>(&request.body)
-            } else {
-                codec::from_json::<In::Payload>(b"null")
-            };
-            let payload = match payload {
-                Ok(payload) => payload,
-                Err(message) => {
-                    return decode_error(&DecodeError::new(DecodeLocation::Body, message));
-                }
+            let request = match decode_request::<In>(self.input, request) {
+                Ok(request) => request,
+                Err(response) => return response,
             };
 
-            let request = Request::new(path, query, headers, payload);
             match (self.handler)(request).await {
-                Ok(responses) => {
-                    let (value, index) = responses.into_parts();
-                    match self.responses.get(index) {
-                        Some(meta) => encode_response(meta, &*value),
-                        None => RawResponse::no_content(),
-                    }
-                }
-                Err(errors) => {
-                    let (value, index) = errors.into_parts();
-                    match self.errors.get(index) {
-                        Some(meta) => encode_response(meta, &*value),
-                        None => RawResponse::internal_error(),
-                    }
-                }
+                Ok(responses) => encode_selected(&self.responses, responses.into_parts())
+                    .unwrap_or_else(RawResponse::no_content),
+                Err(errors) => encode_selected(&self.errors, errors.into_parts())
+                    .unwrap_or_else(RawResponse::internal_error),
             }
         })
     }
