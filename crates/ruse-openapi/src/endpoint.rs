@@ -3,15 +3,9 @@
 use std::sync::Arc;
 
 use ruse::{Endpoint, ErasedEndpoint, Input, Request, Response, Responses};
-use serde::Serialize;
-use specta::Type;
+use serde_json::Value;
 
 use crate::{OpenAPI, Spec};
-
-/// A response body that serializes the generated document unchanged.
-#[derive(Serialize, Type)]
-#[serde(transparent)]
-struct JsonBody(serde_json::Value);
 
 /// Serves `spec` as JSON at `path`.
 ///
@@ -24,9 +18,9 @@ pub fn json_endpoint(path: &'static str, spec: Spec) -> ErasedEndpoint {
 
     Endpoint::get("ruseOpenAPISpec", path)
         .annotate(OpenAPI::Exclude(true))
-        .responses((Response::ok::<JsonBody>(),))
+        .responses((Response::ok::<Value>(),))
         .handle(move |_request: Request<Input<()>>| {
             let body = Arc::clone(&body);
-            async move { Ok(Responses::new(JsonBody((*body).clone()))) }
+            async move { Ok(Responses::new((*body).clone())) }
         })
 }
