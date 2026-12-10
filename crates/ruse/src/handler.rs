@@ -217,7 +217,7 @@ fn is_json_content_type(value: &str) -> bool {
 
 /// Decodes every request part into the handler's `Request`.
 fn decode_request<In: InputType>(
-    input: InputMeta,
+    input: &InputMeta,
     request: RawRequest,
 ) -> Result<Request<In>, RawResponse> {
     let has_payload = input.payload().is_some();
@@ -269,11 +269,11 @@ fn accepts_json(headers: &[(String, String)]) -> bool {
 /// `Responses::empty` and for a missing error declaration.
 fn encode_selected(
     metas: &[ResponseMeta],
-    value: Box<dyn std::any::Any + Send>,
+    value: &(dyn std::any::Any + Send),
 ) -> Option<RawResponse> {
-    let type_id = value.as_ref().type_id();
+    let type_id = value.type_id();
     let meta = metas.iter().find(|meta| meta.body().type_id() == type_id)?;
-    Some(encode_response(meta, &*value))
+    Some(encode_response(meta, value))
 }
 
 /// A type-erased handler the router can call.
@@ -318,15 +318,15 @@ where
 
     fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<RawResponse> {
         Box::pin(async move {
-            let request = match decode_request::<In>(self.input, request) {
+            let request = match decode_request::<In>(&self.input, request) {
                 Ok(request) => request,
                 Err(response) => return response,
             };
 
             match (self.handler)(request).await {
-                Ok(responses) => encode_selected(&self.responses, responses.into_parts())
+                Ok(responses) => encode_selected(&self.responses, responses.into_parts().as_ref())
                     .unwrap_or_else(|| RawResponse::new(StatusCode::NO_CONTENT)),
-                Err(errors) => encode_selected(&self.errors, errors.into_parts())
+                Err(errors) => encode_selected(&self.errors, errors.into_parts().as_ref())
                     .unwrap_or_else(|| RawResponse::new(StatusCode::INTERNAL_SERVER_ERROR)),
             }
         })
