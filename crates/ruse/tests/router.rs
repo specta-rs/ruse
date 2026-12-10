@@ -515,6 +515,39 @@ async fn encodes_the_second_declared_error() {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 
+async fn noop(_req: Request<Input<()>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+#[tokio::test]
+async fn every_method_constructor_routes_its_method() {
+    let router = Router::new()
+        .with(Endpoint::get("mGet", "/m/get").handle(noop))
+        .with(Endpoint::post("mPost", "/m/post").handle(noop))
+        .with(Endpoint::put("mPut", "/m/put").handle(noop))
+        .with(Endpoint::patch("mPatch", "/m/patch").handle(noop))
+        .with(Endpoint::delete("mDelete", "/m/delete").handle(noop))
+        .with(Endpoint::head("mHead", "/m/head").handle(noop))
+        .with(Endpoint::options("mOptions", "/m/options").handle(noop));
+
+    for (method, path) in [
+        ("GET", "/m/get"),
+        ("POST", "/m/post"),
+        ("PUT", "/m/put"),
+        ("PATCH", "/m/patch"),
+        ("DELETE", "/m/delete"),
+        ("HEAD", "/m/head"),
+        ("OPTIONS", "/m/options"),
+    ] {
+        let reply = send(&router, method, path, &[], &[]).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NO_CONTENT,
+            "{method} {path} did not route"
+        );
+    }
+}
+
 #[tokio::test]
 async fn valid_router_validates() {
     router().validate().unwrap();

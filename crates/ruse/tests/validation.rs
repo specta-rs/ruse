@@ -185,6 +185,26 @@ fn statuses_cannot_repeat() {
     );
 }
 
+async fn response_and_error_handler(
+    _req: Request<Input<()>>,
+) -> Result<Responses<(User,)>, Errors<(Other,)>> {
+    todo!("the status is declared twice; this handler never runs")
+}
+
+#[test]
+fn a_status_cannot_repeat_across_responses_and_errors() {
+    let router = Router::new().with(
+        Endpoint::get("sharedStatus", "/x")
+            .responses((Response::ok::<User>(),))
+            .errors((Response::ok::<Other>(),))
+            .handle(response_and_error_handler),
+    );
+    assert_eq!(
+        router.validate().unwrap_err().kind(),
+        ValidationErrorKind::DuplicateStatus
+    );
+}
+
 #[test]
 fn body_types_cannot_repeat() {
     let router = Router::new().with(
