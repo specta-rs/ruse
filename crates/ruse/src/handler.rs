@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// A boxed handler future.
-type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
 /// The already-decoded values of an endpoint's request parts.
 ///
@@ -126,8 +126,8 @@ impl ErasedEndpoint {
     }
 
     /// Decodes a request, calls the handler and encodes the result.
-    pub(crate) async fn call(&self, request: RawRequest) -> RawResponse {
-        self.handler.clone().call(request).await
+    pub(crate) fn call(&self, request: RawRequest) -> BoxFuture<RawResponse> {
+        self.handler.clone().call(request)
     }
 }
 
