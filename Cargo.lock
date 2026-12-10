@@ -667,7 +667,6 @@ dependencies = [
 name = "ruse-hyper"
 version = "0.1.0"
 dependencies = [
- "bytes",
  "http-body-util",
  "hyper",
  "hyper-util",
