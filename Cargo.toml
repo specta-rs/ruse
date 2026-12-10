@@ -14,9 +14,9 @@ categories = ["web-programming"]
 [workspace.dependencies]
 ruse = { version = "0.1.0", path = "crates/ruse" }
 
-# Adapters re-enter this list once they depend on `ruse`:
-# ruse-hyper = { version = "0.1.0", path = "crates/ruse-hyper" }
-# ruse-workers-rs = { version = "0.1.0", path = "crates/ruse-workers-rs" }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net"] }
+ruse-hyper = { version = "0.1.0", path = "crates/ruse-hyper" }
+ruse-workers-rs = { version = "0.1.0", path = "crates/ruse-workers-rs" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

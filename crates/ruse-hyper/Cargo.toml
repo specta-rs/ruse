@@ -9,5 +9,9 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[dependencies]
+ruse.workspace = true
+tokio.workspace = true
+
 [lints]
 workspace = true

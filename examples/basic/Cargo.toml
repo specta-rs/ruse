@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 ruse.workspace = true
+tokio.workspace = true
+ruse-hyper.workspace = true
 
 [lints]
 workspace = true
