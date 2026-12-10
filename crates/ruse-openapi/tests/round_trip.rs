@@ -202,9 +202,9 @@ async fn excluded_endpoints_are_routed_but_not_documented() {
 #[tokio::test]
 async fn the_json_endpoint_serves_the_document() {
     let router = common::router();
-    let document = spec(&router);
     let served =
         ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
+    let document = served.as_value().clone();
     let router = router.with(ruse_openapi::json_endpoint("/openapi.json", served));
 
     // Generating again validates a router that contains the document endpoint.
