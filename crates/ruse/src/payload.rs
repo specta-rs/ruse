@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 
 use specta::Type;
 
-use crate::{annotation::Annotation, body::PartMeta};
+use crate::{annotation::Annotation, body::PayloadMeta};
 
 /// A request payload declaration.
 ///
@@ -10,7 +10,7 @@ use crate::{annotation::Annotation, body::PartMeta};
 /// handler receives the decoded value in
 /// [`Request::payload`](crate::Request).
 pub struct Payload<B = ()> {
-    meta: PartMeta,
+    meta: PayloadMeta,
     _marker: PhantomData<fn() -> B>,
 }
 
@@ -18,7 +18,7 @@ impl Payload<()> {
     /// Declares a JSON payload decoded into `B`.
     pub const fn json<B: Type + 'static>() -> Payload<B> {
         Payload {
-            meta: PartMeta::of::<B>(),
+            meta: PayloadMeta::of::<B>(),
             _marker: PhantomData,
         }
     }
@@ -35,7 +35,7 @@ impl<B> Payload<B> {
     }
 
     /// The payload's runtime metadata.
-    pub(crate) const fn meta(&self) -> PartMeta {
+    pub(crate) const fn meta(&self) -> PayloadMeta {
         self.meta
     }
 }

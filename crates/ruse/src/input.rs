@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use serde::de::DeserializeOwned;
 use specta::Type;
 
-use crate::body::PartMeta;
+use crate::body::{PartMeta, PayloadMeta};
 
 /// The runtime metadata of an [`Input`]'s four parts.
 #[derive(Clone, Copy, Debug)]
@@ -11,7 +11,7 @@ pub struct InputMeta {
     pub(crate) path: PartMeta,
     pub(crate) query: PartMeta,
     pub(crate) headers: PartMeta,
-    pub(crate) payload: PartMeta,
+    pub(crate) payload: Option<PayloadMeta>,
 }
 
 impl InputMeta {
@@ -30,8 +30,8 @@ impl InputMeta {
         self.headers
     }
 
-    /// The JSON payload.
-    pub const fn payload(self) -> PartMeta {
+    /// The JSON payload, if the endpoint declares one.
+    pub const fn payload(self) -> Option<PayloadMeta> {
         self.payload
     }
 }
@@ -53,7 +53,7 @@ pub struct Input<Path = (), Query = (), Headers = (), Payload = ()> {
     path: PartMeta,
     query: PartMeta,
     headers: PartMeta,
-    payload: PartMeta,
+    payload: Option<PayloadMeta>,
     #[allow(clippy::type_complexity)]
     _marker: PhantomData<fn() -> (Path, Query, Headers, Payload)>,
 }
@@ -64,7 +64,7 @@ impl Input<(), (), (), ()> {
         path: PartMeta::NONE,
         query: PartMeta::NONE,
         headers: PartMeta::NONE,
-        payload: PartMeta::NONE,
+        payload: None,
         _marker: PhantomData,
     };
 }
@@ -123,12 +123,12 @@ impl<P, Q, B> Input<P, Q, (), B> {
 impl<P, Q, H> Input<P, Q, H, ()> {
     /// Sets the payload type and its metadata.
     #[allow(clippy::large_types_passed_by_value)]
-    pub(crate) const fn with_payload<B>(self, payload: PartMeta) -> Input<P, Q, H, B> {
+    pub(crate) const fn with_payload<B>(self, payload: PayloadMeta) -> Input<P, Q, H, B> {
         Input {
             path: self.path,
             query: self.query,
             headers: self.headers,
-            payload,
+            payload: Some(payload),
             _marker: PhantomData,
         }
     }

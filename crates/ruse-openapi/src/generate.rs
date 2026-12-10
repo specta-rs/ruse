@@ -6,7 +6,7 @@ use std::{
 };
 
 use ruse::{
-    Annotation, Annotations, ErasedEndpoint, Method, PartMeta, ResponseMeta, Router, StatusCode,
+    Annotation, Annotations, ErasedEndpoint, Method, PayloadMeta, ResponseMeta, Router, StatusCode,
 };
 use serde_json::{Map, Value, json};
 use specta::Types;
@@ -105,15 +105,13 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
 /// Registers every type the endpoint mentions in `types`.
 fn register_types(endpoint: &ErasedEndpoint, types: &mut Types) {
     let input = endpoint.input();
-    for part in [
-        input.path(),
-        input.query(),
-        input.headers(),
-        input.payload(),
-    ] {
+    for part in [input.path(), input.query(), input.headers()] {
         if let Some(body) = part.body() {
             body.register(types);
         }
+    }
+    if let Some(payload) = input.payload() {
+        payload.body().register(types);
     }
     for meta in endpoint.responses().iter().chain(endpoint.errors()) {
         meta.body().register(types);
@@ -299,8 +297,7 @@ fn operation(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
         operation.insert("parameters".into(), Value::Array(parameters));
     }
 
-    let payload = endpoint.input().payload();
-    if payload.body().is_some() {
+    if let Some(payload) = endpoint.input().payload() {
         operation.insert("requestBody".into(), request_body(&payload, types)?);
     }
 
@@ -386,13 +383,8 @@ fn parameter(
     Ok(Value::Object(parameter))
 }
 
-fn request_body(part: &PartMeta, types: &Types) -> Result<Value, Error> {
-    let Some(body) = part.body() else {
-        return Err(Error::UnsupportedType {
-            message: "a payload is missing its type".into(),
-        });
-    };
-
+fn request_body(part: &PayloadMeta, types: &Types) -> Result<Value, Error> {
+    let body = part.body();
     let mut request_body = Map::new();
     request_body.insert("required".into(), Value::Bool(true));
     if let Some(description) = description(&part.annotations()) {
@@ -411,11 +403,9 @@ fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
             StatusCode::BAD_REQUEST => {
                 Some("400 is always the DecodeError response, so it cannot also be declared")
             }
-            StatusCode::UNSUPPORTED_MEDIA_TYPE if endpoint.input().payload().body().is_some() => {
-                Some(
-                    "415 is always the unsupported media type response for an endpoint with a payload",
-                )
-            }
+            StatusCode::UNSUPPORTED_MEDIA_TYPE if endpoint.input().payload().is_some() => Some(
+                "415 is always the unsupported media type response for an endpoint with a payload",
+            ),
             _ => None,
         };
         if let Some(reason) = reserved {
@@ -457,7 +447,7 @@ fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
         })
     });
 
-    if endpoint.input().payload().body().is_some() {
+    if endpoint.input().payload().is_some() {
         responses.entry("415".into()).or_insert_with(
             || json!({"description": "The request body is not `application/json`."}),
         );

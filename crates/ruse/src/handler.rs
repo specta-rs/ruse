@@ -236,7 +236,7 @@ fn decode_request<In: InputType>(
     input: InputMeta,
     request: RawRequest,
 ) -> Result<Request<In>, RawResponse> {
-    let has_payload = input.payload().body().is_some();
+    let has_payload = input.payload().is_some();
     if has_payload && !accepts_json(&request.headers) {
         return Err(RawResponse::unsupported_media_type());
     }
@@ -291,6 +291,7 @@ pub(crate) trait ErasedHandler: Send + Sync + 'static {
     fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<RawResponse>;
 }
 
+#[allow(clippy::large_types_passed_by_value)]
 pub(crate) struct HandlerAdapter<F, In, Out, Err> {
     pub(crate) handler: F,
     pub(crate) input: InputMeta,

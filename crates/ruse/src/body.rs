@@ -101,24 +101,45 @@ impl fmt::Debug for BodyMeta {
 /// Runtime metadata for one request or response part.
 ///
 /// A part is absent when it has no body type, which is how an endpoint with no
-/// path, query, headers or payload is represented.
+/// path, query or headers is represented.
 #[derive(Clone, Copy, Debug)]
 pub struct PartMeta {
     body: Option<BodyMeta>,
-    annotations: Annotations,
 }
 
 impl PartMeta {
     /// An absent part.
-    pub(crate) const NONE: Self = Self {
-        body: None,
-        annotations: Annotations::EMPTY,
-    };
+    pub(crate) const NONE: Self = Self { body: None };
 
     /// A part with the body type `T`.
     pub(crate) const fn of<T: Type + 'static>() -> Self {
         Self {
             body: Some(BodyMeta::of::<T>()),
+        }
+    }
+
+    /// The part's body type, if it has one.
+    pub const fn body(self) -> Option<BodyMeta> {
+        self.body
+    }
+}
+
+/// Runtime metadata for a request payload.
+///
+/// Only payloads can carry annotations, so this is the one part that stores
+/// them. Keeping them off [`PartMeta`] keeps the metadata for a request's
+/// path, query and headers small.
+#[derive(Clone, Copy, Debug)]
+pub struct PayloadMeta {
+    body: BodyMeta,
+    annotations: Annotations,
+}
+
+impl PayloadMeta {
+    /// A JSON payload of type `T`.
+    pub(crate) const fn of<T: Type + 'static>() -> Self {
+        Self {
+            body: BodyMeta::of::<T>(),
             annotations: Annotations::EMPTY,
         }
     }
@@ -131,12 +152,12 @@ impl PartMeta {
         }
     }
 
-    /// The part's body type, if it has one.
-    pub const fn body(self) -> Option<BodyMeta> {
+    /// The payload's body type.
+    pub const fn body(self) -> BodyMeta {
         self.body
     }
 
-    /// The part's annotations.
+    /// The payload's annotations.
     pub const fn annotations(self) -> Annotations {
         self.annotations
     }

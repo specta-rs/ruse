@@ -162,7 +162,7 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
         flat_struct_fields(body, endpoint, "headers")?;
     }
 
-    if input.payload().body().is_some() && endpoint.method().is_bodyless() {
+    if input.payload().is_some() && endpoint.method().is_bodyless() {
         return Err(ValidationError::new(
             ValidationErrorKind::PayloadOnBodyless,
             format!(

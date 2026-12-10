@@ -25,7 +25,7 @@ mod union;
 mod validate;
 
 pub use annotation::{Annotation, Annotations};
-pub use body::{BodyList, BodyMeta, PartMeta, ResponseList, ResponseMeta};
+pub use body::{BodyList, BodyMeta, PartMeta, PayloadMeta, ResponseList, ResponseMeta};
 pub use codec::{DecodeError, DecodeLocation};
 pub use endpoint::Endpoint;
 pub use handler::{ErasedEndpoint, Request};

@@ -148,6 +148,7 @@ where
     }
 
     /// Replaces the annotations, keeping every other field.
+    #[allow(clippy::large_types_passed_by_value)]
     const fn with_annotations(self, annotations: Annotations) -> Self
     where
         In: Copy,
