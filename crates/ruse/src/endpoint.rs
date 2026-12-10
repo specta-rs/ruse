@@ -146,23 +146,6 @@ where
             annotations: self.annotations,
         }
     }
-
-    /// Replaces the annotations, keeping every other field.
-    #[allow(clippy::large_types_passed_by_value)]
-    const fn with_annotations(self, annotations: Annotations) -> Self
-    where
-        In: Copy,
-    {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input: self.input,
-            responses: self.responses,
-            errors: self.errors,
-            annotations,
-        }
-    }
 }
 
 impl<Q, H, B, Out, Err> Endpoint<Input<(), Q, H, B>, Out, Err>
@@ -254,8 +237,15 @@ where
     /// Attaches an annotation to the endpoint.
     #[must_use]
     pub const fn annotate(self, annotation: Annotation) -> Self {
-        let annotations = self.annotations.push(annotation);
-        self.with_annotations(annotations)
+        Endpoint {
+            method: self.method,
+            id: self.id,
+            path: self.path,
+            input: self.input,
+            responses: self.responses,
+            errors: self.errors,
+            annotations: self.annotations.push(annotation),
+        }
     }
 }
 
