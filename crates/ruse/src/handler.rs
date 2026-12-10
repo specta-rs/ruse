@@ -271,13 +271,14 @@ fn accepts_json(headers: &[(String, String)]) -> bool {
 ///
 /// Returns `None` when the type is not declared, which happens for
 /// `Responses::empty` and for a missing error declaration.
+#[allow(clippy::needless_pass_by_value)] // The union hands its box over to be dropped here.
 fn encode_selected(
     metas: &[ResponseMeta],
-    value: &(dyn std::any::Any + Send),
+    value: Box<dyn std::any::Any + Send>,
 ) -> Option<RawResponse> {
-    let type_id = value.type_id();
+    let type_id = value.as_ref().type_id();
     let meta = metas.iter().find(|meta| meta.body().type_id() == type_id)?;
-    Some(encode_response(meta, value))
+    Some(encode_response(meta, &*value))
 }
 
 /// A type-erased handler the router can call.
@@ -328,9 +329,9 @@ where
             };
 
             match (self.handler)(request).await {
-                Ok(responses) => encode_selected(&self.responses, responses.into_parts().as_ref())
+                Ok(responses) => encode_selected(&self.responses, responses.into_parts())
                     .unwrap_or_else(|| RawResponse::new(StatusCode::NO_CONTENT)),
-                Err(errors) => encode_selected(&self.errors, errors.into_parts().as_ref())
+                Err(errors) => encode_selected(&self.errors, errors.into_parts())
                     .unwrap_or_else(|| RawResponse::new(StatusCode::INTERNAL_SERVER_ERROR)),
             }
         })
