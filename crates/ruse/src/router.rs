@@ -76,23 +76,24 @@ impl Router {
             })
             .collect::<Vec<_>>();
 
-        let mut candidates = Vec::new();
+        let mut matched = None;
+        let mut allowed = Vec::new();
         for endpoint in &self.endpoints {
-            if let Some(params) = match_path(endpoint.path(), path) {
-                candidates.push((endpoint, params));
+            let Some(params) = match_path(endpoint.path(), path) else {
+                continue;
+            };
+            if Some(endpoint.method()) == method {
+                matched = Some((endpoint, params));
+                break;
+            }
+            if !allowed.contains(&endpoint.method()) {
+                allowed.push(endpoint.method());
             }
         }
 
-        if candidates.is_empty() {
-            return not_found();
-        }
-
-        let matched = candidates
-            .iter()
-            .find(|(endpoint, _)| Some(endpoint.method()) == method);
         if let Some((endpoint, params)) = matched {
             let raw = RawRequest {
-                path_params: params.clone(),
+                path_params: params,
                 query,
                 headers,
                 body,
@@ -100,13 +101,11 @@ impl Router {
             return to_http(endpoint.call(raw).await);
         }
 
-        let mut allowed = Vec::new();
-        for (endpoint, _) in candidates {
-            if !allowed.contains(&endpoint.method()) {
-                allowed.push(endpoint.method());
-            }
+        if allowed.is_empty() {
+            not_found()
+        } else {
+            method_not_allowed(&allowed)
         }
-        method_not_allowed(&allowed)
     }
 }
 
