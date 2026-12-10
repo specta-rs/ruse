@@ -5,7 +5,7 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/specta-rs/ruse"
 keywords = ["web", "framework", "typesafe"]
@@ -13,10 +13,13 @@ categories = ["web-programming"]
 
 [workspace.dependencies]
 ruse = { version = "0.1.0", path = "crates/ruse" }
+specta = "2.0.0-rc.29"
+http = "1"
+serde = { version = "1", features = ["derive"] }
+trybuild = "1"
 
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net"] }
 ruse-hyper = { version = "0.1.0", path = "crates/ruse-hyper" }
-ruse-workers-rs = { version = "0.1.0", path = "crates/ruse-workers-rs" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

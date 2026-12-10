@@ -1,1 +1,240 @@
-pub struct Response;
+use std::{fmt, marker::PhantomData};
+
+use http::StatusCode;
+use specta::{Type, Types, datatype::DataType};
+
+use crate::{
+    annotation::{Annotation, Annotations},
+    body::{BodyMeta, PartMeta, ResponseMeta},
+};
+
+/// Gives a response body type its default status code.
+///
+/// [`Response::of`](crate::Response::of) uses it. An endpoint can override the
+/// status with one of the named constructors or with
+/// [`Response::status`](crate::Response::status).
+///
+/// ```ignore
+/// impl HttpStatus for UserNotFound {
+///     const STATUS: StatusCode = StatusCode::NOT_FOUND;
+/// }
+/// ```
+pub trait HttpStatus {
+    /// The status used when the type is declared with `Response::of`.
+    const STATUS: StatusCode;
+}
+
+/// A typed response declaration.
+///
+/// A `Response<A>` says "this endpoint can respond with an `A` body and this
+/// status". It is metadata only: it is constructed in `const` endpoint
+/// definitions and never sent itself.
+///
+/// The status comes from `A: HttpStatus` with [`Response::of`], from a named
+/// constructor such as [`Response::ok`], or from an explicit
+/// [`Response::status`].
+pub struct Response<A = ()> {
+    status: StatusCode,
+    body: BodyMeta,
+    headers: PartMeta,
+    annotations: Annotations,
+    _marker: PhantomData<fn() -> A>,
+}
+
+impl Response<()> {
+    /// Declares a response whose status comes from `A: HttpStatus`.
+    pub const fn of<A>() -> Response<A>
+    where
+        A: HttpStatus + Type + 'static,
+    {
+        Response::with_status(A::STATUS)
+    }
+
+    /// Declares a `200 OK` response.
+    pub const fn ok<A>() -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(StatusCode::OK)
+    }
+
+    /// Declares a `201 Created` response.
+    pub const fn created<A>() -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(StatusCode::CREATED)
+    }
+
+    /// Declares a `202 Accepted` response.
+    pub const fn accepted<A>() -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(StatusCode::ACCEPTED)
+    }
+
+    /// Declares a `204 No Content` response.
+    pub const fn no_content<A>() -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(StatusCode::NO_CONTENT)
+    }
+
+    /// Declares a `400 Bad Request` response.
+    pub const fn bad_request<A>() -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(StatusCode::BAD_REQUEST)
+    }
+
+    /// Declares a `401 Unauthorized` response.
+    pub const fn unauthorized<A>() -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(StatusCode::UNAUTHORIZED)
+    }
+
+    /// Declares a `403 Forbidden` response.
+    pub const fn forbidden<A>() -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(StatusCode::FORBIDDEN)
+    }
+
+    /// Declares a `404 Not Found` response.
+    pub const fn not_found<A>() -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(StatusCode::NOT_FOUND)
+    }
+
+    /// Declares a `409 Conflict` response.
+    pub const fn conflict<A>() -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(StatusCode::CONFLICT)
+    }
+
+    /// Declares a `422 Unprocessable Entity` response.
+    pub const fn unprocessable<A>() -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(StatusCode::UNPROCESSABLE_ENTITY)
+    }
+
+    /// Declares a `500 Internal Server Error` response.
+    pub const fn internal_error<A>() -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+
+    /// Declares a response with an explicit status code.
+    pub const fn status<A>(status: StatusCode) -> Response<A>
+    where
+        A: Type + 'static,
+    {
+        Response::with_status(status)
+    }
+}
+
+impl<A> Response<A> {
+    const fn with_status(status: StatusCode) -> Self
+    where
+        A: Type + 'static,
+    {
+        Self {
+            status,
+            body: BodyMeta::of::<A>(),
+            headers: PartMeta::NONE,
+            annotations: Annotations::EMPTY,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Requires typed response headers.
+    ///
+    /// The body type becomes [`WithHeaders<A, H>`], so the handler has to
+    /// supply both values.
+    pub const fn headers<H>(self) -> Response<WithHeaders<A, H>>
+    where
+        A: Type + 'static,
+        H: Type + 'static,
+    {
+        Response {
+            status: self.status,
+            body: BodyMeta::of::<WithHeaders<A, H>>(),
+            headers: PartMeta::of::<H>(),
+            annotations: self.annotations,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Attaches an annotation to this response.
+    #[must_use]
+    pub const fn annotate(self, annotation: Annotation) -> Self {
+        Self {
+            status: self.status,
+            body: self.body,
+            headers: self.headers,
+            annotations: self.annotations.push(annotation),
+            _marker: PhantomData,
+        }
+    }
+
+    /// The runtime metadata of this declaration.
+    pub(crate) const fn meta(&self) -> ResponseMeta {
+        ResponseMeta {
+            status: self.status,
+            headers: self.headers,
+            body: self.body,
+            annotations: self.annotations,
+        }
+    }
+}
+
+impl<A> Copy for Response<A> {}
+
+impl<A> Clone for Response<A> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<A> fmt::Debug for Response<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("body", &self.body)
+            .field("headers", &self.headers)
+            .field("annotations", &self.annotations)
+            .finish()
+    }
+}
+
+/// A body together with the typed headers that go with it.
+///
+/// This is what [`Response::headers`] turns a body type into. Encoders send
+/// the body as usual and take the headers from the second field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WithHeaders<T, H>(
+    /// The response body.
+    pub T,
+    /// The typed response headers.
+    pub H,
+);
+
+impl<T: Type, H> Type for WithHeaders<T, H> {
+    fn definition(types: &mut Types) -> DataType {
+        T::definition(types)
+    }
+}

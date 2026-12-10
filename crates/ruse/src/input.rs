@@ -1,0 +1,157 @@
+use std::marker::PhantomData;
+
+use specta::Type;
+
+use crate::body::PartMeta;
+
+/// The runtime metadata of an [`Input`]'s four parts.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // read by validation and OpenAPI generation
+pub struct InputMeta {
+    pub(crate) path: PartMeta,
+    pub(crate) query: PartMeta,
+    pub(crate) headers: PartMeta,
+    pub(crate) payload: PartMeta,
+}
+
+/// The typed parts an endpoint accepts.
+///
+/// The defaults are "no path parameters, no query, no typed headers and no
+/// payload". Each `const fn` builder method on [`Endpoint`](crate::Endpoint)
+/// fills in one slot, which is why the endpoint and its handler can share one
+/// type alias:
+///
+/// ```ignore
+/// type GetUserIn = Input<UserPath, (), CommonHeaders>;
+/// ```
+///
+/// `Input` is a value only so it can carry runtime metadata; users never
+/// construct it.
+pub struct Input<Path = (), Query = (), Headers = (), Payload = ()> {
+    path: PartMeta,
+    query: PartMeta,
+    headers: PartMeta,
+    payload: PartMeta,
+    #[allow(clippy::type_complexity)]
+    _marker: PhantomData<fn() -> (Path, Query, Headers, Payload)>,
+}
+
+impl Input<(), (), (), ()> {
+    /// An input with no parts.
+    pub(crate) const EMPTY: Self = Self {
+        path: PartMeta::NONE,
+        query: PartMeta::NONE,
+        headers: PartMeta::NONE,
+        payload: PartMeta::NONE,
+        _marker: PhantomData,
+    };
+}
+
+impl<P, Q, H, B> Input<P, Q, H, B> {
+    /// The runtime metadata of every part.
+    pub(crate) const fn parts(&self) -> InputMeta {
+        InputMeta {
+            path: self.path,
+            query: self.query,
+            headers: self.headers,
+            payload: self.payload,
+        }
+    }
+}
+
+impl<Q, H, B> Input<(), Q, H, B> {
+    /// Sets the path type.
+    pub(crate) const fn with_path<P: Type + 'static>(self) -> Input<P, Q, H, B> {
+        Input {
+            path: PartMeta::of::<P>(),
+            query: self.query,
+            headers: self.headers,
+            payload: self.payload,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<P, H, B> Input<P, (), H, B> {
+    /// Sets the query type.
+    pub(crate) const fn with_query<Q: Type + 'static>(self) -> Input<P, Q, H, B> {
+        Input {
+            path: self.path,
+            query: PartMeta::of::<Q>(),
+            headers: self.headers,
+            payload: self.payload,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<P, Q, B> Input<P, Q, (), B> {
+    /// Sets the typed headers.
+    pub(crate) const fn with_headers<H: Type + 'static>(self) -> Input<P, Q, H, B> {
+        Input {
+            path: self.path,
+            query: self.query,
+            headers: PartMeta::of::<H>(),
+            payload: self.payload,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<P, Q, H> Input<P, Q, H, ()> {
+    /// Sets the payload type and its metadata.
+    #[allow(clippy::large_types_passed_by_value)]
+    pub(crate) const fn with_payload<B>(self, payload: PartMeta) -> Input<P, Q, H, B> {
+        Input {
+            path: self.path,
+            query: self.query,
+            headers: self.headers,
+            payload,
+            _marker: PhantomData,
+        }
+    }
+}
+
+/// Exposes an [`Input`]'s part types and runtime metadata.
+///
+/// This is how [`Request`](crate::Request) names the decoded values. Users
+/// never implement it by hand.
+#[doc(hidden)]
+pub trait InputType {
+    /// The decoded path type.
+    type Path;
+    /// The decoded query type.
+    type Query;
+    /// The decoded headers type.
+    type Headers;
+    /// The decoded payload type.
+    type Payload;
+
+    /// The runtime metadata of every part.
+    fn metadata(&self) -> InputMeta;
+}
+
+impl<P, Q, H, B> InputType for Input<P, Q, H, B> {
+    type Path = P;
+    type Query = Q;
+    type Headers = H;
+    type Payload = B;
+
+    fn metadata(&self) -> InputMeta {
+        self.parts()
+    }
+}
+
+impl<Path, Query, Headers, Payload> Copy for Input<Path, Query, Headers, Payload> {}
+
+impl<Path, Query, Headers, Payload> Clone for Input<Path, Query, Headers, Payload> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Path, Query, Headers, Payload> std::fmt::Debug for Input<Path, Query, Headers, Payload> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.parts().fmt(f)
+    }
+}

@@ -9,5 +9,14 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[dependencies]
+http.workspace = true
+specta.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+specta = { workspace = true, features = ["derive"] }
+trybuild.workspace = true
+
 [lints]
 workspace = true
