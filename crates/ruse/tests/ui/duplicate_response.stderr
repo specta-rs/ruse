@@ -1,0 +1,32 @@
+error[E0283]: type annotations needed
+  --> tests/ui/duplicate_response.rs:29:47
+   |
+29 |     let _responses: Responses<(User, User)> = Responses::new(user);
+   |                                               ^^^^^^^^^^^^^^ cannot infer type of the type parameter `I` declared on the associated function `new`
+   |
+   = note: multiple `impl`s satisfying `(User, User): Contains<User, _>` found in the `ruse` crate:
+           - impl<A0, A1> Contains<A0, Here> for (A0, A1);
+           - impl<A0, A1> Contains<A1, There<Here>> for (A0, A1);
+   = note: the type must also implement `ruse::union::Index`
+note: required by a bound in `Responses::<L>::new`
+  --> src/union/mod.rs
+   |
+   | impl<L> Responses<L> {
+...
+   |     pub fn new<T, I>(value: T) -> Self
+...
+   |         L: Contains<T, I>,
+   |            ^^^^^^^^^^^^^^ required by this bound in `Responses::<L>::new`
+note: required by a bound in `Responses::<L>::new`
+  --> src/union/mod.rs
+   |
+   | impl<L> Responses<L> {
+...
+   |     pub fn new<T, I>(value: T) -> Self
+...
+   |         I: Index,
+   |            ^^^^^ required by this bound in `Responses::<L>::new`
+help: consider specifying the generic arguments
+   |
+29 |     let _responses: Responses<(User, User)> = Responses::new::<User, I>(user);
+   |                                                             +++++++++++

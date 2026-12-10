@@ -1,0 +1,27 @@
+error[E0277]: the trait bound `(NotFound,): Contains<Unauthorized, _>` is not satisfied
+  --> tests/ui/undeclared_error.rs:26:21
+   |
+26 |     Err(Errors::new(Unauthorized))
+   |         ----------- ^^^^^^^^^^^^ the trait `Contains<Unauthorized, _>` is not implemented for `(NotFound,)`
+   |         |
+   |         required by a bound introduced by this call
+   |
+   = help: the following other types implement trait `Contains<T, I>`:
+             `(A0,)` implements `Contains<A0, Here>`
+             `(A0, A1)` implements `Contains<A0, Here>`
+             `(A0, A1)` implements `Contains<A1, There<Here>>`
+             `(A0, A1, A2)` implements `Contains<A0, Here>`
+             `(A0, A1, A2)` implements `Contains<A1, There<Here>>`
+             `(A0, A1, A2)` implements `Contains<A2, There<There<Here>>>`
+             `(A0, A1, A2, A3)` implements `Contains<A0, Here>`
+             `(A0, A1, A2, A3)` implements `Contains<A1, There<Here>>`
+           and $N others
+note: required by a bound in `Errors::<L>::new`
+  --> src/union/mod.rs
+   |
+   | impl<L> Errors<L> {
+...
+   |     pub fn new<T, I>(value: T) -> Self
+...
+   |         L: Contains<T, I>,
+   |            ^^^^^^^^^^^^^^ required by this bound in `Errors::<L>::new`
