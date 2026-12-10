@@ -60,16 +60,25 @@ pub struct Input<Path = (), Query = (), Headers = (), Payload = ()> {
 
 impl Input<(), (), (), ()> {
     /// An input with no parts.
-    pub(crate) const EMPTY: Self = Self {
-        path: None,
-        query: None,
-        headers: None,
-        payload: None,
-        _marker: PhantomData,
-    };
+    pub(crate) const EMPTY: Self = Self::new(None, None, None, None);
 }
 
 impl<P, Q, H, B> Input<P, Q, H, B> {
+    const fn new(
+        path: Option<BodyMeta>,
+        query: Option<BodyMeta>,
+        headers: Option<BodyMeta>,
+        payload: Option<PayloadMeta>,
+    ) -> Self {
+        Self {
+            path,
+            query,
+            headers,
+            payload,
+            _marker: PhantomData,
+        }
+    }
+
     /// The runtime metadata of every part.
     pub(crate) const fn parts(&self) -> InputMeta {
         InputMeta {
@@ -84,39 +93,36 @@ impl<P, Q, H, B> Input<P, Q, H, B> {
 impl<Q, H, B> Input<(), Q, H, B> {
     /// Sets the path type.
     pub(crate) const fn with_path<P: Type + 'static>(self) -> Input<P, Q, H, B> {
-        Input {
-            path: Some(BodyMeta::of::<P>()),
-            query: self.query,
-            headers: self.headers,
-            payload: self.payload,
-            _marker: PhantomData,
-        }
+        Input::new(
+            Some(BodyMeta::of::<P>()),
+            self.query,
+            self.headers,
+            self.payload,
+        )
     }
 }
 
 impl<P, H, B> Input<P, (), H, B> {
     /// Sets the query type.
     pub(crate) const fn with_query<Q: Type + 'static>(self) -> Input<P, Q, H, B> {
-        Input {
-            path: self.path,
-            query: Some(BodyMeta::of::<Q>()),
-            headers: self.headers,
-            payload: self.payload,
-            _marker: PhantomData,
-        }
+        Input::new(
+            self.path,
+            Some(BodyMeta::of::<Q>()),
+            self.headers,
+            self.payload,
+        )
     }
 }
 
 impl<P, Q, B> Input<P, Q, (), B> {
     /// Sets the typed headers.
     pub(crate) const fn with_headers<H: Type + 'static>(self) -> Input<P, Q, H, B> {
-        Input {
-            path: self.path,
-            query: self.query,
-            headers: Some(BodyMeta::of::<H>()),
-            payload: self.payload,
-            _marker: PhantomData,
-        }
+        Input::new(
+            self.path,
+            self.query,
+            Some(BodyMeta::of::<H>()),
+            self.payload,
+        )
     }
 }
 
@@ -124,13 +130,7 @@ impl<P, Q, H> Input<P, Q, H, ()> {
     /// Sets the payload type and its metadata.
     #[allow(clippy::large_types_passed_by_value)]
     pub(crate) const fn with_payload<B>(self, payload: PayloadMeta) -> Input<P, Q, H, B> {
-        Input {
-            path: self.path,
-            query: self.query,
-            headers: self.headers,
-            payload: Some(payload),
-            _marker: PhantomData,
-        }
+        Input::new(self.path, self.query, self.headers, Some(payload))
     }
 }
 
