@@ -125,7 +125,8 @@ fn percent_decode(value: &str, plus_is_space: bool) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
 /// Turns serialized typed response headers into header name/value pairs.
@@ -259,11 +260,12 @@ struct Strings {
 
 impl Strings {
     fn single(self, expected: &str) -> Result<String, de::value::Error> {
-        match self.values.as_slice() {
-            [value] => Ok(value.clone()),
+        let found = self.values.len();
+        let mut values = self.values.into_iter();
+        match values.next() {
+            Some(value) if values.next().is_none() => Ok(value),
             _ => Err(de::Error::custom(format!(
-                "expected a single {expected} value, found {}",
-                self.values.len()
+                "expected a single {expected} value, found {found}"
             ))),
         }
     }
