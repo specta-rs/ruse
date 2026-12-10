@@ -22,7 +22,8 @@ docs UIs, tracing, Workers) is in [`PLAN-NEXT.md`](./PLAN-NEXT.md).
 - **Type checking can't be skipped.** A handler that doesn't match its endpoint,
   or returns a type the endpoint doesn't declare, fails `cargo check` (and so
   shows in rust-analyzer).
-- **Rust 1.85** (MSRV), edition 2024, no `unsafe`.
+- **Rust 1.95** (MSRV, set by specta 2's release candidates), edition 2024,
+  no `unsafe`.
 
 ## Design
 
