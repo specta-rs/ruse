@@ -88,6 +88,82 @@ impl Endpoint<Input> {
     }
 }
 
+impl<In, Out, Err> Endpoint<In, Out, Err>
+where
+    Out: BodyList,
+    Err: BodyList,
+{
+    /// Replaces the input type, keeping every other field.
+    const fn with_input<NewIn>(self, input: NewIn) -> Endpoint<NewIn, Out, Err>
+    where
+        In: Copy,
+    {
+        Endpoint {
+            method: self.method,
+            id: self.id,
+            path: self.path,
+            input,
+            responses: self.responses,
+            errors: self.errors,
+            annotations: self.annotations,
+        }
+    }
+
+    /// Replaces the declared responses, keeping every other field.
+    const fn with_responses<NewOut: BodyList>(
+        self,
+        responses: NewOut::Responses,
+    ) -> Endpoint<In, NewOut, Err>
+    where
+        In: Copy,
+    {
+        Endpoint {
+            method: self.method,
+            id: self.id,
+            path: self.path,
+            input: self.input,
+            responses,
+            errors: self.errors,
+            annotations: self.annotations,
+        }
+    }
+
+    /// Replaces the declared errors, keeping every other field.
+    const fn with_errors<NewErr: BodyList>(
+        self,
+        errors: NewErr::Responses,
+    ) -> Endpoint<In, Out, NewErr>
+    where
+        In: Copy,
+    {
+        Endpoint {
+            method: self.method,
+            id: self.id,
+            path: self.path,
+            input: self.input,
+            responses: self.responses,
+            errors,
+            annotations: self.annotations,
+        }
+    }
+
+    /// Replaces the annotations, keeping every other field.
+    const fn with_annotations(self, annotations: Annotations) -> Self
+    where
+        In: Copy,
+    {
+        Endpoint {
+            method: self.method,
+            id: self.id,
+            path: self.path,
+            input: self.input,
+            responses: self.responses,
+            errors: self.errors,
+            annotations,
+        }
+    }
+}
+
 impl<Q, H, B, Out, Err> Endpoint<Input<(), Q, H, B>, Out, Err>
 where
     Out: BodyList,
@@ -95,15 +171,8 @@ where
 {
     /// Sets the path parameter type.
     pub const fn path<P: Type + 'static>(self) -> Endpoint<Input<P, Q, H, B>, Out, Err> {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input: self.input.with_path::<P>(),
-            responses: self.responses,
-            errors: self.errors,
-            annotations: self.annotations,
-        }
+        let input = self.input.with_path::<P>();
+        self.with_input(input)
     }
 }
 
@@ -114,15 +183,8 @@ where
 {
     /// Sets the query parameter type.
     pub const fn query<Q: Type + 'static>(self) -> Endpoint<Input<P, Q, H, B>, Out, Err> {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input: self.input.with_query::<Q>(),
-            responses: self.responses,
-            errors: self.errors,
-            annotations: self.annotations,
-        }
+        let input = self.input.with_query::<Q>();
+        self.with_input(input)
     }
 }
 
@@ -133,15 +195,8 @@ where
 {
     /// Sets the typed request headers.
     pub const fn headers<H: Type + 'static>(self) -> Endpoint<Input<P, Q, H, B>, Out, Err> {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input: self.input.with_headers::<H>(),
-            responses: self.responses,
-            errors: self.errors,
-            annotations: self.annotations,
-        }
+        let input = self.input.with_headers::<H>();
+        self.with_input(input)
     }
 }
 
@@ -160,15 +215,8 @@ where
         self,
         payload: Payload<B>,
     ) -> Endpoint<Input<P, Q, H, B>, Out, Err> {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input: self.input.with_payload::<B>(payload.meta()),
-            responses: self.responses,
-            errors: self.errors,
-            annotations: self.annotations,
-        }
+        let input = self.input.with_payload::<B>(payload.meta());
+        self.with_input(input)
     }
 }
 
@@ -187,15 +235,7 @@ where
         R: ResponseList,
         R::Bodies: BodyList<Responses = R>,
     {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input: self.input,
-            responses,
-            errors: self.errors,
-            annotations: self.annotations,
-        }
+        self.with_responses::<R::Bodies>(responses)
     }
 
     /// Declares the errors.
@@ -207,29 +247,14 @@ where
         E: ResponseList,
         E::Bodies: BodyList<Responses = E>,
     {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input: self.input,
-            responses: self.responses,
-            errors,
-            annotations: self.annotations,
-        }
+        self.with_errors::<E::Bodies>(errors)
     }
 
     /// Attaches an annotation to the endpoint.
     #[must_use]
     pub const fn annotate(self, annotation: Annotation) -> Self {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input: self.input,
-            responses: self.responses,
-            errors: self.errors,
-            annotations: self.annotations.push(annotation),
-        }
+        let annotations = self.annotations.push(annotation);
+        self.with_annotations(annotations)
     }
 }
 
