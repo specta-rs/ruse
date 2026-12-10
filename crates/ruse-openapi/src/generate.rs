@@ -176,11 +176,7 @@ fn components(definitions: Map<String, Value>) -> Result<Map<String, Value>, Err
 
     let mut components = Map::new();
     for (key, definition) in definitions {
-        let name = renames
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| schema::component_name(&key));
-        components.insert(name, rewrite_refs(definition, &renames));
+        components.insert(renames[&key].clone(), rewrite_refs(definition, &renames));
     }
 
     if components.contains_key(DECODE_ERROR_COMPONENT) {
@@ -200,8 +196,15 @@ fn rewrite_refs(value: Value, renames: &BTreeMap<String, String>) -> Value {
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(key, value)| {
-                    let rewritten = rewrite_ref(&key, &value, renames);
-                    (key, rewritten)
+                    if key == "$ref"
+                        && let Value::String(reference) = &value
+                        && let Some(token) = reference.strip_prefix("#/$defs/")
+                        && let Some(name) = renames.get(&schema::decode_ref_token(token))
+                    {
+                        (key, Value::String(format!("{REF_PREFIX}{name}")))
+                    } else {
+                        (key, rewrite_refs(value, renames))
+                    }
                 })
                 .collect(),
         ),
@@ -213,17 +216,6 @@ fn rewrite_refs(value: Value, renames: &BTreeMap<String, String>) -> Value {
         ),
         other => other,
     }
-}
-
-fn rewrite_ref(key: &str, value: &Value, renames: &BTreeMap<String, String>) -> Value {
-    if key == "$ref"
-        && let Value::String(reference) = value
-        && let Some(token) = reference.strip_prefix("#/$defs/")
-        && let Some(name) = renames.get(&schema::decode_ref_token(token))
-    {
-        return Value::String(format!("{REF_PREFIX}{name}"));
-    }
-    rewrite_refs(value.clone(), renames)
 }
 
 fn decode_error_schema() -> Value {
@@ -531,7 +523,9 @@ fn prune_components(
 ) -> Map<String, Value> {
     let mut used = BTreeSet::new();
     for operation in paths.values() {
-        collect_refs(&Value::Object(operation.clone()), &mut used);
+        for value in operation.values() {
+            collect_refs(value, &mut used);
+        }
     }
 
     loop {
