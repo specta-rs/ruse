@@ -64,7 +64,7 @@ impl Response<()> {
     where
         A: HttpStatus + Type + Serialize + 'static,
     {
-        Response::with_status(A::STATUS)
+        Response::status(A::STATUS)
     }
 
     /// Declares a `200 OK` response.
@@ -72,7 +72,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(StatusCode::OK)
+        Response::status(StatusCode::OK)
     }
 
     /// Declares a `201 Created` response.
@@ -80,7 +80,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(StatusCode::CREATED)
+        Response::status(StatusCode::CREATED)
     }
 
     /// Declares a `202 Accepted` response.
@@ -88,7 +88,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(StatusCode::ACCEPTED)
+        Response::status(StatusCode::ACCEPTED)
     }
 
     /// Declares a `204 No Content` response.
@@ -96,7 +96,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(StatusCode::NO_CONTENT)
+        Response::status(StatusCode::NO_CONTENT)
     }
 
     /// Declares a `400 Bad Request` response.
@@ -104,7 +104,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(StatusCode::BAD_REQUEST)
+        Response::status(StatusCode::BAD_REQUEST)
     }
 
     /// Declares a `401 Unauthorized` response.
@@ -112,7 +112,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(StatusCode::UNAUTHORIZED)
+        Response::status(StatusCode::UNAUTHORIZED)
     }
 
     /// Declares a `403 Forbidden` response.
@@ -120,7 +120,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(StatusCode::FORBIDDEN)
+        Response::status(StatusCode::FORBIDDEN)
     }
 
     /// Declares a `404 Not Found` response.
@@ -128,7 +128,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(StatusCode::NOT_FOUND)
+        Response::status(StatusCode::NOT_FOUND)
     }
 
     /// Declares a `409 Conflict` response.
@@ -136,7 +136,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(StatusCode::CONFLICT)
+        Response::status(StatusCode::CONFLICT)
     }
 
     /// Declares a `422 Unprocessable Entity` response.
@@ -144,7 +144,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(StatusCode::UNPROCESSABLE_ENTITY)
+        Response::status(StatusCode::UNPROCESSABLE_ENTITY)
     }
 
     /// Declares a `500 Internal Server Error` response.
@@ -152,7 +152,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(StatusCode::INTERNAL_SERVER_ERROR)
+        Response::status(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
     /// Declares a response with an explicit status code.
@@ -160,16 +160,7 @@ impl Response<()> {
     where
         A: Type + Serialize + 'static,
     {
-        Response::with_status(status)
-    }
-}
-
-impl<A> Response<A> {
-    const fn with_status(status: StatusCode) -> Self
-    where
-        A: Type + Serialize + 'static,
-    {
-        Self {
+        Response {
             status,
             body: BodyMeta::encodable::<A>(),
             headers: PartMeta::NONE,
@@ -178,7 +169,9 @@ impl<A> Response<A> {
             _marker: PhantomData,
         }
     }
+}
 
+impl<A> Response<A> {
     /// Requires typed response headers.
     ///
     /// The body type becomes [`WithHeaders<A, H>`], so the handler has to
