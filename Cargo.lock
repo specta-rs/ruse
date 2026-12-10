@@ -105,7 +105,9 @@ version = "0.1.0"
 dependencies = [
  "http",
  "serde",
+ "serde_json",
  "specta",
+ "tokio",
  "trybuild",
 ]
 

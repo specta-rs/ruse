@@ -41,4 +41,19 @@ impl Method {
             Self::Post | Self::Put | Self::Patch | Self::Delete => false,
         }
     }
+
+    /// Converts an `http` method, returning `None` for methods Ruse doesn't
+    /// route.
+    pub(crate) fn from_http(method: &http::Method) -> Option<Self> {
+        match method.as_str() {
+            "GET" => Some(Self::Get),
+            "POST" => Some(Self::Post),
+            "PUT" => Some(Self::Put),
+            "PATCH" => Some(Self::Patch),
+            "DELETE" => Some(Self::Delete),
+            "HEAD" => Some(Self::Head),
+            "OPTIONS" => Some(Self::Options),
+            _ => None,
+        }
+    }
 }

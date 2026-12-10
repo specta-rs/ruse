@@ -1,11 +1,12 @@
-use std::{fmt, marker::PhantomData};
+use std::{any::Any, fmt, marker::PhantomData};
 
 use http::StatusCode;
+use serde::{Serialize, Serializer};
 use specta::{Type, Types, datatype::DataType};
 
 use crate::{
     annotation::{Annotation, Annotations},
-    body::{BodyMeta, PartMeta, ResponseMeta},
+    body::{BodyMeta, HeaderEncoder, PartMeta, ResponseMeta},
 };
 
 /// Gives a response body type its default status code.
@@ -37,15 +38,31 @@ pub struct Response<A = ()> {
     status: StatusCode,
     body: BodyMeta,
     headers: PartMeta,
+    header_encoder: HeaderEncoder,
     annotations: Annotations,
     _marker: PhantomData<fn() -> A>,
+}
+
+fn no_headers(_: &(dyn Any + Send)) -> Vec<(String, String)> {
+    Vec::new()
+}
+
+fn encode_headers<A, H>(value: &(dyn Any + Send)) -> Vec<(String, String)>
+where
+    A: 'static,
+    H: Serialize + 'static,
+{
+    match value.downcast_ref::<WithHeaders<A, H>>() {
+        Some(WithHeaders(_, headers)) => crate::codec::header_pairs(headers),
+        None => Vec::new(),
+    }
 }
 
 impl Response<()> {
     /// Declares a response whose status comes from `A: HttpStatus`.
     pub const fn of<A>() -> Response<A>
     where
-        A: HttpStatus + Type + 'static,
+        A: HttpStatus + Type + Serialize + 'static,
     {
         Response::with_status(A::STATUS)
     }
@@ -53,7 +70,7 @@ impl Response<()> {
     /// Declares a `200 OK` response.
     pub const fn ok<A>() -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(StatusCode::OK)
     }
@@ -61,7 +78,7 @@ impl Response<()> {
     /// Declares a `201 Created` response.
     pub const fn created<A>() -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(StatusCode::CREATED)
     }
@@ -69,7 +86,7 @@ impl Response<()> {
     /// Declares a `202 Accepted` response.
     pub const fn accepted<A>() -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(StatusCode::ACCEPTED)
     }
@@ -77,7 +94,7 @@ impl Response<()> {
     /// Declares a `204 No Content` response.
     pub const fn no_content<A>() -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(StatusCode::NO_CONTENT)
     }
@@ -85,7 +102,7 @@ impl Response<()> {
     /// Declares a `400 Bad Request` response.
     pub const fn bad_request<A>() -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(StatusCode::BAD_REQUEST)
     }
@@ -93,7 +110,7 @@ impl Response<()> {
     /// Declares a `401 Unauthorized` response.
     pub const fn unauthorized<A>() -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(StatusCode::UNAUTHORIZED)
     }
@@ -101,7 +118,7 @@ impl Response<()> {
     /// Declares a `403 Forbidden` response.
     pub const fn forbidden<A>() -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(StatusCode::FORBIDDEN)
     }
@@ -109,7 +126,7 @@ impl Response<()> {
     /// Declares a `404 Not Found` response.
     pub const fn not_found<A>() -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(StatusCode::NOT_FOUND)
     }
@@ -117,7 +134,7 @@ impl Response<()> {
     /// Declares a `409 Conflict` response.
     pub const fn conflict<A>() -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(StatusCode::CONFLICT)
     }
@@ -125,7 +142,7 @@ impl Response<()> {
     /// Declares a `422 Unprocessable Entity` response.
     pub const fn unprocessable<A>() -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(StatusCode::UNPROCESSABLE_ENTITY)
     }
@@ -133,7 +150,7 @@ impl Response<()> {
     /// Declares a `500 Internal Server Error` response.
     pub const fn internal_error<A>() -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(StatusCode::INTERNAL_SERVER_ERROR)
     }
@@ -141,7 +158,7 @@ impl Response<()> {
     /// Declares a response with an explicit status code.
     pub const fn status<A>(status: StatusCode) -> Response<A>
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Response::with_status(status)
     }
@@ -150,12 +167,13 @@ impl Response<()> {
 impl<A> Response<A> {
     const fn with_status(status: StatusCode) -> Self
     where
-        A: Type + 'static,
+        A: Type + Serialize + 'static,
     {
         Self {
             status,
-            body: BodyMeta::of::<A>(),
+            body: BodyMeta::encodable::<A>(),
             headers: PartMeta::NONE,
+            header_encoder: no_headers,
             annotations: Annotations::EMPTY,
             _marker: PhantomData,
         }
@@ -167,13 +185,14 @@ impl<A> Response<A> {
     /// supply both values.
     pub const fn headers<H>(self) -> Response<WithHeaders<A, H>>
     where
-        A: Type + 'static,
-        H: Type + 'static,
+        A: Type + Serialize + 'static,
+        H: Type + Serialize + 'static,
     {
         Response {
             status: self.status,
-            body: BodyMeta::of::<WithHeaders<A, H>>(),
+            body: BodyMeta::encodable::<WithHeaders<A, H>>(),
             headers: PartMeta::of::<H>(),
+            header_encoder: encode_headers::<A, H>,
             annotations: self.annotations,
             _marker: PhantomData,
         }
@@ -186,6 +205,7 @@ impl<A> Response<A> {
             status: self.status,
             body: self.body,
             headers: self.headers,
+            header_encoder: self.header_encoder,
             annotations: self.annotations.push(annotation),
             _marker: PhantomData,
         }
@@ -198,6 +218,7 @@ impl<A> Response<A> {
             headers: self.headers,
             body: self.body,
             annotations: self.annotations,
+            header_encoder: self.header_encoder,
         }
     }
 }
@@ -216,6 +237,7 @@ impl<A> fmt::Debug for Response<A> {
             .field("status", &self.status)
             .field("body", &self.body)
             .field("headers", &self.headers)
+            .field("header_encoder", &self.header_encoder)
             .field("annotations", &self.annotations)
             .finish()
     }
@@ -236,5 +258,11 @@ pub struct WithHeaders<T, H>(
 impl<T: Type, H> Type for WithHeaders<T, H> {
     fn definition(types: &mut Types) -> DataType {
         T::definition(types)
+    }
+}
+
+impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
     }
 }

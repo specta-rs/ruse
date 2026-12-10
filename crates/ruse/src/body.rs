@@ -1,27 +1,61 @@
-use std::{any::TypeId, fmt};
+use std::{any::Any, any::TypeId, fmt};
 
 use http::StatusCode;
+use serde::Serialize;
 use specta::{Type, Types, datatype::DataType};
 
 use crate::annotation::Annotations;
+
+/// Serializes a body value with its concrete type recovered from `Any`.
+fn encode_json<T: Serialize + 'static>(
+    value: &(dyn Any + Send),
+) -> Result<Vec<u8>, serde_json::Error> {
+    let value = value
+        .downcast_ref::<T>()
+        .expect("response body type matches its declaration");
+    serde_json::to_vec(value)
+}
+
+/// The erased function that serializes a response body.
+type BodyEncoder = fn(&(dyn Any + Send)) -> Result<Vec<u8>, serde_json::Error>;
+
+/// The erased function that serializes a response's typed headers.
+pub(crate) type HeaderEncoder = fn(&(dyn Any + Send)) -> Vec<(String, String)>;
 
 /// The runtime identity and `specta` definition of a body type.
 ///
 /// This is the type-erased part of a body: the type itself lives in the
 /// endpoint's type parameters, while this value is stored in the endpoint so
 /// validators and exporters can reach it without knowing the type.
+///
+/// Response bodies also carry an encoder, because the runtime has to turn a
+/// union's boxed value back into JSON.
 #[derive(Clone, Copy)]
 pub struct BodyMeta {
     type_id: TypeId,
     definition: fn(&mut Types) -> DataType,
+    encode: Option<BodyEncoder>,
 }
 
 impl BodyMeta {
     /// Captures `T`'s identity and `specta` definition.
+    ///
+    /// The result has no encoder; use it for request parts and for metadata
+    /// that is never serialized.
     pub const fn of<T: Type + 'static>() -> Self {
         Self {
             type_id: TypeId::of::<T>(),
             definition: <T as Type>::definition,
+            encode: None,
+        }
+    }
+
+    /// Captures `T`'s identity, definition and JSON encoder.
+    pub(crate) const fn encodable<T: Type + Serialize + 'static>() -> Self {
+        Self {
+            type_id: TypeId::of::<T>(),
+            definition: <T as Type>::definition,
+            encode: Some(encode_json::<T>),
         }
     }
 
@@ -33,6 +67,14 @@ impl BodyMeta {
     /// Builds the body type's `specta` definition.
     pub fn data_type(self, types: &mut Types) -> DataType {
         (self.definition)(types)
+    }
+
+    /// Encodes a boxed value of this type as JSON.
+    pub(crate) fn encode(
+        self,
+        value: &(dyn Any + Send),
+    ) -> Option<Result<Vec<u8>, serde_json::Error>> {
+        self.encode.map(|encode| encode(value))
     }
 }
 
@@ -78,13 +120,12 @@ impl PartMeta {
     }
 
     /// The part's body type, if it has one.
-    #[allow(dead_code)] // used by validation and OpenAPI generation
     pub(crate) const fn body(self) -> Option<BodyMeta> {
         self.body
     }
 
     /// The part's annotations.
-    #[allow(dead_code)] // used by validation and OpenAPI generation
+    #[allow(dead_code)] // read by OpenAPI generation
     pub(crate) const fn annotations(self) -> Annotations {
         self.annotations
     }
@@ -97,6 +138,7 @@ pub struct ResponseMeta {
     pub(crate) headers: PartMeta,
     pub(crate) body: BodyMeta,
     pub(crate) annotations: Annotations,
+    pub(crate) header_encoder: HeaderEncoder,
 }
 
 impl ResponseMeta {

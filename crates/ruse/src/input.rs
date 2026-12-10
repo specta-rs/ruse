@@ -1,17 +1,39 @@
 use std::marker::PhantomData;
 
+use serde::de::DeserializeOwned;
 use specta::Type;
 
 use crate::body::PartMeta;
 
 /// The runtime metadata of an [`Input`]'s four parts.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // read by validation and OpenAPI generation
 pub struct InputMeta {
     pub(crate) path: PartMeta,
     pub(crate) query: PartMeta,
     pub(crate) headers: PartMeta,
     pub(crate) payload: PartMeta,
+}
+
+impl InputMeta {
+    /// The path parameters.
+    pub(crate) const fn path(self) -> PartMeta {
+        self.path
+    }
+
+    /// The query parameters.
+    pub(crate) const fn query(self) -> PartMeta {
+        self.query
+    }
+
+    /// The typed headers.
+    pub(crate) const fn headers(self) -> PartMeta {
+        self.headers
+    }
+
+    /// The JSON payload.
+    pub(crate) const fn payload(self) -> PartMeta {
+        self.payload
+    }
 }
 
 /// The typed parts an endpoint accepts.
@@ -116,22 +138,31 @@ impl<P, Q, H> Input<P, Q, H, ()> {
 ///
 /// This is how [`Request`](crate::Request) names the decoded values. Users
 /// never implement it by hand.
+///
+/// Every part is decoded with serde, so a type that doesn't implement
+/// `Deserialize` fails to compile when the endpoint is handled.
 #[doc(hidden)]
 pub trait InputType {
     /// The decoded path type.
-    type Path;
+    type Path: DeserializeOwned + Send;
     /// The decoded query type.
-    type Query;
+    type Query: DeserializeOwned + Send;
     /// The decoded headers type.
-    type Headers;
+    type Headers: DeserializeOwned + Send;
     /// The decoded payload type.
-    type Payload;
+    type Payload: DeserializeOwned + Send;
 
     /// The runtime metadata of every part.
     fn metadata(&self) -> InputMeta;
 }
 
-impl<P, Q, H, B> InputType for Input<P, Q, H, B> {
+impl<P, Q, H, B> InputType for Input<P, Q, H, B>
+where
+    P: DeserializeOwned + Send,
+    Q: DeserializeOwned + Send,
+    H: DeserializeOwned + Send,
+    B: DeserializeOwned + Send,
+{
     type Path = P;
     type Query = Q;
     type Headers = H;

@@ -13,6 +13,7 @@
 
 mod annotation;
 mod body;
+mod codec;
 mod endpoint;
 mod handler;
 mod input;
@@ -21,9 +22,11 @@ mod payload;
 mod response;
 mod router;
 mod union;
+mod validate;
 
 pub use annotation::{Annotation, Annotations};
 pub use body::{BodyList, BodyMeta, ResponseList, ResponseMeta};
+pub use codec::{DecodeError, DecodeLocation};
 pub use endpoint::Endpoint;
 pub use handler::{ErasedEndpoint, Handler, Request};
 pub use http::StatusCode;
@@ -33,6 +36,7 @@ pub use payload::Payload;
 pub use response::{HttpStatus, Response, WithHeaders};
 pub use router::Router;
 pub use union::{Contains, Declared, Errors, Here, Responses, There};
+pub use validate::{ValidationError, ValidationErrorKind};
 
 /// A result whose error defaults to "no declared errors".
 ///

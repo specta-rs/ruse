@@ -1,17 +1,17 @@
-use std::{fmt, future::Future, marker::PhantomData, pin::Pin};
+use std::{any::TypeId, fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
 
 use http::StatusCode;
 
 use crate::{
     annotation::Annotations,
     body::ResponseMeta,
+    codec::{self, DecodeError, DecodeLocation},
     input::{InputMeta, InputType},
     method::Method,
     union::{Errors, Responses},
 };
 
 /// A boxed handler future.
-#[allow(dead_code)]
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
 /// The already-decoded values of an endpoint's request parts.
@@ -36,7 +36,6 @@ pub struct Request<In: InputType> {
 
 impl<In: InputType> Request<In> {
     /// Builds a request from its decoded parts.
-    #[allow(dead_code)] // used by the router
     pub(crate) fn new(
         path: In::Path,
         query: In::Query,
@@ -105,8 +104,7 @@ pub struct ErasedEndpoint {
     responses: Vec<ResponseMeta>,
     errors: Vec<ResponseMeta>,
     annotations: Annotations,
-    #[allow(dead_code)] // called by the router
-    handler: Box<dyn ErasedHandler>,
+    handler: Arc<dyn ErasedHandler>,
 }
 
 impl ErasedEndpoint {
@@ -132,14 +130,58 @@ impl ErasedEndpoint {
             id,
             path,
             input,
-            responses,
-            errors,
+            responses: responses.clone(),
+            errors: errors.clone(),
             annotations,
-            handler: Box::new(HandlerAdapter {
+            handler: Arc::new(HandlerAdapter {
                 handler,
+                input,
+                responses,
+                errors,
                 _marker: PhantomData,
             }),
         }
+    }
+
+    /// The endpoint's HTTP method.
+    pub(crate) fn method(&self) -> Method {
+        self.method
+    }
+
+    /// The endpoint's identifier.
+    pub(crate) fn id(&self) -> &'static str {
+        self.id
+    }
+
+    /// The endpoint's route pattern.
+    pub(crate) fn path(&self) -> &'static str {
+        self.path
+    }
+
+    /// The request parts' runtime metadata.
+    pub(crate) fn input(&self) -> InputMeta {
+        self.input
+    }
+
+    /// The declared success responses.
+    pub(crate) fn responses(&self) -> &[ResponseMeta] {
+        &self.responses
+    }
+
+    /// The declared errors.
+    pub(crate) fn errors(&self) -> &[ResponseMeta] {
+        &self.errors
+    }
+
+    /// The endpoint's annotations.
+    #[allow(dead_code)] // read by OpenAPI generation
+    pub(crate) fn annotations(&self) -> Annotations {
+        self.annotations
+    }
+
+    /// Decodes a request, calls the handler and encodes the result.
+    pub(crate) async fn call(&self, request: RawRequest) -> RawResponse {
+        self.handler.clone().call(request).await
     }
 }
 
@@ -158,20 +200,19 @@ impl fmt::Debug for ErasedEndpoint {
 }
 
 /// A request whose parts have not been decoded yet.
-///
-/// Decoding and encoding are implemented by the runtime step; this type and
-/// [`ErasedHandler`] are the boundary the router and adapters use.
-#[allow(dead_code)]
 #[derive(Debug, Default)]
 pub(crate) struct RawRequest {
-    pub(crate) path: String,
+    /// The matched path parameters, already percent-decoded.
+    pub(crate) path_params: Vec<(String, String)>,
+    /// The raw query string, if the request had one.
     pub(crate) query: Option<String>,
+    /// The request headers with lowercase names.
     pub(crate) headers: Vec<(String, String)>,
+    /// The request body.
     pub(crate) body: Vec<u8>,
 }
 
-/// A response that has not been encoded yet.
-#[allow(dead_code)]
+/// A response that has not been turned into an `http` response yet.
 #[derive(Debug)]
 pub(crate) struct RawResponse {
     pub(crate) status: StatusCode,
@@ -179,15 +220,81 @@ pub(crate) struct RawResponse {
     pub(crate) body: Vec<u8>,
 }
 
+impl RawResponse {
+    fn no_content() -> Self {
+        Self {
+            status: StatusCode::NO_CONTENT,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    fn internal_error() -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    fn unsupported_media_type() -> Self {
+        Self {
+            status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+}
+
+/// Encodes a declared response, returning a `500` if the body won't serialize.
+fn encode_response(meta: &ResponseMeta, value: &(dyn std::any::Any + Send)) -> RawResponse {
+    let mut headers = (meta.header_encoder)(value);
+    let empty_status =
+        meta.status == StatusCode::NO_CONTENT || meta.status == StatusCode::NOT_MODIFIED;
+    let unit_body = meta.body.type_id() == TypeId::of::<()>();
+    let body = if empty_status || unit_body {
+        Vec::new()
+    } else {
+        match meta.body.encode(value) {
+            Some(Ok(body)) => {
+                headers.push(("content-type".to_owned(), "application/json".to_owned()));
+                body
+            }
+            Some(Err(_)) | None => return RawResponse::internal_error(),
+        }
+    };
+    RawResponse {
+        status: meta.status,
+        headers,
+        body,
+    }
+}
+
+fn decode_error(error: &DecodeError) -> RawResponse {
+    RawResponse {
+        status: StatusCode::BAD_REQUEST,
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: serde_json::to_vec(error).unwrap_or_default(),
+    }
+}
+
+fn is_json_content_type(value: &str) -> bool {
+    value
+        .split(';')
+        .next()
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+}
+
 /// A type-erased handler the router can call.
-#[allow(dead_code)]
 trait ErasedHandler: Send + Sync + 'static {
-    fn call(&self, request: RawRequest) -> BoxFuture<Result<RawResponse, RawResponse>>;
+    fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<RawResponse>;
 }
 
 struct HandlerAdapter<F, In, Out, Err> {
-    #[allow(dead_code)]
     handler: F,
+    input: InputMeta,
+    responses: Vec<ResponseMeta>,
+    errors: Vec<ResponseMeta>,
     _marker: PhantomData<fn(In) -> (Out, Err)>,
 }
 
@@ -198,11 +305,72 @@ where
     Out: 'static,
     Err: 'static,
 {
-    fn call(&self, _request: RawRequest) -> BoxFuture<Result<RawResponse, RawResponse>> {
-        Box::pin(async {
-            std::panic::panic_any(
-                "request decoding and response encoding are implemented in a later step",
-            )
+    fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<RawResponse> {
+        Box::pin(async move {
+            let has_payload = self.input.payload().body().is_some();
+            if has_payload {
+                let content_type = request
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                    .map(|(_, value)| value.as_str());
+                if !content_type.is_some_and(is_json_content_type) {
+                    return RawResponse::unsupported_media_type();
+                }
+            }
+
+            let path = match codec::from_pairs::<In::Path>(request.path_params) {
+                Ok(path) => path,
+                Err(message) => {
+                    return decode_error(&DecodeError::new(DecodeLocation::Path, message));
+                }
+            };
+            let query_pairs = request
+                .query
+                .as_deref()
+                .map(codec::parse_query)
+                .unwrap_or_default();
+            let query = match codec::from_pairs::<In::Query>(query_pairs) {
+                Ok(query) => query,
+                Err(message) => {
+                    return decode_error(&DecodeError::new(DecodeLocation::Query, message));
+                }
+            };
+            let headers = match codec::from_pairs::<In::Headers>(request.headers) {
+                Ok(headers) => headers,
+                Err(message) => {
+                    return decode_error(&DecodeError::new(DecodeLocation::Headers, message));
+                }
+            };
+            let payload = if has_payload {
+                codec::from_json::<In::Payload>(&request.body)
+            } else {
+                codec::from_json::<In::Payload>(b"null")
+            };
+            let payload = match payload {
+                Ok(payload) => payload,
+                Err(message) => {
+                    return decode_error(&DecodeError::new(DecodeLocation::Body, message));
+                }
+            };
+
+            let request = Request::new(path, query, headers, payload);
+            match self.handler.handle(request).await {
+                Ok(responses) => {
+                    let (value, index) = responses.into_parts();
+                    match self.responses.get(index) {
+                        Some(meta) => encode_response(meta, &*value),
+                        None => RawResponse::no_content(),
+                    }
+                }
+                Err(errors) => {
+                    let (value, index) = errors.into_parts();
+                    match self.errors.get(index) {
+                        Some(meta) => encode_response(meta, &*value),
+                        None => RawResponse::internal_error(),
+                    }
+                }
+            }
         })
     }
 }

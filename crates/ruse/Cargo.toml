@@ -11,11 +11,15 @@ categories.workspace = true
 
 [dependencies]
 http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 specta.workspace = true
 
 [dev-dependencies]
 serde.workspace = true
+serde_json.workspace = true
 specta = { workspace = true, features = ["derive"] }
+tokio.workspace = true
 trybuild.workspace = true
 
 [lints]
