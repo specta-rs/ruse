@@ -167,25 +167,9 @@ pub(crate) struct RawResponse {
 }
 
 impl RawResponse {
-    fn no_content() -> Self {
+    fn new(status: StatusCode) -> Self {
         Self {
-            status: StatusCode::NO_CONTENT,
-            headers: Vec::new(),
-            body: Vec::new(),
-        }
-    }
-
-    fn internal_error() -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            headers: Vec::new(),
-            body: Vec::new(),
-        }
-    }
-
-    fn unsupported_media_type() -> Self {
-        Self {
-            status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            status,
             headers: Vec::new(),
             body: Vec::new(),
         }
@@ -206,7 +190,7 @@ fn encode_response(meta: &ResponseMeta, value: &(dyn std::any::Any + Send)) -> R
                 headers.push(("content-type".to_owned(), "application/json".to_owned()));
                 body
             }
-            Some(Err(_)) | None => return RawResponse::internal_error(),
+            Some(Err(_)) | None => return RawResponse::new(StatusCode::INTERNAL_SERVER_ERROR),
         }
     };
     RawResponse {
@@ -238,7 +222,7 @@ fn decode_request<In: InputType>(
 ) -> Result<Request<In>, RawResponse> {
     let has_payload = input.payload().is_some();
     if has_payload && !accepts_json(&request.headers) {
-        return Err(RawResponse::unsupported_media_type());
+        return Err(RawResponse::new(StatusCode::UNSUPPORTED_MEDIA_TYPE));
     }
 
     let path = codec::from_pairs::<In::Path>(request.path_params)
@@ -329,9 +313,9 @@ where
 
             match (self.handler)(request).await {
                 Ok(responses) => encode_selected(&self.responses, responses.into_parts())
-                    .unwrap_or_else(RawResponse::no_content),
+                    .unwrap_or_else(|| RawResponse::new(StatusCode::NO_CONTENT)),
                 Err(errors) => encode_selected(&self.errors, errors.into_parts())
-                    .unwrap_or_else(RawResponse::internal_error),
+                    .unwrap_or_else(|| RawResponse::new(StatusCode::INTERNAL_SERVER_ERROR)),
             }
         })
     }
