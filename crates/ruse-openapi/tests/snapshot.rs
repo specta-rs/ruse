@@ -132,3 +132,36 @@ fn an_endpoint_without_responses_is_204() {
     assert_eq!(response["description"], "Success");
     assert!(response["content"].is_null());
 }
+
+#[test]
+fn parameter_names_follow_serde_renames() {
+    use serde::Deserialize;
+    use specta::Type;
+
+    #[derive(Deserialize, Type)]
+    struct RenamedPath {
+        #[serde(rename = "user-id")]
+        user_id: u32,
+    }
+
+    async fn handler(
+        _request: ruse::Request<ruse::Input<RenamedPath>>,
+    ) -> ruse::Result<ruse::Responses<()>> {
+        Ok(ruse::Responses::empty())
+    }
+
+    let router = ruse::Router::new().with(
+        ruse::Endpoint::get("renamed", "/users/:user-id")
+            .path::<RenamedPath>()
+            .handle(handler),
+    );
+    let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0"))
+        .unwrap()
+        .into_value();
+
+    let parameters = spec["paths"]["/users/{user-id}"]["get"]["parameters"]
+        .as_array()
+        .unwrap();
+    assert_eq!(parameters[0]["name"], "user-id");
+    assert_eq!(parameters[0]["required"], true);
+}
