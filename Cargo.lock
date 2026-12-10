@@ -646,6 +646,7 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+ "specta-serde",
  "tokio",
  "trybuild",
 ]

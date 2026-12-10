@@ -224,6 +224,18 @@ fn flat_struct_fields(
 ) -> Result<Vec<String>, ValidationError> {
     let mut types = Types::default();
     let data_type = body.data_type(&mut types);
+    // Serde renames only reach the field names once the attributes have been
+    // applied, so the path/query/header names are checked in their wire form.
+    let types = types.format(&specta_serde::Format).map_err(|error| {
+        ValidationError::new(
+            ValidationErrorKind::PartShape,
+            format!(
+                "`{} {}`'s {part} type has serde attributes that cannot be applied: {error}",
+                endpoint.method().as_str(),
+                endpoint.path()
+            ),
+        )
+    })?;
     let fields = struct_fields(&data_type, &types).ok_or_else(|| {
         ValidationError::new(
             ValidationErrorKind::PartShape,

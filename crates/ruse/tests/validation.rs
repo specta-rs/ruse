@@ -20,6 +20,12 @@ struct OtherPath {
 }
 
 #[derive(Deserialize, Type)]
+struct RenamedPath {
+    #[serde(rename = "user-id")]
+    user_id: u32,
+}
+
+#[derive(Deserialize, Type)]
 struct Inner {
     value: String,
 }
@@ -56,6 +62,10 @@ async fn path_handler(_req: Request<Input<UserPath>>) -> Result<Responses<()>> {
 }
 
 async fn other_path_handler(_req: Request<Input<OtherPath>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+async fn renamed_path_handler(_req: Request<Input<RenamedPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -104,6 +114,16 @@ fn path_params_must_match_the_path_type_both_ways() {
     );
     let error = missing_param.validate().unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::PathParams);
+}
+
+#[test]
+fn path_params_use_serde_renames() {
+    let router = Router::new().with(
+        Endpoint::get("renamedPath", "/users/:user-id")
+            .path::<RenamedPath>()
+            .handle(renamed_path_handler),
+    );
+    router.validate().unwrap();
 }
 
 #[test]
