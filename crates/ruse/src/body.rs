@@ -101,8 +101,7 @@ impl fmt::Debug for BodyMeta {
 /// Runtime metadata for a request payload.
 ///
 /// Only payloads can carry annotations, so this is the one part that stores
-/// them. Keeping them off [`PartMeta`] keeps the metadata for a request's
-/// path, query and headers small.
+/// them. Keeping them out of the other parts keeps their metadata small.
 #[derive(Clone, Copy, Debug)]
 pub struct PayloadMeta {
     body: BodyMeta,

@@ -150,9 +150,9 @@ impl<A, B> Contains<B, There<Here>> for (A, B) {}
     not satisfied ``;
   - **same type declared twice:** the index can't be inferred, so it's a
     "type annotations needed" error.
-- **At runtime** each union stores the value boxed, together with the position
-  given by `I`. The encoder uses that position to find the declared response's
-  status, headers and encoding.
+- **At runtime** each union stores the value boxed. The encoder finds the
+  declared response's status, headers and encoding by `TypeId`; `I` only makes
+  a type declared twice ambiguous.
 
 ### Validation
 

@@ -697,9 +697,6 @@ dependencies = [
 [[package]]
 name = "ruse-workers-rs"
 version = "0.1.0"
-dependencies = [
- "ruse",
-]
 
 [[package]]
 name = "rustc_version"
