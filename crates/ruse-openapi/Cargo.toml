@@ -13,11 +13,12 @@ categories.workspace = true
 ruse.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-specta = { workspace = true, features = ["derive", "serde_json1"] }
+specta = { workspace = true, features = ["serde_json1"] }
 specta-serde.workspace = true
 specta-jsonschema.workspace = true
 
 [dev-dependencies]
+specta = { workspace = true, features = ["derive"] }
 http.workspace = true
 insta.workspace = true
 jsonschema.workspace = true
