@@ -125,8 +125,10 @@ fn generate() -> String {
         out.push_str("]\n    }\n}\n\n");
 
         for position in 0..n {
+            // One line each: rustfmt would expand the nested position markers
+            // and the tuple over several lines.
             out.push_str(&format!(
-                "impl<{params}> Contains<A{position}, {}> for {tuple} {{}}\n\n",
+                "#[rustfmt::skip]\nimpl<{params}> Contains<A{position}, {}> for {tuple} {{}}\n\n",
                 marker(position)
             ));
         }

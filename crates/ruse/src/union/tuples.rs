@@ -59,6 +59,7 @@ impl<A0> ResponseList for (Response<A0>,) {
     }
 }
 
+#[rustfmt::skip]
 impl<A0> Contains<A0, Here> for (A0,) {}
 
 impl<A0, A1> BodyList for (A0, A1) {
@@ -73,8 +74,10 @@ impl<A0, A1> ResponseList for (Response<A0>, Response<A1>) {
     }
 }
 
+#[rustfmt::skip]
 impl<A0, A1> Contains<A0, Here> for (A0, A1) {}
 
+#[rustfmt::skip]
 impl<A0, A1> Contains<A1, Pos1> for (A0, A1) {}
 
 impl<A0, A1, A2> BodyList for (A0, A1, A2) {
@@ -89,10 +92,13 @@ impl<A0, A1, A2> ResponseList for (Response<A0>, Response<A1>, Response<A2>) {
     }
 }
 
+#[rustfmt::skip]
 impl<A0, A1, A2> Contains<A0, Here> for (A0, A1, A2) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2> Contains<A1, Pos1> for (A0, A1, A2) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2> Contains<A2, Pos2> for (A0, A1, A2) {}
 
 impl<A0, A1, A2, A3> BodyList for (A0, A1, A2, A3) {
@@ -107,12 +113,16 @@ impl<A0, A1, A2, A3> ResponseList for (Response<A0>, Response<A1>, Response<A2>,
     }
 }
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3> Contains<A0, Here> for (A0, A1, A2, A3) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3> Contains<A1, Pos1> for (A0, A1, A2, A3) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3> Contains<A2, Pos2> for (A0, A1, A2, A3) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3> Contains<A3, Pos3> for (A0, A1, A2, A3) {}
 
 impl<A0, A1, A2, A3, A4> BodyList for (A0, A1, A2, A3, A4) {
@@ -147,14 +157,19 @@ impl<A0, A1, A2, A3, A4> ResponseList
     }
 }
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4> Contains<A0, Here> for (A0, A1, A2, A3, A4) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4> Contains<A1, Pos1> for (A0, A1, A2, A3, A4) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4> Contains<A2, Pos2> for (A0, A1, A2, A3, A4) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4> Contains<A3, Pos3> for (A0, A1, A2, A3, A4) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4> Contains<A4, Pos4> for (A0, A1, A2, A3, A4) {}
 
 impl<A0, A1, A2, A3, A4, A5> BodyList for (A0, A1, A2, A3, A4, A5) {
@@ -192,16 +207,22 @@ impl<A0, A1, A2, A3, A4, A5> ResponseList
     }
 }
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5) {}
 
 impl<A0, A1, A2, A3, A4, A5, A6> BodyList for (A0, A1, A2, A3, A4, A5, A6) {
@@ -242,18 +263,25 @@ impl<A0, A1, A2, A3, A4, A5, A6> ResponseList
     }
 }
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6) {}
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7) {
@@ -297,20 +325,28 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7> ResponseList
     }
 }
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
+#[rustfmt::skip]
 impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {
@@ -357,50 +393,32 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> ResponseList
     }
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A0, Here>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A1, Pos1>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A2, Pos2>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A3, Pos3>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A4, Pos4>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A5, Pos5>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A6, Pos6>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A7, Pos7>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A8, Pos8>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {
     type Responses = (
@@ -449,55 +467,35 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> ResponseList
     }
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A0, Here>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A1, Pos1>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A2, Pos2>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A3, Pos3>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A4, Pos4>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A5, Pos5>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A6, Pos6>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A7, Pos7>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A8, Pos8>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A9, Pos9>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> BodyList
     for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
@@ -551,60 +549,38 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> ResponseList
     }
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A0, Here>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A1, Pos1>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A2, Pos2>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A3, Pos3>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A4, Pos4>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A5, Pos5>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A6, Pos6>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A7, Pos7>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A8, Pos8>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A9, Pos9>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A10, Pos10>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> BodyList
     for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
@@ -661,65 +637,41 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> ResponseList
     }
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A0, Here>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A1, Pos1>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A2, Pos2>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A3, Pos3>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A4, Pos4>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A5, Pos5>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A6, Pos6>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A7, Pos7>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A8, Pos8>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A9, Pos9>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A10, Pos10>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A11, Pos11>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A11, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> BodyList
     for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
@@ -779,70 +731,44 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> ResponseList
     }
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A0, Here>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A1, Pos1>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A2, Pos2>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A3, Pos3>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A4, Pos4>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A5, Pos5>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A6, Pos6>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A7, Pos7>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A8, Pos8>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A9, Pos9>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A10, Pos10>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A11, Pos11>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A11, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A12, Pos12>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A12, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> BodyList
     for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
@@ -905,75 +831,47 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> ResponseList
     }
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A0, Here>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A1, Pos1>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A2, Pos2>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A3, Pos3>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A4, Pos4>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A5, Pos5>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A6, Pos6>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A7, Pos7>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A8, Pos8>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A9, Pos9>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A10, Pos10>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A11, Pos11>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A11, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A12, Pos12>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A12, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A13, Pos13>
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A13, Pos13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> BodyList
     for (
@@ -1071,320 +969,50 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> ResponseLi
     }
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A0, Here>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A1, Pos1>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A2, Pos2>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A3, Pos3>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A4, Pos4>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A5, Pos5>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A6, Pos6>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A7, Pos7>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A8, Pos8>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A9, Pos9>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A10, Pos10>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A11, Pos11>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A11, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A12, Pos12>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A12, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A13, Pos13>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A13, Pos13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A14, Pos14>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A14, Pos14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> BodyList
     for (
@@ -1487,354 +1115,50 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Respo
     }
 }
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A0, Here>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A1, Pos1>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A2, Pos2>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A3, Pos3>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A4, Pos4>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A5, Pos5>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A6, Pos6>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A7, Pos7>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A8, Pos8>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A9, Pos9>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A10, Pos10>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A11, Pos11>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A11, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A12, Pos12>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A12, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A13, Pos13>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A13, Pos13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A14, Pos14>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A14, Pos14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A15, Pos15>
-    for (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
-    )
-{
-}
+#[rustfmt::skip]
+impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A15, Pos15> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
