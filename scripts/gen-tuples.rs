@@ -42,13 +42,13 @@ fn response_tuple(n: usize) -> String {
     )
 }
 
-/// `Here` for position 0, `There<Here>` for position 1, and so on.
+/// `Here` for position 0, `Pos<n>` for position n, and so on.
 fn marker(position: usize) -> String {
-    let mut marker = String::from("Here");
-    for _ in 0..position {
-        marker = format!("There<{marker}>");
+    if position == 0 {
+        String::from("Here")
+    } else {
+        format!("Pos{position}")
     }
-    marker
 }
 
 fn generate() -> String {
@@ -85,6 +85,19 @@ fn generate() -> String {
     for line in imports {
         out.push_str(line);
         out.push('\n');
+    }
+    out.push('\n');
+
+    // Each position marker is a chain of `There`, which is unreadable and
+    // enormous when written out. Name them once so the impls stay short.
+    out.push_str("/// `There<Here>`, the marker for position 1.\n");
+    out.push_str("type Pos1 = There<Here>;\n");
+    for position in 2..MAX {
+        out.push_str(&format!(
+            "/// `There<Pos{}>`, the marker for position {position}.\n",
+            position - 1
+        ));
+        out.push_str(&format!("type Pos{position} = There<Pos{}>;\n", position - 1));
     }
     out.push('\n');
 
