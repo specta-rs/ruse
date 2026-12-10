@@ -225,23 +225,33 @@ fn decode_request<In: InputType>(
         return Err(RawResponse::new(StatusCode::UNSUPPORTED_MEDIA_TYPE));
     }
 
-    let path = codec::from_pairs::<In::Path>(request.path_params)
-        .map_err(|message| decode_error(&DecodeError::new(DecodeLocation::Path, message)))?;
+    let path = decode_part(
+        codec::from_pairs::<In::Path>(request.path_params),
+        DecodeLocation::Path,
+    )?;
     let query_pairs = request
         .query
         .as_deref()
         .map(codec::parse_query)
         .unwrap_or_default();
-    let query = codec::from_pairs::<In::Query>(query_pairs)
-        .map_err(|message| decode_error(&DecodeError::new(DecodeLocation::Query, message)))?;
-    let headers = codec::from_pairs::<In::Headers>(request.headers)
-        .map_err(|message| decode_error(&DecodeError::new(DecodeLocation::Headers, message)))?;
+    let query = decode_part(
+        codec::from_pairs::<In::Query>(query_pairs),
+        DecodeLocation::Query,
+    )?;
+    let headers = decode_part(
+        codec::from_pairs::<In::Headers>(request.headers),
+        DecodeLocation::Headers,
+    )?;
     // A request without a payload still decodes `()` from `null`.
     let body: &[u8] = if has_payload { &request.body } else { b"null" };
-    let payload = codec::from_json::<In::Payload>(body)
-        .map_err(|message| decode_error(&DecodeError::new(DecodeLocation::Body, message)))?;
+    let payload = decode_part(codec::from_json::<In::Payload>(body), DecodeLocation::Body)?;
 
     Ok(Request::new(path, query, headers, payload))
+}
+
+/// Turns a part's decode failure into the `400` response.
+fn decode_part<T>(result: Result<T, String>, location: DecodeLocation) -> Result<T, RawResponse> {
+    result.map_err(|message| decode_error(&DecodeError::new(location, message)))
 }
 
 /// Whether the request's `Content-Type` is JSON.
