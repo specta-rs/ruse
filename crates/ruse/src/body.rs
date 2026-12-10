@@ -55,10 +55,8 @@ impl BodyMeta {
     /// Captures `T`'s identity, definition and JSON encoder.
     pub(crate) const fn encodable<T: Type + Serialize + 'static>() -> Self {
         Self {
-            type_id: TypeId::of::<T>(),
-            definition: <T as Type>::definition,
-            register: Types::register::<T>,
             encode: Some(encode_json::<T>),
+            ..Self::of::<T>()
         }
     }
 
