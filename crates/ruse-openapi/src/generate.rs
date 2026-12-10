@@ -390,12 +390,14 @@ fn request_body(part: &PayloadMeta, types: &Types) -> Result<Value, Error> {
 }
 
 fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
+    let has_payload = endpoint.input().payload().is_some();
+    let mut responses: BTreeMap<String, Value> = BTreeMap::new();
     for meta in endpoint.responses().iter().chain(endpoint.errors()) {
         let reserved = match meta.status() {
             StatusCode::BAD_REQUEST => {
                 Some("400 is always the DecodeError response, so it cannot also be declared")
             }
-            StatusCode::UNSUPPORTED_MEDIA_TYPE if endpoint.input().payload().is_some() => Some(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE if has_payload => Some(
                 "415 is always the unsupported media type response for an endpoint with a payload",
             ),
             _ => None,
@@ -410,13 +412,6 @@ fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
                 ),
             });
         }
-    }
-
-    let mut responses: BTreeMap<String, Value> = BTreeMap::new();
-    for meta in endpoint.responses() {
-        responses.insert(status_key(meta.status()), response(meta, types)?);
-    }
-    for meta in endpoint.errors() {
         responses.insert(status_key(meta.status()), response(meta, types)?);
     }
 
@@ -439,7 +434,7 @@ fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
         })
     });
 
-    if endpoint.input().payload().is_some() {
+    if has_payload {
         responses.entry("415".into()).or_insert_with(
             || json!({"description": "The request body is not `application/json`."}),
         );
