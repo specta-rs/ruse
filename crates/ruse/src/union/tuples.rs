@@ -5,7 +5,9 @@
 //! Regenerate with:
 //!
 //! ```sh
-//! rustc scripts/gen-tuples.rs -o /tmp/gen-tuples && /tmp/gen-tuples > crates/ruse/src/union/tuples.rs
+//! rustc scripts/gen-tuples.rs -o /tmp/gen-tuples
+//! /tmp/gen-tuples > crates/ruse/src/union/tuples.rs
+//! rustfmt --edition 2024 crates/ruse/src/union/tuples.rs
 //! ```
 
 use specta::Type;
