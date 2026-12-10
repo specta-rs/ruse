@@ -47,7 +47,8 @@ impl Router {
 
     /// Checks every endpoint and the router as a whole.
     ///
-    /// The rules are listed in [`ValidationErrorKind`]. `ruse-hyper::serve` and
+    /// The rules are listed in [`ValidationErrorKind`](crate::ValidationErrorKind).
+    /// `ruse-hyper::serve` and
     /// `ruse_openapi::generate` call this too.
     pub fn validate(&self) -> Result<(), ValidationError> {
         validate::validate(&self.endpoints)
