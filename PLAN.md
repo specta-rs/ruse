@@ -3,221 +3,280 @@
 Get simple HTTP working end to end:
 
 1. define typed endpoints;
-2. have the compiler infer and check handler types;
-3. validate requests at runtime;
+2. have the compiler check handlers against them;
+3. validate routers and requests;
 4. serve an OpenAPI document generated from exactly the same definitions.
 
-Everything else (middleware, security, client, streaming, other body encodings,
-groups and nesting, docs UIs, tracing, Workers) is in [`PLAN-NEXT.md`](./PLAN-NEXT.md).
-
-The MVP only builds a subset, but its type design has to leave room for that
-plan. In particular, an endpoint definition must hold enough information for a
-client to encode requests later.
-
-## Goals
-
-1. **Typed endpoint definitions.** An `Endpoint` const declares the method,
-   path, path params, query, headers, payload, responses (status, body and typed
-   headers) and errors. It contains no handler code.
-2. **Type inference.** The handler's argument and return types come from the
-   endpoint. Writing a handler that doesn't match is a compile error with a
-   readable message.
-3. **Validation.** Mistakes the compiler can catch, it does. The rest is
-   rejected at runtime with a consistent, documented `400`.
-4. **Better OpenAPI than what exists today.** The spec comes from the same
-   types and values that drive runtime behaviour. There's nothing to annotate
-   twice, so the spec can't drift from the code.
-
-## Decisions carried into the MVP
-
-- **The definition is separate from the implementation.** An `Endpoint` const
-  is pure data and types; `ENDPOINT.handle(f)` attaches the implementation.
-- **Types live in type parameters, metadata lives in the value.** `.path::<P>()`
-  and similar `const fn` builder calls change the type parameters. The const
-  value carries annotations and status codes.
-- **Status codes:** a body's default status comes from
-  `#[ruse(status = 404)]` on its `#[derive(Body)]`, which implements
-  `trait HttpStatus { const STATUS: StatusCode; }`. An endpoint can override
-  it with a named constructor or `Response::status::<T>(code)`. Without a
-  status, responses default to `200`, errors to `500`, and an endpoint with
-  no responses to `204 No Content`.
-- **Responses and errors are tuple unions:** `Responses<(A, B)>` and
-  `Errors<(A, B)>`. Handlers build them with `.into()` and `?`:
-  - `#[derive(ruse::Body)]` gives each body type `const ID: u128`, a hash of
-    its type path. Generic bodies like `Vec<T>` and `WithHeaders<T, H>`
-    derive their ID from their parts.
-  - There's one blanket impl, `impl<L: List, T: Body> From<T> for Responses<L>`
-    (the same for `Errors<L>`). The `T: Body` bound is what avoids a clash
-    with core's `impl<T> From<T> for T`, so `Responses` and `Errors` must
-    never implement `Body`.
-  - Inside `from`, `const { assert!(contains(L::IDS, T::ID), ..) }` rejects
-    a type the endpoint didn't declare. Endpoint construction rejects a tuple
-    that lists the same body type twice, so `.into()` is never ambiguous.
-  - The membership error only appears after monomorphisation, so
-    `cargo build` reports it and `cargo check` and rust-analyzer don't.
-  - A foreign error type, such as `sqlx::Error`, can't implement `Body`
-    (orphan rule), so it's wrapped in a local type or converted first.
-  - The encoder uses the stored ID to find the declared response (status,
-    headers, encoding) at runtime.
-- **Payload on bodyless methods** follows Effect: on `GET`, `HEAD` and
-  `OPTIONS` the payload must be one flat record, decoded from the query string
-  and documented as `in: query` parameters. Anything else is a compile error.
-- **Annotations are a typed key/value map**
-  (`trait Annotation { type Value; }`). The core crate doesn't know about
-  OpenAPI; `ruse-openapi` defines its own keys.
-
-## Scope
-
-### In
-- **Endpoint builder:**
-  - `Endpoint::{get, post, put, patch, delete, head, options}(identifier, path)`.
-    The identifier is required and becomes the `operationId`.
-  - `.path::<P>()`, `.query::<Q>()`, `.headers::<H>()`, `.payload(Payload::json::<B>())`
-  - `.responses((..))` and `.errors((..))` share one vocabulary:
-    - `Response::of::<T>()` uses the status from `T: HttpStatus`;
-    - named constructors set it explicitly: `ok`, `created`, `accepted`,
-      `no_content`, `bad_request`, `unauthorized`, `forbidden`,
-      `not_found`, `conflict`, `unprocessable` and `internal_error`;
-    - `Response::status::<T>(code)` sets any other status;
-    - any of these can take `.headers::<H>()`, which turns the body type into
-      `WithHeaders<T, H>` so the handler must supply the headers.
-  - `.annotate(key, value)` works on endpoints, payloads and responses.
-  - Type shape: `Endpoint<In, Out = (), Err = Infallible>`, where
-    `Input<Path = (), Query = (), Headers = (), Payload = ()>` collects the
-    request parts.
-  - Definitions can be consts, or inline expressions that end in `.handle(f)`.
-    `.handle(f)` returns an `ErasedEndpoint`, which `Router::with` accepts.
-    A handler can be reused for any endpoint with matching types.
-- **Compile-time checks** (checked with `trybuild` compile-fail tests):
-  - the path pattern's `:params` must match the fields of `P`, checked by a
-    `const fn` against `const FIELDS` from `#[derive(ruse::Params)]`;
-  - a payload on `GET`, `HEAD` or `OPTIONS` must be a single flat record;
-  - the handler's signature must match the endpoint;
-  - the handler can only return declared response and error types (the union
-    membership assert, at `cargo build`);
-  - the same status code can't be used twice in one endpoint;
-  - the same body type can't be declared twice in one endpoint.
-- **Handler shape:**
-  `async fn(Request<E>) -> Result<Responses<R>, Errors<X>>`.
-  - `Request<E>` exposes `.path`, `.query`, `.headers` and `.payload`.
-  - Responses and errors are tuple unions (see "Decisions"), so
-    `Ok(user.into())` and `?` work. `Responses::empty()` is for endpoints
-    with no responses (`204`).
-  - The error type parameter defaults to `Infallible`, and
-    `ruse::Result<T, E = Errors<()>>` lets handlers without errors leave
-    `E` out.
-  - `.handle()` accepts closures, which is how the MVP shares state.
-- **Runtime decoding:**
-  - path, query and headers decode from strings via serde. `Vec<T>` accepts
-    repeated keys and `Option<T>` makes a key optional;
-  - header names are lowercased before matching;
-  - bodies decode as JSON. A wrong `Content-Type` returns
-    `415 Unsupported Media Type`.
-- **Runtime encoding:** responses are JSON or empty, with typed response
-  headers.
-- **Errors:** a built-in `DecodeError { message, location }` that responds
-  with `400` and is documented on every operation.
-- **Router:**
-  - `Router::new().with(endpoint)`;
-  - method and path matching, with automatic `404` and `405`;
-  - duplicate routes or identifiers are an error. There's no separate
-    `build()`: `serve` and `ruse_openapi::generate` both validate;
-  - the core is an `http::Request -> http::Response` service, so tests call it
-    directly.
-- **Adapter:** `ruse_hyper::serve(addr, router)` accepts `&str`,
-  `(Ipv4Addr, u16)`, `(Ipv6Addr, u16)`, `(IpAddr, u16)` and `TcpListener`,
-  through an `IntoListener` trait.
-- **`ruse-openapi`:**
-  - `ruse_openapi::generate(&router, Info { title, version })` produces an
-    OpenAPI 3.1 document;
-  - `ruse_openapi::json_endpoint("/openapi.json", spec)` serves it;
-  - annotations: endpoint `Summary`, `Description`, `Deprecated`, `Tags` and
-    `Exclude`; `Description` on responses and payloads.
-
-### Out (see `PLAN-NEXT.md`)
-- form, text, bytes and multipart bodies;
-- several payloads per endpoint (the `.payloads((..))` tuple). The MVP has
-  only `.payload(..)`, but its types should extend to a tuple;
-- streaming and SSE;
-- middleware and security;
-- `State<T>`, groups, prefixes, `nest`, `merge` and custom fallbacks;
-- the predefined `ruse::errors` set and `on_decode_error`;
-- raw request and response escape hatches, and cookies;
-- the client, URL builder and test client;
-- Scalar and Swagger UIs, and the `Override` and `Transform` annotations;
-- tracing, `uninterruptible` and the Workers adapter.
-
-## Target example
-
 [`examples/basic/src/main.rs`](./examples/basic/src/main.rs) is the reference
-for the MVP syntax. Every item under "In" appears there at least once, and the
-compile errors are listed in comments. When this plan and the example disagree,
-fix one so they match again.
+for the syntax. Every feature in this plan appears there, and the plan and the
+example must always agree.
 
-## How the OpenAPI output should beat existing solutions
+Everything else (middleware, security, client, other body encodings, groups,
+docs UIs, tracing, Workers) is in [`PLAN-NEXT.md`](./PLAN-NEXT.md).
 
-The baseline is utoipa, aide and poem-openapi. Ruse should meet each point
-below, and each one gets a test:
+## Constraints
 
-1. **One source of truth.** No separate `#[path(..)]` style declaration. Every
-   status, header, content type and schema in the spec comes from the endpoint
-   const, so the spec matches runtime behaviour by construction.
-2. **Every response documented.** That includes every success status with its
-   typed headers, every declared error with its status, the built-in `400`
-   `DecodeError`, and `415` on body endpoints. Nothing is hand-written.
-3. **Exact parameters.** Path, query and header parameters come from their
-   types, with `required` set from `Option`, arrays for `Vec`
-   (`style: form, explode: true`), and lowercase header names.
-4. **Clean schemas.** specta produces them, and named types become `$ref`
-   components with stable names and no duplicates. Names that collide are a
-   `generate` error, not something silently overwritten.
-5. **Stable operation IDs** come from the required identifier.
-6. **Bodyless payloads** expand into query parameters, not a `requestBody`.
-7. **The output is checked:**
-   - snapshot tests of the example's spec;
-   - spec validation against the OpenAPI 3.1 schema in CI;
-   - round-trip tests that send requests through the router and check that
-     each response's status, headers and body match what the spec documents.
+- **Ruse has no macros:** no proc macros, derives, attribute macros or
+  `macro_rules!`. Users bring `serde` and `specta` derives for their own
+  types.
+- **Type checking can't be skipped.** A handler that doesn't match its endpoint,
+  or returns a type the endpoint doesn't declare, fails `cargo check` (and so
+  shows in rust-analyzer).
+- **Rust 1.85** (MSRV), edition 2024, no `unsafe`.
 
-## Open questions for the MVP
+## Design
 
-- **Writing const types.** A `const` can't use `_`, so `Endpoint<..>` needs a
-  workable spelling. The options:
-  - (a) a `ruse::endpoint!` macro;
-  - (b) a type alias for each endpoint's input, e.g.
-    `type GetUserIn = Input<..>`, shared by the const and the handler. This
-    is what `main.rs` sketches now;
-  - (c) a `#[ruse::endpoint]` macro on the handler signature that generates the
-    const.
+### Endpoint definitions
 
-  Prototype (a) and (b) first; this decides how type inference feels.
-- **Async handlers** with the `rust-version = 1.85` MSRV: `impl Future`
-  bounds versus boxed futures inside the router.
+An endpoint is a `const` built with `const fn` builder calls. It holds types
+and metadata only, no handler code:
+
+```rust
+type GetUserIn = Input<UserPath, (), CommonHeaders>;
+
+pub const GET_USER: Endpoint<GetUserIn, (User,), (UserNotFound,)> =
+    Endpoint::get("getUser", "/users/:id")
+        .path::<UserPath>()
+        .headers::<CommonHeaders>()
+        .responses((Response::ok::<User>(),))
+        .errors((Response::of::<UserNotFound>(),))
+        .annotate(OpenAPI::Summary("Fetch a user by id"));
+```
+
+- **Type shape:** `Endpoint<In, Out = (), Err = ()>`.
+  - `Input<Path = (), Query = (), Headers = (), Payload = ()>` collects the
+    request parts.
+  - `Out` and `Err` are tuples of body types, up to 16 each.
+  - Each endpoint's `Input` gets a type alias, which the const and the handler
+    share.
+- **Constructors:** `Endpoint::{get, post, put, patch, delete, head, options}`
+  take an identifier and a path. The identifier is required, becomes the
+  OpenAPI `operationId`, and must be unique within a router. Path parameters
+  are written `:name`.
+- **Request parts:** `.path::<P>()`, `.query::<Q>()`, `.headers::<H>()` and
+  `.payload(Payload::json::<B>())`.
+  - Each call changes the corresponding `Input` type parameter.
+  - Path, query and header types are flat structs that implement
+    `Deserialize` and `specta::Type`. `Option<T>` makes a field optional, and in
+    a query `Vec<T>` accepts a repeated key.
+  - Header names are matched lowercase.
+  - Payload types implement `Deserialize` and `specta::Type`.
+- **Bodyless methods** (`GET`, `HEAD`, `OPTIONS`) can't take `.payload(..)`;
+  their input goes in `.query::<Q>()`. On the wire this is what Effect does:
+  the input comes from the query string and is documented as query parameters.
+- **Responses and errors** use one vocabulary:
+  - `Response::of::<T>()` takes its status from `T: HttpStatus`;
+  - `Response::{ok, created, accepted, no_content, bad_request, unauthorized,
+    forbidden, not_found, conflict, unprocessable, internal_error}::<T>()` set
+    the status explicitly;
+  - `Response::status::<T>(StatusCode)` sets any other status;
+  - `.headers::<H>()` on any of these makes the body type `WithHeaders<T, H>`,
+    so the handler has to supply the headers. `H` is a flat struct
+    implementing `Serialize` and `specta::Type`.
+
+  Body types implement `Serialize` and `specta::Type`.
+- **Status defaults:** `trait HttpStatus { const STATUS: StatusCode; }` is a
+  plain trait users implement. `Response::of::<T>()` requires it. An endpoint
+  with no `.responses(..)` responds `204 No Content`.
+- **Annotations:** `.annotate(annotation)` works on endpoints, payloads and
+  responses.
+  - `ruse::Annotation` is a small `Copy` struct: a key's `TypeId` and a
+    value. It's built with `const fn` constructors:
+    `Annotation::str::<K>(&'static str)`, `Annotation::bool::<K>(bool)` and
+    `Annotation::strs::<K>(&'static [&'static str])`.
+  - `Annotations::get::<K>()` reads a value back.
+  - Annotations are stored in a fixed-capacity inline array, up to 16 per item.
+    That keeps `.annotate` usable in a `const fn` and keeps annotations out of
+    the endpoint's type.
+  - Extension crates expose annotations as `const fn`s on a namespace struct
+    (`OpenAPI::Summary("..")`). Each key `K` is a private marker type, so only
+    the crate that owns it can create or read it.
+  - The core defines no annotations. `ruse-openapi` does.
+- **Runtime metadata in the value:** method, path, statuses, annotations, and
+  `fn` pointers to each part's `specta::Type::definition`. Types live in the
+  type parameters.
+
+### Handlers
+
+```rust
+async fn get_user(req: Request<GetUserIn>) -> Result<Responses<(User,)>, Errors<(UserNotFound,)>> {
+    let user = find_user(req.path.id).declared()?;
+    Ok(Responses::new(user))
+}
+```
+
+- **Signature:**
+  `Fn(Request<In>) -> impl Future<Output = Result<Responses<Out>, Errors<Err>>>`.
+  - `.handle(f)` requires `F: Fn(..) + Send + Sync + 'static` and a
+    `Future + Send + 'static`, and boxes the future internally.
+  - Plain `async fn`s and closures both work. Closures are how handlers share
+    state.
+- **`Request<In>`** has public fields `path`, `query`, `headers` and
+  `payload`, holding the decoded values.
+- **`ruse::Result<T, E = Errors<()>>`** is `core::result::Result` with "no
+  errors" as the default.
+- **`.handle(f)` returns `ErasedEndpoint`.** `Router::with` takes it. An
+  endpoint can be a `const`, or defined inline in an expression ending in
+  `.handle(f)`. One handler can serve several endpoints if their types match.
+
+### Unions
+
+`Responses<L>` and `Errors<L>` are unions over the declared tuple `L`.
+Membership is checked with an index-marker trait:
+
+```rust
+pub struct Here;
+pub struct There<I>(PhantomData<I>);
+pub trait Contains<T, I> {}
+
+impl<A, B> Contains<A, Here> for (A, B) {}
+impl<A, B> Contains<B, There<Here>> for (A, B) {}
+// ... one impl per position, for tuples up to 16.
+```
+
+- **The `Contains` impls** live in `crates/ruse/src/union/tuples.rs`, a plain
+  Rust file written out in full, generated by `scripts/gen-tuples.rs`, and
+  committed. Users never write impls for any error combination.
+- **Building a union:**
+  - `Responses::new(value)` and `Errors::new(value)` are
+    `fn new<T: 'static, I>(value: T) -> Self where L: Contains<T, I>`.
+  - `Responses::empty()` exists only for `Responses<()>`.
+  - The `ruse::Declared` trait adds `.declared()` to `Result<T, E>`. It
+    converts the error into `Errors<L>`, so `f().declared()?` works with plain
+    `?` through the identity `From`.
+- **Compile errors** (the trait bound fails in `cargo check`):
+  - **undeclared type:** `` `(NotFound, Unauthorized): Contains<Other, _>` is
+    not satisfied ``;
+  - **same type declared twice:** the index can't be inferred, so it's a
+    "type annotations needed" error.
+- **At runtime** each union stores the value boxed, together with the position
+  given by `I`. The encoder uses that position to find the declared response's
+  status, headers and encoding.
+
+### Validation
+
+Anything the type system can express is a compile error. Anything else is
+checked when the router is validated. That happens in `ruse_hyper::serve` and
+`ruse_openapi::generate`, both of which return the error, and in
+`Router::validate()`, which tests can call directly. Validation reads struct
+fields from `specta::Type`, which follows serde renames. It fails on:
+
+- a path whose `:params` don't match the path type's fields, either way round;
+- a path, query or headers type that isn't a flat struct of string-decodable
+  fields;
+- `.payload(..)` on `GET`, `HEAD` or `OPTIONS`;
+- the same status code declared twice in one endpoint;
+- the same body type declared twice in one endpoint (compared by `TypeId`);
+- duplicate method-and-path routes, or duplicate identifiers.
+
+### Runtime behaviour
+
+- **Decoding:**
+  - path, query and headers decode from strings via serde;
+  - the body decodes as JSON;
+  - a decoding failure responds `400` with
+    `DecodeError { message, location }`, where `location` is one of
+    `path | query | headers | body`;
+  - a missing or wrong `Content-Type` on an endpoint with a payload responds
+    `415`.
+- **Encoding:** bodies are JSON. `()` bodies and `204` responses are empty.
+  `WithHeaders` adds the typed headers.
+- **Routing:** matches on method and path. An unknown path responds `404`; a
+  known path with the wrong method responds `405` with an `Allow` header.
+- **Core service:** `Router` is an `http::Request -> http::Response` service
+  with no runtime dependency. Tests call it directly.
+
+### Adapter
+
+`ruse_hyper::serve(listener, router) -> Result<(), ServeError>`. It validates
+the router, then serves it with hyper on Tokio. `listener` is anything that
+implements `IntoListener`: `&str`, `(Ipv4Addr, u16)`, `(Ipv6Addr, u16)`,
+`(IpAddr, u16)` and `tokio::net::TcpListener`.
+
+### OpenAPI (`ruse-openapi`)
+
+- **API:**
+  - `ruse_openapi::generate(&router, Info::new(title, version))` validates the
+    router and returns an OpenAPI 3.1 document;
+  - `ruse_openapi::json_endpoint(path, spec)` returns an `ErasedEndpoint`
+    serving it. It's added after `generate`, so it isn't part of the document.
+- **Annotations** live on `ruse_openapi::OpenAPI`, used as
+  `use ruse_openapi::OpenAPI;`:
+
+  ```rust
+  pub struct OpenAPI;
+
+  #[allow(non_snake_case)]
+  impl OpenAPI {
+      pub const fn Summary(value: &'static str) -> Annotation { Annotation::str::<keys::Summary>(value) }
+      pub const fn Description(value: &'static str) -> Annotation { Annotation::str::<keys::Description>(value) }
+      pub const fn Deprecated(value: bool) -> Annotation { Annotation::bool::<keys::Deprecated>(value) }
+      pub const fn Tags(value: &'static [&'static str]) -> Annotation { Annotation::strs::<keys::Tags>(value) }
+      pub const fn Exclude(value: bool) -> Annotation { Annotation::bool::<keys::Exclude>(value) }
+  }
+
+  mod keys { pub struct Summary; /* .. one private marker per annotation */ }
+  ```
+
+  - `Summary`, `Description`, `Deprecated`, `Tags` and `Exclude` apply to
+    endpoints;
+  - `Description` also applies to payloads and responses (the default response
+    description is `"Success"`).
+- **The output is better than utoipa, aide and poem-openapi.** Each point has a
+  test:
+  1. **One source of truth.** No separate path declaration. Every status,
+     header, content type and schema comes from the endpoint const.
+  2. **Every response documented:** each success status with its typed
+     headers, each declared error with its status, the `400` `DecodeError` on
+     every operation, and `415` on endpoints with a payload.
+  3. **Exact parameters.** Path, query and header parameters come from their
+     types, with `required` set from `Option`, arrays for `Vec`
+     (`style: form, explode: true`), and lowercase header names.
+  4. **Clean schemas.** specta produces them, and named types become `$ref`
+     components. Two different types with the same name are a `generate`
+     error, not something silently overwritten.
+  5. **Stable operation IDs** come from the required identifier.
+  6. **Checked output:** snapshot tests of the example's spec, validation
+     against the OpenAPI 3.1 schema, and round-trip tests that send requests
+     through the router and check each response against the spec.
+
+## Out of scope (see `PLAN-NEXT.md`)
+
+- form, text, bytes and multipart bodies; several payloads per endpoint;
+  streaming and SSE;
+- middleware, security, `State<T>`, groups, prefixes, `nest`, `merge` and
+  custom fallbacks;
+- the predefined `ruse::errors` set and `on_decode_error`;
+- raw request and response access, and cookies;
+- the client, URL builder and test client;
+- docs UIs and router-level OpenAPI annotations;
+- tracing, `uninterruptible` and the Workers adapter.
 
 ## Steps
 
-1. **Core types:** `Method`, the `Endpoint` builder with type-changing
-   generics, annotations, `#[derive(Body)]` (ID and status), and the
-   `Responses` and `Errors` unions with their const membership assert.
-   Settle the const-type spelling.
-2. **Compile-time checks:** the const path check, the bodyless-method payload
-   rule and handler signature matching, each with `trybuild` tests.
-3. **Request decoding and response encoding** (JSON or empty), and
-   `DecodeError`.
-4. **Router:** matching, `404` and `405`, and validation of duplicate
-   routes and identifiers.
-5. **`ruse-hyper`:** `serve` and `IntoListener`.
-6. **`ruse-openapi`:** reflection over the router, spec generation, the JSON
-   endpoint, annotations, and snapshot, validation and round-trip tests.
-7. **`examples/basic`:** make it compile without changing its syntax, unless
-   a change is agreed and also made in this plan. Check it with `curl` and the
-   spec tests.
+1. **Core types:** `Method`, `Input`, `Endpoint` and its `const fn` builder,
+   `Response`, `Payload`, `HttpStatus`, annotations and `WithHeaders`.
+2. **Unions:** the `Contains` tuple impls with their generator script,
+   `Responses`, `Errors`, `Declared` and `ruse::Result`.
+3. **Handlers:** `Request`, `.handle()`, `ErasedEndpoint`, and the `trybuild`
+   compile-fail tests.
+4. **Router:** matching, `404` and `405`, `Router::validate()`, and tests for
+   each validation error.
+5. **Runtime:** request decoding (`DecodeError`, `415`) and response encoding.
+6. **`ruse-hyper`:** `serve` and `IntoListener`.
+7. **`ruse-openapi`:** generation, annotation keys, the JSON endpoint, and the
+   snapshot, schema-validation and round-trip tests.
+8. **`examples/basic`:** make it compile and run exactly as written, then check
+   it with `curl`.
 
 ## Done when
 
-- `examples/basic` compiles and serves all of its endpoints and
+- `examples/basic` compiles unchanged and serves all its endpoints and
   `/openapi.json`.
-- The compile-fail tests cover a path mismatch, a body on `GET`, a wrong
-  handler signature, an undeclared response or error type, a duplicate status
-  and a duplicate body type.
+- `trybuild` compile-fail tests cover:
+  - a handler with the wrong signature;
+  - an undeclared response type;
+  - an undeclared error type;
+  - `Responses::new` on a body type declared twice.
+- Validation tests cover each rule under "Validation".
 - The spec passes OpenAPI 3.1 validation, and the round-trip tests pass.

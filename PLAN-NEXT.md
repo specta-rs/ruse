@@ -6,6 +6,9 @@ Effect 4). Nothing here starts until the MVP is done.
 
 ## Principles
 
+The MVP's constraints still hold: Ruse has no macros, and type checking can't
+be skipped.
+
 1. **A definition is a function signature.** An endpoint's types describe a
    function `(inputs) -> Result<Responses, Errors>`:
    - the **client** encodes the arguments as an HTTP request and decodes the
@@ -24,8 +27,8 @@ Effect 4). Nothing here starts until the MVP is done.
   type-level list of its middleware, and a `Provided<T>` handler argument
   requires that list to contain `T`. Effect's rule applies: a middleware that
   consumes a value must come before the one that provides it.
-- **Middleware and prefixes are applied at `build()`**, so they reach every
-  endpoint. Effect only applies them to endpoints added earlier; Ruse won't
+- **Middleware and prefixes are applied when the router is validated**, so
+  they reach every endpoint. Effect only applies them to endpoints added earlier; Ruse won't
   copy that.
 
 ## 1. Request and response encodings
@@ -77,8 +80,8 @@ Effect 4). Nothing here starts until the MVP is done.
 - [ ] `.on_decode_error(fn)` replaces the default `400` at endpoint, group or
   router scope, for example with a `422 ValidationError`. OpenAPI shows the
   replacement.
-- [ ] Middleware errors are added to each endpoint's error union (their IDs
-  join the endpoint's `L::IDS`).
+- [ ] Middleware errors are added to each endpoint's `Err` tuple, so
+  `Errors::new` and `.declared()` accept them.
 
 ## 3. Composition
 - [ ] `Group::new(id)`:
@@ -106,8 +109,7 @@ Effect 4). Nothing here starts until the MVP is done.
   index trick). `Requires` is checked against the middleware ordered after it.
 - [ ] For group and router middleware to reach each endpoint's type, `Group`
   and `Router` must be generic and rewrite each endpoint's type when it's
-  added. If that turns out unergonomic, the fallback is checking group
-  middleware when `build()` runs.
+  added.
 - [ ] Each middleware can have a client-side counterpart, e.g. one that adds an
   auth header.
 
@@ -163,8 +165,6 @@ Effect 4). Nothing here starts until the MVP is done.
 
 - **CDN configuration** (from `TODO`): is this per-endpoint cache headers (an
   annotation) or generating config for a CDN?
-- **The `#[ruse::endpoint]` macro on handler signatures**, if the MVP doesn't
-  pick it.
 
 ## Non-goals
 
