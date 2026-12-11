@@ -13,7 +13,7 @@ categories.workspace = true
 futures-channel.workspace = true
 futures-core.workspace = true
 futures-sink.workspace = true
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["std"] }
 http.workspace = true
 ruse.workspace = true
 worker = { workspace = true, features = ["http"] }

@@ -1,0 +1,201 @@
+//! Composition: groups, prefixes, nested and merged routers, fallbacks and
+//! state.
+//!
+//! `examples/basic` is the MVP reference. This example shows how several
+//! routers and groups fit together without middleware (which is deferred).
+
+use std::sync::Arc;
+
+use http::{HeaderValue, StatusCode, header};
+use ruse::{
+    DecodeError, Endpoint, Group, HttpStatus, Path, ReplyOf, Request, RequestOf, Responses, Router,
+    State, StatusCode as RuseStatusCode, response,
+};
+use ruse_openapi::{Info, OpenAPI, generate};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+// Request and response types ------------------------------------------------
+
+#[derive(Deserialize, Type)]
+struct UserPath {
+    id: u32,
+}
+
+#[derive(Serialize, Type)]
+struct User {
+    id: u32,
+    name: String,
+}
+
+#[derive(Serialize, Type)]
+struct Health {
+    status: String,
+}
+
+#[derive(Serialize, Type)]
+struct Version {
+    version: String,
+}
+
+/// The group-scoped state, cloned into every users handler.
+#[derive(Clone)]
+struct AppState {
+    greeting: Arc<str>,
+}
+
+/// The router-scoped state, shared by the rest of the application.
+#[derive(Clone)]
+struct ServerState {
+    version: &'static str,
+}
+
+#[derive(Serialize, Type)]
+struct ValidationError {
+    message: String,
+}
+
+impl HttpStatus for ValidationError {
+    const STATUS: RuseStatusCode = RuseStatusCode::UNPROCESSABLE_ENTITY;
+}
+
+impl From<DecodeError> for ValidationError {
+    fn from(error: DecodeError) -> Self {
+        Self {
+            message: error.message,
+        }
+    }
+}
+
+// Endpoints -----------------------------------------------------------------
+
+type ListUsersApi = Endpoint<(), response::Ok<Vec<User>>>;
+type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>>;
+type HealthApi = Endpoint<(), response::Ok<Health>>;
+type VersionApi = Endpoint<(), response::Ok<Version>>;
+
+const LIST_USERS: ListUsersApi = Endpoint::get("list", "/");
+const GET_USER: GetUserApi = Endpoint::get("get", "/:id");
+const HEALTH: HealthApi = Endpoint::get("health", "/health");
+// An endpoint prefix composes with the router it is added to.
+const VERSION: VersionApi = Endpoint::get("version", "/version").prefix("/api");
+
+// Handlers ------------------------------------------------------------------
+
+async fn list_users(
+    state: State<AppState>,
+    _req: RequestOf<ListUsersApi>,
+) -> ReplyOf<ListUsersApi> {
+    Ok(Responses::new(vec![User {
+        id: 1,
+        name: state.greeting.to_string(),
+    }]))
+}
+
+async fn get_user(state: State<AppState>, req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
+    Ok(Responses::new(User {
+        id: req.path.id,
+        name: format!("{}, user {}", state.greeting, req.path.id),
+    }))
+}
+
+async fn health(_req: RequestOf<HealthApi>) -> ReplyOf<HealthApi> {
+    Ok(Responses::new(Health {
+        status: "ok".into(),
+    }))
+}
+
+async fn version(state: State<ServerState>, _req: RequestOf<VersionApi>) -> ReplyOf<VersionApi> {
+    Ok(Responses::new(Version {
+        version: state.version.into(),
+    }))
+}
+
+async fn ping(_req: Request<()>) -> ruse::Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+// Routers -------------------------------------------------------------------
+
+fn admin() -> Router {
+    Router::new()
+        .with(Endpoint::<()>::get("adminPing", "/ping").handle(ping))
+        // A nested router's fallback only answers paths under its prefix.
+        .fallback(|_req| async { text(StatusCode::NOT_FOUND, "no such admin route") })
+}
+
+fn legacy() -> Router {
+    Router::new()
+        // A merged router's annotations describe its own endpoints only.
+        .annotate(OpenAPI::Description("A router merged into the application"))
+        .with(Endpoint::<()>::get("legacyPing", "/legacy/ping").handle(ping))
+}
+
+/// Builds the application router. Nothing in the core is async; a platform
+/// adapter can await whatever it needs here.
+async fn build() -> Router {
+    // A real application might load configuration or connect a database
+    // here. Nothing in Ruse itself needs this to be async.
+    tokio::task::yield_now().await;
+
+    let users = Group::new("users")
+        .prefix("/users")
+        // The group's own annotation describes its OpenAPI tag.
+        .annotate(OpenAPI::Description("User management"))
+        .annotate_endpoints(OpenAPI::Tags(&["management"]))
+        .state(AppState {
+            greeting: "hello".into(),
+        })
+        .on_decode_error::<ValidationError>()
+        .with(LIST_USERS.handle_state(list_users))
+        .with(GET_USER.handle_state(get_user));
+
+    let health = Group::new("health")
+        .top_level(true)
+        .annotate(OpenAPI::Description("Liveness checks"))
+        .with(HEALTH.handle(health));
+
+    let router = Router::new()
+        .group(users)
+        .group(health)
+        .with(VERSION.handle_state(version))
+        .state(ServerState {
+            version: env!("CARGO_PKG_VERSION"),
+        })
+        .nest("/admin", admin())
+        .merge(legacy())
+        // The root fallback is the last resort for every unmatched path.
+        .fallback(|_req| async { text(StatusCode::NOT_FOUND, "not found") });
+
+    let spec = generate(&router, Info::new("Composition", "0.1.0")).expect("the router is valid");
+    router.with(ruse_openapi::json_endpoint("/openapi.json", spec))
+}
+
+fn text(status: StatusCode, body: &'static str) -> http::Response<ruse::Body> {
+    let mut response = http::Response::new(ruse::Body::from(body));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    response
+}
+
+#[tokio::main]
+async fn main() {
+    // An async builder is just an async function; the hyper adapter takes the
+    // router it produces.
+    let router = build().await;
+    ruse_hyper::serve("0.0.0.0:3000", router).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_example_router_is_valid() {
+        // `build` generates the document, which validates the router.
+        let _ = build().await;
+    }
+}

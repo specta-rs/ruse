@@ -27,9 +27,10 @@ be skipped.
   type-level list of its middleware, and a `Provided<T>` handler argument
   requires that list to contain `T`. Effect's rule applies: a middleware that
   consumes a value must come before the one that provides it.
-- **Middleware and prefixes are applied when the router is validated**, so
-  they reach every endpoint. Effect only applies them to endpoints added earlier; Ruse won't
-  copy that.
+- **Middleware and prefixes reach every endpoint regardless of builder order.**
+  Prefixes are resolved when an endpoint's group, nest or merge is applied;
+  middleware (deferred to §4) will be resolved when the router is validated.
+  Effect only applies them to endpoints added earlier; Ruse won't copy that.
 
 ## 1. Request and response encodings
 - [x] Encodings are marker types in the endpoint's type; the handler reads and
@@ -94,25 +95,48 @@ be skipped.
   marks any `B: Default` body bodyless. The response is just the status, with
   no body or content type, and OpenAPI omits `content`.
 - [x] `.on_decode_error::<T>()` replaces the default `400 DecodeError` at
-  endpoint or router scope (group scope comes with §3), for example with a
-  `422 ValidationError`. A router default also reaches endpoints added
-  before it; an endpoint's own takes precedence. OpenAPI documents the
-  replacement, and validation rejects a replacement status that is also
-  declared with a different body type. `413` and `415` are unchanged.
+  endpoint, group or router scope, for example with a `422 ValidationError`.
+  A router default also reaches endpoints added before it. The most specific
+  wins: endpoint, group, merged or nested router, then the router. OpenAPI
+  documents the replacement, and validation rejects a replacement status that
+  is also declared with a different body type. `413` and `415` are unchanged.
 - [ ] Middleware errors are added to each endpoint's `Err` tuple, so
   `Errors::new` and `.declared()` accept them. (Deferred with §4.)
 
 ## 3. Composition
-- [ ] `Group::new(id)`:
-  - `.top_level(true)` stops the group's name prefixing `operationId`s and
-    client namespaces;
-  - `.prefix`, `.middleware`, `.annotate` and `.annotate_endpoints`;
-  - groups become OpenAPI tags.
-- [ ] `Endpoint::prefix`, `Router::nest(prefix, router)` and
-  `Router::merge(router)`. Annotations keep their scope, from least to most
-  specific: router, merged router, group, endpoint.
-- [ ] `Router::fallback(handler)`: a catch-all route, left out of OpenAPI.
-- [ ] `State<T>` extractor and async router construction.
+- [x] `Group::new(id)` with `.with(ErasedEndpoint)`:
+  - `.top_level(true)` stops the group's name prefixing `operationId`s (and
+    future client namespaces);
+  - `.prefix` prefixes every endpoint; `.annotate` describes the group
+    itself (the OpenAPI tag description) and `.annotate_endpoints` is a
+    default for every endpoint in it;
+  - `.on_decode_error::<T>()` sits between the endpoint and the router, and
+    `.state(value)` registers a group-scoped value;
+  - builder calls resolve when the group is added with `Router::group`, so
+    their order doesn't matter;
+  - groups become OpenAPI tags (ordered by first appearance) and the group's
+    tag comes first on each operation, followed by `OpenAPI::Tags`.
+- [x] `Endpoint::prefix`, `Router::nest(prefix, router)` and
+  `Router::merge(router)`. A prefix must start with `/` and not end with
+  `/`, and a path of `/` under it becomes the prefix. Annotations keep
+  their scope, from least to most specific: merged router(s), group defaults,
+  endpoint. A router's own annotations describe the router/document and are
+  not copied to its endpoints; they become a merged scope when it's merged or
+  nested. `ErasedEndpoint::annotation::<K>()` resolves a key and
+  `annotation_scopes()` lists every scope.
+- [x] `Router::fallback(handler)`: answers unmatched paths instead of the
+  `404` (`405` is unchanged) and stays out of OpenAPI. A nested router's
+  fallback applies under its prefix, a merged one at its root, and the
+  longest prefix wins. Two fallbacks at the same prefix fail validation.
+- [x] `State<T>`: `Router::state` and `Group::state` register a cloneable
+  value by type, and `Endpoint::handle_state` (or `handle_raw_state`) takes
+  `State<S>` before the request. The most specific scope wins: group, merged
+  or nested router, then the router. Validation rejects an endpoint whose state
+  type isn't provided. Closures remain how handlers share values without a
+  declared type.
+- [x] Async router construction: builders stay sync. `ruse_workers::App::lazy`
+  builds and validates the router once per isolate and reuses it, and
+  `ruse_hyper::serve(listener, build().await)` needs no helper.
 
 ## 4. Middleware (compile-time checked)
 - [ ] ```rust

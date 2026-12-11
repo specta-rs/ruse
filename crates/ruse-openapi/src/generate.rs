@@ -95,9 +95,9 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
             .insert(method_key(endpoint.method()), operation);
     }
 
+    let tags = document_tags(router);
     let schemas = prune_components(components, &paths);
-
-    Ok(Spec::new(json!({
+    let mut document = json!({
         "openapi": "3.1.0",
         "info": {
             "title": title,
@@ -105,7 +105,40 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
         },
         "paths": paths,
         "components": {"schemas": schemas},
-    })))
+    });
+    if !tags.is_empty() {
+        document["tags"] = Value::Array(tags);
+    }
+
+    Ok(Spec::new(document))
+}
+
+/// Every group that documents an included operation, in first appearance
+/// order, with the group's own description.
+fn document_tags(router: &Router) -> Vec<Value> {
+    let mut tags: Vec<Value> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    for endpoint in router.endpoints() {
+        if is_excluded(endpoint) {
+            continue;
+        }
+        let Some(group) = endpoint.group() else {
+            continue;
+        };
+        if names.contains(&group.id()) {
+            continue;
+        }
+        names.push(group.id());
+        let description = group
+            .annotations()
+            .get::<keys::Description>()
+            .and_then(Annotation::as_str);
+        tags.push(match description {
+            Some(description) => json!({"name": group.id(), "description": description}),
+            None => json!({"name": group.id()}),
+        });
+    }
+    tags
 }
 
 /// Registers every type the endpoint mentions in `types`.
@@ -320,10 +353,32 @@ fn decode_error_schema() -> Value {
 
 fn is_excluded(endpoint: &ErasedEndpoint) -> bool {
     endpoint
-        .annotations()
-        .get::<keys::Exclude>()
+        .annotation::<keys::Exclude>()
         .and_then(Annotation::as_bool)
         .unwrap_or(false)
+}
+
+/// The operation's tags: its group first, then every `OpenAPI::Tags`
+/// annotation from least to most specific, deduplicated.
+fn operation_tags(endpoint: &ErasedEndpoint) -> Vec<String> {
+    let mut tags = Vec::new();
+    if let Some(group) = endpoint.group() {
+        push_tag(&mut tags, group.id());
+    }
+    for scope in endpoint.annotation_scopes() {
+        if let Some(values) = scope.get::<keys::Tags>().and_then(Annotation::as_strs) {
+            for tag in values {
+                push_tag(&mut tags, tag);
+            }
+        }
+    }
+    tags
+}
+
+fn push_tag(tags: &mut Vec<String>, tag: &str) {
+    if !tags.iter().any(|existing| existing == tag) {
+        tags.push(tag.to_owned());
+    }
 }
 
 fn description(annotations: &Annotations) -> Option<&'static str> {
@@ -337,39 +392,35 @@ fn operation(
     decode_error: Option<DecodeErrorResponse>,
     types: &Types,
 ) -> Result<Value, Error> {
-    let annotations = endpoint.annotations();
     let mut operation = Map::new();
     operation.insert(
         "operationId".into(),
-        Value::String(endpoint.id().to_owned()),
+        Value::String(endpoint.operation_id().into_owned()),
     );
 
-    if let Some(summary) = annotations
-        .get::<keys::Summary>()
+    if let Some(summary) = endpoint
+        .annotation::<keys::Summary>()
         .and_then(Annotation::as_str)
     {
         operation.insert("summary".into(), Value::String(summary.into()));
     }
-    if let Some(description) = description(&annotations) {
+    if let Some(description) = endpoint
+        .annotation::<keys::Description>()
+        .and_then(Annotation::as_str)
+    {
         operation.insert("description".into(), Value::String(description.into()));
     }
-    if let Some(deprecated) = annotations
-        .get::<keys::Deprecated>()
+    if let Some(deprecated) = endpoint
+        .annotation::<keys::Deprecated>()
         .and_then(Annotation::as_bool)
     {
         operation.insert("deprecated".into(), Value::Bool(deprecated));
     }
-    if let Some(tags) = annotations
-        .get::<keys::Tags>()
-        .and_then(Annotation::as_strs)
-    {
+    let tags = operation_tags(endpoint);
+    if !tags.is_empty() {
         operation.insert(
             "tags".into(),
-            Value::Array(
-                tags.iter()
-                    .map(|tag| Value::String((*tag).into()))
-                    .collect(),
-            ),
+            Value::Array(tags.into_iter().map(Value::String).collect()),
         );
     }
 

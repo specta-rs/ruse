@@ -10,6 +10,17 @@
 //! ruse_hyper::serve("0.0.0.0:3000", router).await.unwrap();
 //! # }
 //! ```
+//!
+//! There is no async router constructor to learn: build the router however
+//! you like and pass it in.
+//!
+//! ```no_run
+//! # use ruse::Router;
+//! # async fn build() -> Router { Router::new() }
+//! # async fn run() {
+//! ruse_hyper::serve("0.0.0.0:3000", build().await).await.unwrap();
+//! # }
+//! ```
 #![forbid(unsafe_code)]
 
 mod into_listener;

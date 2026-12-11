@@ -1101,6 +1101,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruse-example-composition"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "ruse",
+ "ruse-hyper",
+ "ruse-openapi",
+ "serde",
+ "specta",
+ "tokio",
+]
+
+[[package]]
 name = "ruse-example-encodings"
 version = "0.1.0"
 dependencies = [

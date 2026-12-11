@@ -1,4 +1,4 @@
-use std::{fmt, future::Future, marker::PhantomData, sync::Arc};
+use std::{borrow::Cow, fmt, future::Future, marker::PhantomData, sync::Arc};
 
 use serde::Serialize;
 
@@ -6,10 +6,15 @@ use crate::{
     Reply,
     annotation::{Annotation, Annotations},
     decode_error::DecodeErrorResponse,
-    handler::{Decoded, ErasedEndpoint, HandlerAdapter, RawRequest, Request, Undecoded},
+    handler::{
+        Decoded, ErasedEndpoint, HandlerAdapter, RawRequest, Request, StateHandlerAdapter,
+        Undecoded,
+    },
     input::{DeclaredPayload, InputType},
     method::Method,
     payload::{Payload, PayloadOptions},
+    prefix,
+    state::State,
     status::HttpStatus,
     union::ResponseSet,
 };
@@ -68,6 +73,7 @@ pub struct Endpoint<In = (), Out = (), Err = ()> {
     method: Method,
     id: &'static str,
     path: &'static str,
+    prefix: Option<&'static str>,
     annotations: Annotations,
     payload: PayloadOptions,
     responses: Out,
@@ -128,6 +134,7 @@ where
             method,
             id,
             path,
+            prefix: None,
             annotations: Annotations::EMPTY,
             payload: PayloadOptions::EMPTY,
             responses: Out::EMPTY,
@@ -135,6 +142,22 @@ where
             decode_error: None,
             _marker: PhantomData,
         }
+    }
+
+    /// Prefixes the endpoint's path.
+    ///
+    /// The prefix must start with `/` and must not end with `/`; it is
+    /// plainly concatenated with the endpoint's path, and an endpoint path of
+    /// `/` becomes the prefix itself. An invalid prefix is reported by
+    /// [`Router::validate`](crate::Router::validate), not here.
+    ///
+    /// The endpoint's full path, including this prefix, is what
+    /// [`ErasedEndpoint::path`](crate::ErasedEndpoint::path) returns and what
+    /// routing matches on.
+    #[must_use]
+    pub const fn prefix(mut self, prefix: &'static str) -> Self {
+        self.prefix = Some(prefix);
+        self
     }
 
     /// Attaches an annotation to the endpoint.
@@ -275,12 +298,68 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
         F: Fn(Request<HIn>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
     {
+        let (path, invalid_prefix) = self.resolved_path();
         ErasedEndpoint::new(
             self.method,
             self.id,
-            self.path,
+            path,
+            invalid_prefix,
             self.annotations,
             Arc::new(HandlerAdapter::<_, HIn, HOut, HErr, Decoded> {
+                handler,
+                input: HIn::metadata(self.payload),
+                responses: self.responses.metas(),
+                errors: self.errors.metas(),
+                _marker: PhantomData,
+            }),
+            self.decode_error,
+        )
+    }
+
+    /// Attaches a handler that takes a clone of a registered state value.
+    ///
+    /// The handler must be
+    /// `Fn(State<S>, Request<In>) -> impl Future<Output = Reply<Out, Err>>`.
+    /// It is checked against the endpoint exactly like
+    /// [`Endpoint::handle`], and the endpoint's types are never inferred from
+    /// it.
+    ///
+    /// `S` is the handler's own type. It is inferred from a typed closure
+    /// parameter or an `async fn`, which is the only part of the signature
+    /// the endpoint doesn't declare:
+    ///
+    /// ```ignore
+    /// async fn whoami(state: State<AppState>, _req: Request<()>) -> Reply { .. }
+    ///
+    /// Endpoint::<()>::get("whoami", "/whoami").handle_state(whoami);
+    /// ```
+    ///
+    /// Register the value with [`Router::state`](crate::Router::state) or
+    /// [`Group::state`](crate::Group::state). Validation rejects an endpoint
+    /// whose state type isn't provided by its group, a merged or nested
+    /// router, or the router it was added to.
+    pub fn handle_state<F, Fut, HIn, HOut, HErr, S>(self, handler: F) -> ErasedEndpoint
+    where
+        Out: ResponseSet,
+        Err: ResponseSet,
+        In: Specifies<HIn>,
+        Out: Specifies<HOut>,
+        Err: Specifies<HErr>,
+        HIn: InputType + 'static,
+        HOut: 'static,
+        HErr: 'static,
+        S: Clone + Send + Sync + 'static,
+        F: Fn(State<S>, Request<HIn>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
+    {
+        let (path, invalid_prefix) = self.resolved_path();
+        ErasedEndpoint::new(
+            self.method,
+            self.id,
+            path,
+            invalid_prefix,
+            self.annotations,
+            Arc::new(StateHandlerAdapter::<_, HIn, HOut, HErr, Decoded, S> {
                 handler,
                 input: HIn::metadata(self.payload),
                 responses: self.responses.metas(),
@@ -321,10 +400,12 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
         F: Fn(RawRequest<HIn>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
     {
+        let (path, invalid_prefix) = self.resolved_path();
         ErasedEndpoint::new(
             self.method,
             self.id,
-            self.path,
+            path,
+            invalid_prefix,
             self.annotations,
             Arc::new(HandlerAdapter::<_, HIn, HOut, HErr, Undecoded> {
                 handler,
@@ -335,6 +416,57 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
             }),
             self.decode_error,
         )
+    }
+
+    /// Attaches a raw handler that also takes a clone of a registered state
+    /// value.
+    ///
+    /// The handler must be
+    /// `Fn(State<S>, RawRequest<In>) -> impl Future<Output = Reply<Out, Err>>`.
+    /// It combines [`handle_state`](Self::handle_state) with
+    /// [`handle_raw`](Self::handle_raw): the body is handed over undecoded
+    /// and the rest works like `handle_state`.
+    pub fn handle_raw_state<F, Fut, HIn, HOut, HErr, S>(self, handler: F) -> ErasedEndpoint
+    where
+        Out: ResponseSet,
+        Err: ResponseSet,
+        In: Specifies<HIn>,
+        Out: Specifies<HOut>,
+        Err: Specifies<HErr>,
+        HIn: InputType + 'static,
+        HOut: 'static,
+        HErr: 'static,
+        S: Clone + Send + Sync + 'static,
+        F: Fn(State<S>, RawRequest<HIn>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
+    {
+        let (path, invalid_prefix) = self.resolved_path();
+        ErasedEndpoint::new(
+            self.method,
+            self.id,
+            path,
+            invalid_prefix,
+            self.annotations,
+            Arc::new(StateHandlerAdapter::<_, HIn, HOut, HErr, Undecoded, S> {
+                handler,
+                input: HIn::metadata(self.payload),
+                responses: self.responses.metas(),
+                errors: self.errors.metas(),
+                _marker: PhantomData,
+            }),
+            self.decode_error,
+        )
+    }
+
+    /// The endpoint's full path, and an invalid prefix if it has one.
+    fn resolved_path(&self) -> (Cow<'static, str>, Option<&'static str>) {
+        match self.prefix {
+            Some(prefix) => (
+                Cow::Owned(prefix::join(prefix, self.path)),
+                (!prefix::is_valid(prefix)).then_some(prefix),
+            ),
+            None => (Cow::Borrowed(self.path), None),
+        }
     }
 }
 
@@ -352,6 +484,7 @@ impl<In, Out, Err> fmt::Debug for Endpoint<In, Out, Err> {
             .field("method", &self.method)
             .field("id", &self.id)
             .field("path", &self.path)
+            .field("prefix", &self.prefix)
             .field("annotations", &self.annotations)
             .field("payload", &self.payload)
             .field("decode_error", &self.decode_error)

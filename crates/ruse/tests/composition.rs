@@ -1,0 +1,685 @@
+//! Groups, prefixes, router composition, fallbacks and state.
+
+use http::{Request as HttpRequest, Response as HttpResponse, StatusCode, header};
+use ruse::{
+    Annotation, Body, DecodeError, Endpoint, ErasedEndpoint, Group, HttpStatus, Json, Path,
+    Request, Responses, Router, State, ValidationErrorKind, response,
+};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+struct Reply {
+    status: StatusCode,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn json<T: serde::de::DeserializeOwned>(&self) -> T {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.body).unwrap()
+    }
+}
+
+async fn send(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Reply {
+    let mut builder = HttpRequest::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let request = builder.body(Body::from(body.to_vec())).unwrap();
+    let response = router.handle(request).await;
+    let (parts, body) = response.into_parts();
+    Reply {
+        status: parts.status,
+        body: body.collect().await.unwrap().to_vec(),
+    }
+}
+
+async fn unit(_req: Request<()>) -> ruse::Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+#[derive(Deserialize, Type)]
+struct UserPath {
+    id: u32,
+}
+
+type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>>;
+
+#[derive(Deserialize, Type)]
+struct OrgPath {
+    org: String,
+    id: u32,
+}
+
+type GetOrgUserApi = Endpoint<Path<OrgPath>, response::Ok<Echo>>;
+
+#[derive(Deserialize, Serialize, Type)]
+struct User {
+    id: u32,
+    name: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+struct Echo {
+    org: String,
+    id: u32,
+}
+
+async fn get_user(req: Request<Path<UserPath>>) -> ruse::Result<Responses<response::Ok<User>>> {
+    Ok(Responses::new(User {
+        id: req.path.id,
+        name: "composed".into(),
+    }))
+}
+
+async fn get_org_user(req: Request<Path<OrgPath>>) -> ruse::Result<Responses<response::Ok<Echo>>> {
+    Ok(Responses::new(Echo {
+        org: req.path.org,
+        id: req.path.id,
+    }))
+}
+
+// Prefixes ------------------------------------------------------------------
+
+#[test]
+fn an_endpoint_prefix_is_part_of_its_full_path() {
+    let endpoint = GetUserApi::get("getUser", "/users/:id")
+        .prefix("/v1")
+        .handle(get_user);
+    assert_eq!(endpoint.path(), "/v1/users/:id");
+    assert_eq!(endpoint.path_params().collect::<Vec<_>>(), ["id"]);
+
+    let router = Router::new().with(endpoint);
+    router.validate().unwrap();
+}
+
+#[tokio::test]
+async fn an_endpoint_prefix_changes_the_route() {
+    let router = Router::new().with(
+        GetUserApi::get("getUser", "/users/:id")
+            .prefix("/v1")
+            .handle(get_user),
+    );
+    assert_eq!(
+        send(&router, "GET", "/v1/users/7", &[], b"").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&router, "GET", "/users/7", &[], b"").await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn a_root_path_under_a_prefix_is_the_prefix() {
+    let endpoint = Endpoint::<()>::get("root", "/").prefix("/v1").handle(unit);
+    assert_eq!(endpoint.path(), "/v1");
+    let router = Router::new().with(endpoint);
+    assert_eq!(
+        send(&router, "GET", "/v1", &[], b"").await.status,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[test]
+fn an_invalid_prefix_is_a_validation_error() {
+    let no_slash = Router::new().with(Endpoint::<()>::get("a", "/a").prefix("v1").handle(unit));
+    assert_eq!(
+        no_slash.validate().unwrap_err().kind(),
+        ValidationErrorKind::InvalidPrefix
+    );
+
+    let trailing_slash =
+        Router::new().with(Endpoint::<()>::get("b", "/b").prefix("/v1/").handle(unit));
+    assert_eq!(
+        trailing_slash.validate().unwrap_err().kind(),
+        ValidationErrorKind::InvalidPrefix
+    );
+
+    let group = Router::new().group(
+        Group::new("g")
+            .prefix("v1")
+            .with(Endpoint::<()>::get("c", "/c").handle(unit)),
+    );
+    assert_eq!(
+        group.validate().unwrap_err().kind(),
+        ValidationErrorKind::InvalidPrefix
+    );
+
+    let nested = Router::new().nest("v1", Router::new());
+    assert_eq!(
+        nested.validate().unwrap_err().kind(),
+        ValidationErrorKind::InvalidPrefix
+    );
+}
+
+// Groups --------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_group_prefixes_its_endpoints() {
+    let endpoint = GetUserApi::get("get", "/:id").handle(get_user);
+    let group = Group::new("users").with(endpoint).prefix("/users");
+    let router = Router::new().group(group);
+    assert_eq!(router.endpoints()[0].path(), "/users/:id");
+    assert_eq!(router.endpoints()[0].operation_id(), "users.get");
+    router.validate().unwrap();
+    assert_eq!(
+        send(&router, "GET", "/users/7", &[], b"").await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_group_root_path_becomes_the_prefix() {
+    let group = Group::new("users")
+        .prefix("/users")
+        .with(Endpoint::<()>::get("list", "/").handle(unit));
+    let router = Router::new().group(group);
+    assert_eq!(router.endpoints()[0].path(), "/users");
+    assert_eq!(
+        send(&router, "GET", "/users", &[], b"").await.status,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[test]
+fn a_top_level_group_does_not_namespace_operation_ids() {
+    let group = Group::new("health")
+        .top_level(true)
+        .with(Endpoint::<()>::get("health", "/health").handle(unit));
+    let router = Router::new().group(group);
+    let endpoint = &router.endpoints()[0];
+    assert_eq!(endpoint.operation_id(), "health");
+    assert_eq!(endpoint.group().unwrap().id(), "health");
+    assert!(endpoint.group().unwrap().top_level());
+}
+
+/// A marker for the annotations these tests attach.
+struct Note;
+
+fn notes(endpoint: &ErasedEndpoint) -> Vec<&'static str> {
+    endpoint
+        .annotation_scopes()
+        .filter_map(|scope| scope.get::<Note>().and_then(Annotation::as_str))
+        .collect()
+}
+
+#[tokio::test]
+async fn group_builder_calls_apply_in_any_order() {
+    let endpoint = GetUserApi::get("get", "/:id").handle(get_user);
+    let group = Group::new("users")
+        .with(endpoint)
+        .top_level(false)
+        .prefix("/users")
+        .annotate_endpoints(Annotation::str::<Note>("default"));
+    let router = Router::new().group(group);
+
+    let endpoint = &router.endpoints()[0];
+    assert_eq!(endpoint.path(), "/users/:id");
+    assert_eq!(endpoint.operation_id(), "users.get");
+    assert_eq!(
+        endpoint.annotation::<Note>().and_then(Annotation::as_str),
+        Some("default")
+    );
+    router.validate().unwrap();
+}
+
+#[test]
+fn group_annotations_keep_their_scope() {
+    let group = Group::new("users")
+        .annotate(Annotation::str::<Note>("group"))
+        .annotate_endpoints(Annotation::str::<Note>("endpoints"))
+        .with(
+            Endpoint::<()>::get("ping", "/ping")
+                .annotate(Annotation::str::<Note>("endpoint"))
+                .handle(unit),
+        );
+    let router = Router::new().group(group);
+    let endpoint = &router.endpoints()[0];
+
+    assert_eq!(
+        endpoint
+            .group()
+            .unwrap()
+            .annotations()
+            .get::<Note>()
+            .and_then(Annotation::as_str),
+        Some("group")
+    );
+    assert_eq!(
+        endpoint
+            .annotations()
+            .get::<Note>()
+            .and_then(Annotation::as_str),
+        Some("endpoint"),
+        "group defaults are not copied into the endpoint's own annotations"
+    );
+    assert_eq!(
+        endpoint.annotation::<Note>().and_then(Annotation::as_str),
+        Some("endpoint")
+    );
+    assert_eq!(notes(endpoint), ["endpoints", "endpoint"]);
+}
+
+#[test]
+fn annotation_scopes_resolve_least_to_most_specific() {
+    let endpoint = Endpoint::<()>::get("ping", "/ping")
+        .annotate(Annotation::str::<Note>("endpoint"))
+        .handle(unit);
+    let group = Group::new("g")
+        .annotate_endpoints(Annotation::str::<Note>("group"))
+        .with(endpoint);
+    let inner = Router::new()
+        .group(group)
+        .annotate(Annotation::str::<Note>("inner"));
+    let outer = Router::new()
+        .annotate(Annotation::str::<Note>("outer"))
+        .merge(inner);
+    let router = Router::new().merge(outer);
+
+    let endpoint = &router.endpoints()[0];
+    assert_eq!(
+        endpoint.annotation::<Note>().and_then(Annotation::as_str),
+        Some("endpoint")
+    );
+    assert_eq!(notes(endpoint), ["outer", "inner", "group", "endpoint"]);
+}
+
+#[test]
+fn a_router_annotation_is_not_an_endpoint_annotation() {
+    let router = Router::new()
+        .annotate(Annotation::str::<Note>("router"))
+        .with(Endpoint::<()>::get("ping", "/ping").handle(unit));
+
+    assert_eq!(
+        router
+            .annotations()
+            .get::<Note>()
+            .and_then(Annotation::as_str),
+        Some("router")
+    );
+    assert!(
+        router.endpoints()[0].annotation::<Note>().is_none(),
+        "a router annotation describes the router, not its endpoints"
+    );
+}
+
+#[test]
+fn a_more_specific_group_annotation_wins() {
+    let group = Group::new("g")
+        .annotate_endpoints(Annotation::str::<Note>("group"))
+        .with(Endpoint::<()>::get("ping", "/ping").handle(unit));
+    let router = Router::new().group(group);
+    assert_eq!(
+        router.endpoints()[0]
+            .annotation::<Note>()
+            .and_then(Annotation::as_str),
+        Some("group")
+    );
+}
+
+// Operation ids -------------------------------------------------------------
+
+#[test]
+fn groups_namespace_operation_ids() {
+    let first = Group::new("a").with(Endpoint::<()>::get("get", "/a").handle(unit));
+    let second = Group::new("b").with(Endpoint::<()>::get("get", "/b").handle(unit));
+    let router = Router::new()
+        .group(first)
+        .group(second)
+        .with(Endpoint::<()>::get("get", "/plain").handle(unit));
+    router.validate().unwrap();
+}
+
+#[test]
+fn a_top_level_operation_id_can_collide() {
+    let top_level = Group::new("g")
+        .top_level(true)
+        .with(Endpoint::<()>::get("dup", "/a").handle(unit));
+    let router = Router::new()
+        .group(top_level)
+        .with(Endpoint::<()>::get("dup", "/b").handle(unit));
+    assert_eq!(
+        router.validate().unwrap_err().kind(),
+        ValidationErrorKind::DuplicateIdentifier
+    );
+}
+
+#[test]
+fn operation_ids_are_unique_within_a_group() {
+    let group = Group::new("g")
+        .with(Endpoint::<()>::get("same", "/a").handle(unit))
+        .with(Endpoint::<()>::post("same", "/b").handle(unit));
+    assert_eq!(
+        Router::new().group(group).validate().unwrap_err().kind(),
+        ValidationErrorKind::DuplicateIdentifier
+    );
+}
+
+// Decode error scopes -------------------------------------------------------
+
+#[derive(Serialize, Type)]
+struct InnerError {
+    message: String,
+}
+
+impl HttpStatus for InnerError {
+    const STATUS: StatusCode = StatusCode::IM_A_TEAPOT;
+}
+
+impl From<DecodeError> for InnerError {
+    fn from(error: DecodeError) -> Self {
+        Self {
+            message: error.message,
+        }
+    }
+}
+
+#[derive(Serialize, Type)]
+struct OuterError {
+    message: String,
+}
+
+impl HttpStatus for OuterError {
+    const STATUS: StatusCode = StatusCode::CONFLICT;
+}
+
+impl From<DecodeError> for OuterError {
+    fn from(error: DecodeError) -> Self {
+        Self {
+            message: error.message,
+        }
+    }
+}
+
+#[derive(Deserialize, Type)]
+struct Payload {
+    #[allow(dead_code)]
+    name: String,
+}
+
+type PayloadApi = Endpoint<Json<Payload>>;
+
+async fn payload(_req: Request<Json<Payload>>) -> ruse::Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+fn faulty_payload(id: &'static str, path: &'static str) -> ErasedEndpoint {
+    PayloadApi::post(id, path).handle(payload)
+}
+
+async fn bad_json(router: &Router, path: &str) -> Reply {
+    send(
+        router,
+        "POST",
+        path,
+        &[("content-type", "application/json")],
+        b"{",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn merged_router_decode_errors_are_scoped_to_their_endpoints() {
+    let inner = Router::new()
+        .with(faulty_payload("inner", "/inner"))
+        .on_decode_error::<InnerError>();
+    let outer = Router::new()
+        .with(faulty_payload("outer", "/outer"))
+        .on_decode_error::<OuterError>()
+        .merge(inner);
+
+    assert_eq!(
+        bad_json(&outer, "/inner").await.status,
+        StatusCode::IM_A_TEAPOT
+    );
+    assert_eq!(
+        bad_json(&outer, "/outer").await.status,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn a_group_decode_error_sits_between_endpoint_and_router() {
+    let group = Group::new("g")
+        .on_decode_error::<InnerError>()
+        .with(faulty_payload("grouped", "/grouped"))
+        .with(
+            PayloadApi::post("own", "/own")
+                .on_decode_error::<OuterError>()
+                .handle(payload),
+        );
+    let router = Router::new().group(group);
+    // The router default is the least specific, and the group's 418 beats it.
+    let router = router.on_decode_error::<OuterError>();
+
+    assert_eq!(
+        bad_json(&router, "/grouped").await.status,
+        StatusCode::IM_A_TEAPOT
+    );
+    assert_eq!(bad_json(&router, "/own").await.status, StatusCode::CONFLICT);
+    assert_eq!(
+        router
+            .on_decode_error_for(&router.endpoints()[0])
+            .unwrap()
+            .status(),
+        StatusCode::IM_A_TEAPOT
+    );
+}
+
+// Fallbacks -----------------------------------------------------------------
+
+fn text(status: StatusCode, body: &'static str) -> HttpResponse<Body> {
+    let mut response = HttpResponse::new(Body::from(body));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("text/plain"),
+    );
+    response
+}
+
+#[tokio::test]
+async fn a_fallback_serves_unmatched_paths() {
+    let router = Router::new()
+        .with(Endpoint::<()>::get("known", "/known").handle(unit))
+        .fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "fallback") });
+
+    let reply = send(&router, "GET", "/missing", &[], b"").await;
+    assert_eq!(reply.status, StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(reply.text(), "fallback");
+
+    let reply = send(&router, "GET", "/known", &[], b"").await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+
+    // A known path with the wrong method is still a 405, not a fallback.
+    let reply = send(&router, "POST", "/known", &[], b"").await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn a_nested_fallback_is_scoped_to_its_prefix() {
+    let inner = Router::new()
+        .with(Endpoint::<()>::get("inner", "/inner").handle(unit))
+        .fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "inner") });
+    let router = Router::new().nest("/v1", inner);
+
+    assert_eq!(
+        send(&router, "GET", "/v1/missing", &[], b"").await.text(),
+        "inner"
+    );
+    assert_eq!(
+        send(&router, "GET", "/missing", &[], b"").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&router, "GET", "/v1/inner", &[], b"").await.status,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn the_longest_fallback_prefix_wins() {
+    let inner = Router::new().fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "inner") });
+    let router = Router::new()
+        .nest("/v1", inner)
+        .fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "root") });
+
+    assert_eq!(
+        send(&router, "GET", "/v1/missing", &[], b"").await.text(),
+        "inner"
+    );
+    assert_eq!(
+        send(&router, "GET", "/missing", &[], b"").await.text(),
+        "root"
+    );
+}
+
+#[tokio::test]
+async fn a_merged_fallback_applies_at_the_root() {
+    let inner = Router::new().fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "merged") });
+    let router = Router::new().merge(inner);
+    assert_eq!(
+        send(&router, "GET", "/missing", &[], b"").await.text(),
+        "merged"
+    );
+}
+
+#[test]
+fn two_fallbacks_at_the_same_prefix_fail_validation() {
+    let same_root = Router::new()
+        .fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "a") })
+        .fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "b") });
+    assert_eq!(
+        same_root.validate().unwrap_err().kind(),
+        ValidationErrorKind::DuplicateFallback
+    );
+
+    let merged = Router::new()
+        .fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "a") })
+        .merge(Router::new().fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "b") }));
+    assert_eq!(
+        merged.validate().unwrap_err().kind(),
+        ValidationErrorKind::DuplicateFallback
+    );
+}
+
+// State ---------------------------------------------------------------------
+
+#[derive(Clone)]
+struct Config {
+    name: &'static str,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+struct Greeting {
+    name: String,
+}
+
+fn stateful(id: &'static str, path: &'static str) -> ErasedEndpoint {
+    Endpoint::<(), response::Ok<Greeting>>::get(id, path).handle_state(
+        |state: State<Config>, _req: Request<()>| async move {
+            Ok(Responses::new(Greeting {
+                name: state.name.to_owned(),
+            }))
+        },
+    )
+}
+
+#[tokio::test]
+async fn state_is_registered_by_type() {
+    let router = Router::new()
+        .with(stateful("router", "/router"))
+        .state(Config { name: "router" });
+    router.validate().unwrap();
+    let greeting: Greeting = send(&router, "GET", "/router", &[], b"").await.json();
+    assert_eq!(greeting.name, "router");
+}
+
+#[tokio::test]
+async fn a_group_state_is_more_specific_than_the_router_state() {
+    let group = Group::new("g")
+        .state(Config { name: "group" })
+        .with(stateful("grouped", "/grouped"));
+    let router = Router::new()
+        .with(stateful("router", "/router"))
+        .group(group)
+        .state(Config { name: "router" });
+
+    let grouped: Greeting = send(&router, "GET", "/grouped", &[], b"").await.json();
+    assert_eq!(grouped.name, "group");
+    let router_scoped: Greeting = send(&router, "GET", "/router", &[], b"").await.json();
+    assert_eq!(router_scoped.name, "router");
+}
+
+#[test]
+fn a_missing_state_is_a_validation_error() {
+    let router = Router::new().with(stateful("missing", "/missing"));
+    let error = router.validate().unwrap_err();
+    assert_eq!(error.kind(), ValidationErrorKind::MissingState);
+    assert!(error.message().contains("Config"), "{}", error.message());
+}
+
+#[tokio::test]
+async fn a_merged_state_is_scoped_to_its_endpoints() {
+    let inner = Router::new()
+        .with(stateful("inner", "/inner"))
+        .state(Config { name: "inner" });
+    let router = Router::new()
+        .with(stateful("outer", "/outer"))
+        .state(Config { name: "outer" })
+        .merge(inner);
+
+    let inner: Greeting = send(&router, "GET", "/inner", &[], b"").await.json();
+    assert_eq!(inner.name, "inner");
+    let outer: Greeting = send(&router, "GET", "/outer", &[], b"").await.json();
+    assert_eq!(outer.name, "outer");
+}
+
+#[tokio::test]
+async fn a_stateful_raw_handler_reads_the_body() {
+    let router = Router::new()
+        .with(
+            Endpoint::<Body, response::Ok<Greeting>>::post("raw", "/raw").handle_raw_state(
+                |state: State<Config>, req: ruse::RawRequest<Body>| async move {
+                    let bytes = req.body.collect().await.unwrap();
+                    Ok(Responses::new(Greeting {
+                        name: format!("{}:{}", state.name, String::from_utf8_lossy(&bytes)),
+                    }))
+                },
+            ),
+        )
+        .state(Config { name: "raw" });
+
+    let reply = send(&router, "POST", "/raw", &[], b"hello").await;
+    let greeting: Greeting = reply.json();
+    assert_eq!(greeting.name, "raw:hello");
+}
+
+// Nested routers ------------------------------------------------------------
+
+#[tokio::test]
+async fn a_nested_handler_decodes_parameters_from_the_full_path() {
+    let group = Group::new("org")
+        .prefix("/org/:org")
+        .with(GetOrgUserApi::get("get", "/items/:id").handle(get_org_user));
+    let inner = Router::new().group(group);
+    let router = Router::new().nest("/v1", inner);
+    router.validate().unwrap();
+
+    assert_eq!(router.endpoints()[0].path(), "/v1/org/:org/items/:id");
+    let echo: Echo = send(&router, "GET", "/v1/org/acme/items/7", &[], b"")
+        .await
+        .json();
+    assert_eq!(echo.org, "acme");
+    assert_eq!(echo.id, 7);
+}

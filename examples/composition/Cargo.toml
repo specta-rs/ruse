@@ -1,0 +1,20 @@
+[package]
+name = "ruse-example-composition"
+description = "Groups, prefixes, router composition and state in Ruse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+http.workspace = true
+ruse.workspace = true
+ruse-hyper.workspace = true
+ruse-openapi.workspace = true
+serde = { workspace = true, features = ["derive"] }
+specta = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

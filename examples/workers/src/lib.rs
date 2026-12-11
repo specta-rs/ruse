@@ -198,7 +198,9 @@ fn router() -> Router {
 static APP: OnceLock<ruse_workers::App> = OnceLock::new();
 
 fn app() -> &'static ruse_workers::App {
-    APP.get_or_init(|| ruse_workers::App::new(router()).expect("the router is valid"))
+    // The async builder runs once for the isolate; every request reuses the
+    // validated router.
+    APP.get_or_init(|| ruse_workers::App::lazy(|| async { router() }))
 }
 
 /// The Workers fetch entry point.

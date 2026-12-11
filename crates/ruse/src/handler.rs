@@ -1,17 +1,20 @@
-use std::{any::Any, fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
+use std::{any::Any, borrow::Cow, fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
 
 use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
 
 use crate::{
-    annotation::Annotations,
+    annotation::{Annotation, Annotations},
     body::Body,
     codec::{self, DecodeError, DecodeLocation},
     cookie,
     decode_error::{DecodeErrorResponse, DecodeErrors},
+    group::{GroupInfo, SharedGroup},
     input::{DecodeCx, InputMeta, InputType, PayloadError, PayloadPart, match_media},
     meta::{BodyKind, PayloadMeta, ResponseMeta},
     method::Method,
+    prefix,
     response::{EncodeCx, EncodeError, Encoding},
+    state::{self, State, StateEntry, StateKey},
     timer::Timer,
     union::{Errors, ResponseParts, Responses},
     ws,
@@ -115,10 +118,33 @@ impl<In: InputType> fmt::Debug for RawRequest<In> {
 pub struct ErasedEndpoint {
     method: Method,
     id: &'static str,
-    path: &'static str,
+    path: Cow<'static, str>,
+    invalid_prefix: Option<&'static str>,
     annotations: Annotations,
+    group: Option<SharedGroup>,
+    scopes: Vec<Arc<EndpointScope>>,
     handler: Arc<dyn ErasedHandler>,
     decode_error: Option<DecodeErrorResponse>,
+}
+
+/// A merged or nested router's defaults, carried by each of its endpoints.
+///
+/// Scopes are stored innermost first, so the first one that has a value is
+/// the most specific.
+pub(crate) struct EndpointScope {
+    pub(crate) annotations: Annotations,
+    pub(crate) decode_error: Option<DecodeErrorResponse>,
+    pub(crate) states: Vec<StateEntry>,
+}
+
+impl fmt::Debug for EndpointScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EndpointScope")
+            .field("annotations", &self.annotations)
+            .field("decode_error", &self.decode_error)
+            .field("states", &self.states)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ErasedEndpoint {
@@ -126,7 +152,8 @@ impl ErasedEndpoint {
     pub(crate) fn new(
         method: Method,
         id: &'static str,
-        path: &'static str,
+        path: Cow<'static, str>,
+        invalid_prefix: Option<&'static str>,
         annotations: Annotations,
         handler: Arc<dyn ErasedHandler>,
         decode_error: Option<DecodeErrorResponse>,
@@ -135,7 +162,10 @@ impl ErasedEndpoint {
             method,
             id,
             path,
+            invalid_prefix,
             annotations,
+            group: None,
+            scopes: Vec::new(),
             handler,
             decode_error,
         }
@@ -146,23 +176,82 @@ impl ErasedEndpoint {
         self.method
     }
 
-    /// The endpoint's identifier.
+    /// The endpoint's identifier, without its group's namespace.
     ///
-    /// It becomes the `OpenAPI` `operationId` and must be unique in a router.
+    /// [`operation_id`](Self::operation_id) is the identifier that must be
+    /// unique in a router and that becomes the `OpenAPI` `operationId`.
     pub fn id(&self) -> &'static str {
         self.id
     }
 
-    /// The endpoint's route pattern, with `:name` path parameters.
-    pub fn path(&self) -> &'static str {
-        self.path
+    /// The identifier the router and `OpenAPI` use.
+    ///
+    /// It is `"{group}.{id}"` for an endpoint in a group that isn't
+    /// [`top_level`](crate::Group::top_level), and just `id` otherwise.
+    /// Duplicate operation ids are rejected by
+    /// [`Router::validate`](crate::Router::validate).
+    pub fn operation_id(&self) -> Cow<'_, str> {
+        match &self.group {
+            Some(group) if !group.top_level() => Cow::Owned(format!("{}.{}", group.id(), self.id)),
+            Some(_) | None => Cow::Borrowed(self.id),
+        }
     }
 
-    /// The `:name` path parameters of the route pattern, in order.
-    pub fn path_params(&self) -> impl Iterator<Item = &'static str> {
+    /// The endpoint's full route pattern, including every prefix.
+    ///
+    /// It has `:name` path parameters.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The `:name` path parameters of the full route pattern, in order.
+    ///
+    /// A prefix may declare parameters too; the endpoint's path type has to
+    /// cover them, which validation checks.
+    pub fn path_params(&self) -> impl Iterator<Item = &str> {
         self.path
             .split('/')
             .filter_map(|segment| segment.strip_prefix(':'))
+    }
+
+    /// The group this endpoint belongs to, if any.
+    pub fn group(&self) -> Option<&GroupInfo> {
+        self.group.as_deref()
+    }
+
+    /// The most specific value for the annotation key `K`.
+    ///
+    /// Scopes are searched from most to least specific: the endpoint's own
+    /// annotations, the group's
+    /// [`annotate_endpoints`](crate::Group::annotate_endpoints) defaults,
+    /// then each router the endpoint's router was merged or nested into,
+    /// innermost first.
+    pub fn annotation<K: 'static>(&self) -> Option<Annotation> {
+        self.annotations
+            .get::<K>()
+            .or_else(|| {
+                self.group
+                    .as_ref()
+                    .and_then(|group| group.defaults().get::<K>())
+            })
+            .or_else(|| {
+                self.scopes
+                    .iter()
+                    .find_map(|scope| scope.annotations.get::<K>())
+            })
+    }
+
+    /// The annotation scopes that apply to this endpoint, least to most
+    /// specific.
+    ///
+    /// They are, in order, merged or nested routers from outermost to
+    /// innermost, the group's endpoint defaults, and the endpoint's own
+    /// annotations. A consumer that merges list-valued annotations, such as
+    /// `OpenAPI` tags, iterates this in order.
+    pub fn annotation_scopes(&self) -> impl Iterator<Item = Annotations> + '_ {
+        let outer = self.scopes.iter().rev().map(|scope| scope.annotations);
+        let group = self.group.as_ref().map(|group| group.defaults());
+        outer.chain(group).chain(std::iter::once(self.annotations))
     }
 
     /// The request parts' runtime metadata.
@@ -187,12 +276,83 @@ impl ErasedEndpoint {
 
     /// The decode failure response declared on this endpoint, if any.
     ///
-    /// A [`Router::on_decode_error`](crate::Router::on_decode_error) default
-    /// is separate: use
+    /// A group or router default is separate: use
     /// [`Router::on_decode_error_for`](crate::Router::on_decode_error_for) to
     /// resolve the one that applies.
     pub fn on_decode_error(&self) -> Option<DecodeErrorResponse> {
         self.decode_error
+    }
+
+    /// The name of the state type the handler needs, if any.
+    ///
+    /// This is the `S` of
+    /// [`Endpoint::handle_state`](crate::Endpoint::handle_state).
+    pub fn state_type(&self) -> Option<&'static str> {
+        self.handler.state().map(|key| key.name)
+    }
+
+    /// The decode error replacement most specific to this endpoint: its own,
+    /// its group's, then a merged or nested router's.
+    pub(crate) fn local_decode_error(&self) -> Option<DecodeErrorResponse> {
+        self.decode_error
+            .or_else(|| self.group.as_ref().and_then(|group| group.decode_error()))
+            .or_else(|| self.scopes.iter().find_map(|scope| scope.decode_error))
+    }
+
+    /// An invalid prefix applied to this endpoint, if any.
+    pub(crate) fn invalid_prefix(&self) -> Option<&'static str> {
+        self.invalid_prefix
+    }
+
+    /// Sets the group this endpoint belongs to.
+    pub(crate) fn set_group(&mut self, group: SharedGroup) {
+        self.group = Some(group);
+    }
+
+    /// Adds an enclosing router's defaults, innermost first.
+    pub(crate) fn push_scope(&mut self, scope: Arc<EndpointScope>) {
+        self.scopes.push(scope);
+    }
+
+    /// Prefixes the endpoint's full path.
+    pub(crate) fn prepend_prefix(&mut self, prefix: &'static str) {
+        if !prefix::is_valid(prefix) {
+            self.invalid_prefix.get_or_insert(prefix);
+        }
+        self.path = Cow::Owned(prefix::join(prefix, &self.path));
+    }
+
+    /// The state type the handler needs, if any.
+    pub(crate) fn state_key(&self) -> Option<StateKey> {
+        self.handler.state()
+    }
+
+    /// Whether this endpoint's group, merged routers or `router_states`
+    /// provide `key`.
+    pub(crate) fn has_state(&self, key: StateKey, router_states: &[StateEntry]) -> bool {
+        self.find_state(key, router_states).is_some()
+    }
+
+    /// The most specific clone of the value registered for `key`.
+    ///
+    /// The search is a linear scan over a handful of entries: no map is built
+    /// per request.
+    fn find_state(
+        &self,
+        key: StateKey,
+        router_states: &[StateEntry],
+    ) -> Option<Arc<dyn Any + Send + Sync>> {
+        let value = self
+            .group
+            .as_ref()
+            .and_then(|group| state::find(group.states(), key))
+            .or_else(|| {
+                self.scopes
+                    .iter()
+                    .find_map(|scope| state::find(&scope.states, key))
+            })
+            .or_else(|| state::find(router_states, key))?;
+        Some(Arc::clone(value))
     }
 
     /// Decodes a request, calls the handler and encodes the result.
@@ -200,8 +360,12 @@ impl ErasedEndpoint {
         &self,
         request: Incoming,
         decode_errors: DecodeErrors,
+        router_states: &[StateEntry],
     ) -> BoxFuture<HttpResponse<Body>> {
-        self.handler.clone().call(request, decode_errors)
+        let state = self
+            .state_key()
+            .and_then(|key| self.find_state(key, router_states));
+        self.handler.clone().call(request, decode_errors, state)
     }
 }
 
@@ -210,7 +374,9 @@ impl fmt::Debug for ErasedEndpoint {
         f.debug_struct("ErasedEndpoint")
             .field("method", &self.method)
             .field("id", &self.id)
+            .field("operation_id", &self.operation_id())
             .field("path", &self.path)
+            .field("group", &self.group)
             .field("input", &self.input())
             .field("responses", &self.responses())
             .field("errors", &self.errors())
@@ -522,10 +688,14 @@ pub(crate) trait ErasedHandler: Send + Sync + 'static {
 
     fn errors(&self) -> &[ResponseMeta];
 
+    /// The state type the handler takes, if any.
+    fn state(&self) -> Option<StateKey>;
+
     fn call(
         self: Arc<Self>,
         request: Incoming,
         decode_errors: DecodeErrors,
+        state: Option<Arc<dyn Any + Send + Sync>>,
     ) -> BoxFuture<HttpResponse<Body>>;
 }
 
@@ -560,10 +730,15 @@ where
         &self.errors
     }
 
+    fn state(&self) -> Option<StateKey> {
+        None
+    }
+
     fn call(
         self: Arc<Self>,
         request: Incoming,
         decode_errors: DecodeErrors,
+        _state: Option<Arc<dyn Any + Send + Sync>>,
     ) -> BoxFuture<HttpResponse<Body>> {
         Box::pin(async move {
             let negotiation = Negotiation::of(&request);
@@ -573,6 +748,83 @@ where
             };
 
             match (self.handler)(request).await {
+                Ok(responses) => encode_selected(
+                    &self.responses,
+                    responses.into_parts(),
+                    &negotiation,
+                    StatusCode::NO_CONTENT,
+                ),
+                Err(errors) => encode_selected(
+                    &self.errors,
+                    errors.into_parts(),
+                    &negotiation,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                ),
+            }
+        })
+    }
+}
+
+/// A handler adapter that takes a state value before the request.
+#[allow(clippy::large_types_passed_by_value)]
+pub(crate) struct StateHandlerAdapter<F, In, Out, Err, M, S> {
+    pub(crate) handler: F,
+    pub(crate) input: InputMeta,
+    pub(crate) responses: Vec<ResponseMeta>,
+    pub(crate) errors: Vec<ResponseMeta>,
+    #[allow(clippy::type_complexity)]
+    pub(crate) _marker: PhantomData<fn(In, S, M) -> (Out, Err)>,
+}
+
+impl<F, Fut, In, Out, Err, M, S> ErasedHandler for StateHandlerAdapter<F, In, Out, Err, M, S>
+where
+    F: Fn(State<S>, M::Request) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static,
+    In: InputType + 'static,
+    M: HandlerMode<In>,
+    Out: 'static,
+    Err: 'static,
+    S: Clone + Send + Sync + 'static,
+{
+    fn input(&self) -> InputMeta {
+        self.input
+    }
+
+    fn responses(&self) -> &[ResponseMeta] {
+        &self.responses
+    }
+
+    fn errors(&self) -> &[ResponseMeta] {
+        &self.errors
+    }
+
+    fn state(&self) -> Option<StateKey> {
+        Some(StateKey::of::<S>())
+    }
+
+    fn call(
+        self: Arc<Self>,
+        request: Incoming,
+        decode_errors: DecodeErrors,
+        state: Option<Arc<dyn Any + Send + Sync>>,
+    ) -> BoxFuture<HttpResponse<Body>> {
+        Box::pin(async move {
+            let negotiation = Negotiation::of(&request);
+            let request = match M::decode(&self.input, request, decode_errors).await {
+                Ok(request) => request,
+                Err(response) => return response,
+            };
+            // Validation catches a missing state before a router is served.
+            // An unvalidated router still answers rather than panicking.
+            let Some(state) = state else {
+                return status_response(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let Ok(state) = state.downcast::<S>() else {
+                return status_response(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let state = State((*state).clone());
+
+            match (self.handler)(state, request).await {
                 Ok(responses) => encode_selected(
                     &self.responses,
                     responses.into_parts(),

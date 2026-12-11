@@ -1,3 +1,5 @@
+use std::{fmt, future::Future, sync::Arc};
+
 use bytes::Bytes;
 use http::{
     HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode, header::ALLOW,
@@ -5,28 +7,49 @@ use http::{
 use serde::Serialize;
 
 use crate::{
+    Annotation, Annotations,
     body::{Body, BoxError},
     codec::{self, DecodeError},
     decode_error::{DecodeErrorResponse, DecodeErrors},
-    handler::{ErasedEndpoint, Incoming, status_response},
+    group::{Group, SharedGroup},
+    handler::{BoxFuture, EndpointScope, ErasedEndpoint, Incoming, status_response},
     method::Method,
+    prefix,
+    state::{self, StateEntry},
     status::HttpStatus,
     validate::{self, ValidationError},
 };
 
 /// A collection of endpoints.
 ///
-/// Build one up with [`Router::with`], optionally check it with
+/// Build one up with [`Router::with`], [`Router::group`],
+/// [`Router::merge`] and [`Router::nest`], optionally check it with
 /// [`Router::validate`], then call it with [`Router::handle`]. Adapters such as
 /// `ruse-hyper` do the last two steps for you.
 ///
 /// `Router` has no runtime dependency: [`Router::handle`] takes an
 /// `http::Request` with any [`http_body::Body`] and returns an
 /// `http::Response<Body>`, so tests and adapters can drive it directly.
-#[derive(Debug, Default)]
 pub struct Router {
     endpoints: Vec<ErasedEndpoint>,
     decode_error: Option<DecodeErrorResponse>,
+    annotations: Annotations,
+    states: Vec<StateEntry>,
+    fallbacks: Vec<FallbackEntry>,
+    invalid_prefixes: Vec<&'static str>,
+}
+
+impl Default for Router {
+    fn default() -> Self {
+        Self {
+            endpoints: Vec::new(),
+            decode_error: None,
+            annotations: Annotations::EMPTY,
+            states: Vec::new(),
+            fallbacks: Vec::new(),
+            invalid_prefixes: Vec::new(),
+        }
+    }
 }
 
 impl Router {
@@ -42,18 +65,118 @@ impl Router {
         self
     }
 
+    /// Adds every endpoint in `group` after this router's own.
+    ///
+    /// The group's prefix, endpoint defaults, state and decode error
+    /// replacement are applied when it's added, so builder order inside the
+    /// group doesn't matter. A group doesn't carry middleware: that is
+    /// deferred with the rest of `PLAN-NEXT.md` §4.
+    #[must_use]
+    pub fn group(mut self, group: Group) -> Self {
+        let (info, prefix, endpoints) = group.into_parts();
+        if let Some(prefix) = prefix
+            && !prefix::is_valid(prefix)
+        {
+            self.invalid_prefixes.push(prefix);
+        }
+        let info: SharedGroup = Arc::new(info);
+        for mut endpoint in endpoints {
+            if let Some(prefix) = prefix {
+                endpoint.prepend_prefix(prefix);
+            }
+            endpoint.set_group(Arc::clone(&info));
+            self.endpoints.push(endpoint);
+        }
+        self
+    }
+
     /// Adds every endpoint from `other` after this router's own.
     ///
-    /// Validation still runs across the whole result, so duplicate identifiers
-    /// and routes are rejected just as if they had been added with
-    /// [`with`](Self::with).
+    /// `other`'s router-level annotations, decode error default and state
+    /// become a merged scope on its endpoints only. This router's own
+    /// endpoints are unaffected, and this router's own defaults are used by
+    /// `other`'s endpoints only when `other` declared none.
     ///
-    /// If this router has no [`on_decode_error`](Self::on_decode_error)
-    /// default, `other`'s is adopted; otherwise this router's stays.
+    /// Validation still runs across the whole result, so duplicate operation
+    /// ids and routes are rejected just as if they had been added with
+    /// [`with`](Self::with). A root fallback in `other` is kept at this
+    /// router's root; two fallbacks at the same prefix fail validation.
     #[must_use]
-    pub fn merge(mut self, other: Self) -> Self {
-        self.endpoints.extend(other.endpoints);
-        self.decode_error = self.decode_error.or(other.decode_error);
+    pub fn merge(self, other: Self) -> Self {
+        self.adopt(other, None)
+    }
+
+    /// Adds every endpoint from `other`, prefixed by `prefix`.
+    ///
+    /// Works like [`merge`](Self::merge), and also prefixes each endpoint's
+    /// path and each fallback's scope. The prefix must start with `/` and
+    /// must not end with `/`; an invalid one is reported by validation.
+    ///
+    /// ```ignore
+    /// let api = Router::new().with(GET_USER.handle(get_user));
+    /// let router = Router::new().nest("/v1", api);
+    /// // GET /v1/users/:id
+    /// ```
+    #[must_use]
+    pub fn nest(self, prefix: &'static str, other: Self) -> Self {
+        let mut router = self.adopt(other, Some(prefix));
+        if !prefix::is_valid(prefix) {
+            router.invalid_prefixes.push(prefix);
+        }
+        router
+    }
+
+    /// Adds a handler for paths no endpoint matches.
+    ///
+    /// The handler is called instead of the `404` for an unmatched path.
+    /// A path that matches an endpoint with another method still answers
+    /// `405` as usual, and the fallback isn't part of `OpenAPI`.
+    ///
+    /// A fallback added here applies at this router's root. When the router
+    /// is [nested](Self::nest), its fallbacks move under the prefix; when it's
+    /// [merged](Self::merge), they keep their scopes. The longest matching
+    /// prefix wins, and two fallbacks at the same prefix fail validation.
+    #[must_use]
+    pub fn fallback<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(HttpRequest<Body>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HttpResponse<Body>> + Send + 'static,
+    {
+        self.fallbacks.push(FallbackEntry {
+            prefix: String::new(),
+            handler: Arc::new(FallbackHandler { handler }),
+        });
+        self
+    }
+
+    /// Attaches an annotation to the router itself.
+    ///
+    /// Router annotations describe the router or the document it generates,
+    /// so they aren't copied onto its endpoints. They become a merged scope
+    /// on every endpoint when this router is merged or nested into another
+    /// one.
+    #[must_use]
+    pub fn annotate(mut self, annotation: Annotation) -> Self {
+        self.annotations = self.annotations.push(annotation);
+        self
+    }
+
+    /// The router's own annotations, attached with
+    /// [`annotate`](Self::annotate).
+    pub fn annotations(&self) -> Annotations {
+        self.annotations
+    }
+
+    /// Registers a value by type for every endpoint in this router.
+    ///
+    /// A [`handle_state`](crate::Endpoint::handle_state) handler receives a
+    /// clone of it as [`State<T>`](crate::State). A group's value is more
+    /// specific, and so is one from a merged or nested router: this value is
+    /// the last resort for every endpoint whose own scopes don't provide the
+    /// type. Registering a second value of the same type replaces the first.
+    #[must_use]
+    pub fn state<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
+        state::insert(&mut self.states, value);
         self
     }
 
@@ -70,9 +193,11 @@ impl Router {
     /// ```
     ///
     /// The default is resolved when the router handles a request, so it also
-    /// applies to endpoints added before this call. An endpoint's own
-    /// [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error) takes
-    /// precedence. `413` and `415` are unaffected.
+    /// applies to endpoints added before this call. More specific defaults
+    /// win: an endpoint's own
+    /// [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error), its
+    /// group's, then a merged or nested router's. `413` and `415` are
+    /// unaffected.
     #[must_use]
     pub fn on_decode_error<T>(self) -> Self
     where
@@ -86,11 +211,11 @@ impl Router {
 
     /// The decode failure replacement that applies to `endpoint`.
     ///
-    /// This is the endpoint's own declaration, otherwise this router's
-    /// default. Use it to document a router the way
-    /// [`handle`](Self::handle) serves it.
+    /// This is the endpoint's own declaration, its group's, a merged or
+    /// nested router's, then this router's default. Use it to document a
+    /// router the way [`handle`](Self::handle) serves it.
     pub fn on_decode_error_for(&self, endpoint: &ErasedEndpoint) -> Option<DecodeErrorResponse> {
-        endpoint.on_decode_error().or(self.decode_error)
+        endpoint.local_decode_error().or(self.decode_error)
     }
 
     /// The endpoints in the order they were added.
@@ -107,7 +232,18 @@ impl Router {
     /// `ruse-hyper::serve` and
     /// `ruse_openapi::generate` call this too.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        validate::validate(&self.endpoints, self.decode_error)
+        let fallbacks = self
+            .fallbacks
+            .iter()
+            .map(|fallback| fallback.prefix.as_str())
+            .collect::<Vec<_>>();
+        validate::validate(
+            &self.endpoints,
+            self.decode_error,
+            &self.states,
+            &fallbacks,
+            &self.invalid_prefixes,
+        )
     }
 
     /// Routes a request and returns its response.
@@ -117,8 +253,9 @@ impl Router {
     /// read up to their limit, streamed ones by the handler. The response
     /// body may be a stream. Nothing here performs I/O itself.
     ///
-    /// An unknown path responds `404`, and a known path with the wrong method
-    /// responds `405` with an `Allow` header.
+    /// An unknown path responds `404` unless a
+    /// [fallback](Self::fallback) covers it, and a known path with the wrong
+    /// method responds `405` with an `Allow` header.
     ///
     /// A WebSocket response carries a [`ws::OnUpgrade`](crate::ws::OnUpgrade)
     /// extension. The adapter finishes the handshake and runs it.
@@ -152,16 +289,119 @@ impl Router {
                 parts,
                 body: Body::new(body),
             };
-            let decode_errors = DecodeErrors::new(endpoint.on_decode_error().or(self.decode_error));
-            return endpoint.call(raw, decode_errors).await;
+            let decode_errors = DecodeErrors::new(self.on_decode_error_for(endpoint));
+            return endpoint.call(raw, decode_errors, &self.states).await;
         }
 
-        if allowed.is_empty() {
-            status_response(StatusCode::NOT_FOUND)
-        } else {
-            method_not_allowed(&allowed)
+        if !allowed.is_empty() {
+            return method_not_allowed(&allowed);
         }
+
+        if let Some(fallback) = self.fallback_for(path) {
+            return fallback
+                .handler
+                .call(HttpRequest::from_parts(parts, Body::new(body)))
+                .await;
+        }
+
+        status_response(StatusCode::NOT_FOUND)
     }
+
+    /// Adds `other`'s endpoints and fallbacks, optionally under a prefix.
+    fn adopt(mut self, other: Self, prefix: Option<&'static str>) -> Self {
+        let Self {
+            endpoints,
+            decode_error,
+            annotations,
+            states,
+            fallbacks,
+            invalid_prefixes,
+        } = other;
+        let scope = Arc::new(EndpointScope {
+            annotations,
+            decode_error,
+            states,
+        });
+        for mut endpoint in endpoints {
+            if let Some(prefix) = prefix {
+                endpoint.prepend_prefix(prefix);
+            }
+            endpoint.push_scope(Arc::clone(&scope));
+            self.endpoints.push(endpoint);
+        }
+        for mut fallback in fallbacks {
+            if let Some(prefix) = prefix {
+                fallback.prefix = prefix::join(prefix, &fallback.prefix);
+            }
+            self.fallbacks.push(fallback);
+        }
+        self.invalid_prefixes.extend(invalid_prefixes);
+        self
+    }
+
+    /// The fallback with the longest prefix that covers `path`.
+    fn fallback_for(&self, path: &str) -> Option<&FallbackEntry> {
+        self.fallbacks
+            .iter()
+            .filter(|fallback| path_under(path, &fallback.prefix))
+            .max_by_key(|fallback| fallback.prefix.len())
+    }
+}
+
+impl fmt::Debug for Router {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Router")
+            .field("endpoints", &self.endpoints)
+            .field("decode_error", &self.decode_error)
+            .field("annotations", &self.annotations)
+            .field("states", &self.states)
+            .field("fallbacks", &self.fallbacks)
+            .field("invalid_prefixes", &self.invalid_prefixes)
+            .finish()
+    }
+}
+
+/// A custom handler for unmatched paths.
+trait Fallback: Send + Sync + 'static {
+    fn call(&self, request: HttpRequest<Body>) -> BoxFuture<HttpResponse<Body>>;
+}
+
+struct FallbackHandler<F> {
+    handler: F,
+}
+
+impl<F, Fut> Fallback for FallbackHandler<F>
+where
+    F: Fn(HttpRequest<Body>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = HttpResponse<Body>> + Send + 'static,
+{
+    fn call(&self, request: HttpRequest<Body>) -> BoxFuture<HttpResponse<Body>> {
+        Box::pin((self.handler)(request))
+    }
+}
+
+/// A fallback and the path prefix it applies under.
+struct FallbackEntry {
+    /// Empty for the router's root.
+    prefix: String,
+    handler: Arc<dyn Fallback>,
+}
+
+impl fmt::Debug for FallbackEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FallbackEntry")
+            .field("prefix", &self.prefix)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether `path` is `prefix` itself or below it.
+fn path_under(path: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn match_path(pattern: &str, path: &str) -> Option<Vec<(String, String)>> {

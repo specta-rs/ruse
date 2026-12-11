@@ -19,6 +19,7 @@ use crate::{
     handler::ErasedEndpoint,
     meta::{BodyKind, Schema},
     method::Method,
+    state::StateEntry,
 };
 
 /// What kind of validation rule a router broke.
@@ -49,6 +50,13 @@ pub enum ValidationErrorKind {
     /// response or error with a different body type, so the status would
     /// document two shapes.
     DecodeErrorStatus,
+    /// A prefix doesn't start with `/` or ends with `/`.
+    InvalidPrefix,
+    /// An endpoint needs a state type that no group, merged or nested router,
+    /// or router provides.
+    MissingState,
+    /// Two fallbacks apply at the same path prefix.
+    DuplicateFallback,
 }
 
 impl fmt::Display for ValidationErrorKind {
@@ -64,6 +72,9 @@ impl fmt::Display for ValidationErrorKind {
             Self::UnsupportedBody => "unsupported body",
             Self::AmbiguousPayload => "ambiguous payload",
             Self::DecodeErrorStatus => "decode error response conflicts with a declared response",
+            Self::InvalidPrefix => "invalid prefix",
+            Self::MissingState => "missing state",
+            Self::DuplicateFallback => "duplicate fallback",
         })
     }
 }
@@ -111,18 +122,57 @@ fn route(endpoint: &ErasedEndpoint) -> String {
 pub(crate) fn validate(
     endpoints: &[ErasedEndpoint],
     decode_error: Option<DecodeErrorResponse>,
+    states: &[StateEntry],
+    fallbacks: &[&str],
+    invalid_prefixes: &[&'static str],
 ) -> Result<(), ValidationError> {
+    if let Some(prefix) = invalid_prefixes.first() {
+        return Err(invalid_prefix(prefix));
+    }
+    for (index, prefix) in fallbacks.iter().enumerate() {
+        if fallbacks[..index].contains(prefix) {
+            let at = if prefix.is_empty() {
+                "the root".to_owned()
+            } else {
+                format!("`{prefix}`")
+            };
+            return Err(ValidationError::new(
+                ValidationErrorKind::DuplicateFallback,
+                format!("two fallbacks apply at {at}"),
+            ));
+        }
+    }
+
     for (index, endpoint) in endpoints.iter().enumerate() {
-        validate_endpoint(endpoint, endpoint.on_decode_error().or(decode_error))?;
+        if let Some(prefix) = endpoint.invalid_prefix() {
+            return Err(invalid_prefix(prefix));
+        }
+        validate_endpoint(endpoint, endpoint.local_decode_error().or(decode_error))?;
+
+        if let Some(key) = endpoint.state_key()
+            && !endpoint.has_state(key, states)
+        {
+            return Err(ValidationError::new(
+                ValidationErrorKind::MissingState,
+                format!(
+                    "{} needs the state `{}`, which no group, merged or nested router, or router provides",
+                    route(endpoint),
+                    key.name
+                ),
+            ));
+        }
 
         let earlier = &endpoints[..index];
-        if earlier.iter().any(|other| other.id() == endpoint.id()) {
+        if earlier
+            .iter()
+            .any(|other| other.operation_id() == endpoint.operation_id())
+        {
             return Err(ValidationError::new(
                 ValidationErrorKind::DuplicateIdentifier,
                 format!(
                     "{} and another endpoint both use the identifier `{}`",
                     route(endpoint),
-                    endpoint.id()
+                    endpoint.operation_id()
                 ),
             ));
         }
@@ -137,6 +187,16 @@ pub(crate) fn validate(
         }
     }
     Ok(())
+}
+
+/// The error for a malformed prefix.
+fn invalid_prefix(prefix: &str) -> ValidationError {
+    ValidationError::new(
+        ValidationErrorKind::InvalidPrefix,
+        format!(
+            "`{prefix}` is not a valid prefix: it must start with `/` and must not end with `/`"
+        ),
+    )
 }
 
 fn validate_endpoint(
