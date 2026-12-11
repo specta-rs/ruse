@@ -141,7 +141,8 @@ const NO_CONTENT_BODY: Endpoint<Input<()>, (User,)> =
     Endpoint::get("noContentBody", "/no-content").responses((Response::no_content::<User>(),));
 
 const BYTES: Endpoint<Input<()>, (String,)> = Endpoint::get("bytes", "/bytes").responses((
-    Response::bytes::<String>(StatusCode::OK, "text/plain; charset=utf-8"),
+    Response::bytes::<String>(StatusCode::OK, "text/plain; charset=utf-8")
+        .header("cache-control", "public, max-age=60"),
 ));
 
 async fn get_user(req: Request<GetUserIn>) -> Result<Responses<(User,)>, Errors<(NotFound,)>> {
@@ -564,6 +565,10 @@ async fn encodes_a_byte_response_verbatim() {
     assert_eq!(
         reply.headers.get("content-type").unwrap(),
         "text/plain; charset=utf-8"
+    );
+    assert_eq!(
+        reply.headers.get("cache-control").unwrap(),
+        "public, max-age=60"
     );
     assert_eq!(reply.body, b"hello");
 }

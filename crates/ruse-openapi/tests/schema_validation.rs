@@ -64,7 +64,8 @@ fn a_byte_response_uses_its_content_type() {
             .responses((ruse::Response::bytes::<String>(
                 ruse::StatusCode::OK,
                 "text/plain; charset=utf-8",
-            ),))
+            )
+            .header("cache-control", "public, max-age=60"),))
             .handle(handler),
     );
     let document = spec(&router);
@@ -74,6 +75,10 @@ fn a_byte_response_uses_its_content_type() {
         document["paths"]["/file"]["get"]["responses"]["200"]["content"]["text/plain; charset=utf-8"]
             ["schema"]["type"],
         "string"
+    );
+    assert_eq!(
+        document["paths"]["/file"]["get"]["responses"]["200"]["headers"]["cache-control"]["example"],
+        "public, max-age=60"
     );
 }
 

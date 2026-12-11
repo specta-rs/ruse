@@ -21,17 +21,16 @@ scalar-cdn = []
 ruse.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-specta = { workspace = true, features = ["serde_json1"] }
+sha2.workspace = true
+specta = { workspace = true, features = ["derive", "serde_json1"] }
 specta-serde.workspace = true
 specta-jsonschema.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
-specta = { workspace = true, features = ["derive"] }
 http.workspace = true
 insta.workspace = true
 jsonschema.workspace = true
-sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

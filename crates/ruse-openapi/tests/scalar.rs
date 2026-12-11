@@ -27,9 +27,10 @@ async fn serves_the_page_and_the_bundled_script() {
         headers.get("content-type").unwrap(),
         "text/html; charset=utf-8"
     );
+    assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
     let html = String::from_utf8(body).unwrap();
     assert!(html.contains("<title>Basic &lt;API&gt;</title>"));
-    assert!(html.contains(r#"<script src="/docs/scalar.js"></script>"#));
+    assert!(html.contains("/docs/scalar.js?v="));
     assert!(html.contains(r#""url":"/openapi.json""#));
     assert!(html.contains(r#""theme":"purple""#));
     assert!(html.contains("Scalar.createApiReference('#app', "));
@@ -40,6 +41,10 @@ async fn serves_the_page_and_the_bundled_script() {
     assert_eq!(
         headers.get("content-type").unwrap(),
         "application/javascript; charset=utf-8"
+    );
+    assert_eq!(
+        headers.get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
     );
     assert!(body.starts_with(b"(function(){try{"));
     let expected = std::fs::read(concat!(

@@ -36,6 +36,53 @@ const JSON_CONTENT_TYPE: &str = "application/json";
 /// The erased function that serializes a response's typed headers.
 pub(crate) type HeaderEncoder = fn(&(dyn Any + Send)) -> Vec<(String, String)>;
 
+/// The maximum number of fixed response headers one declaration can carry.
+const STATIC_HEADER_CAPACITY: usize = 16;
+
+/// A fixed-capacity list of response headers with static values.
+///
+/// The fixed capacity is what keeps [`StaticHeaders::push`] usable in a
+/// `const fn`.
+#[derive(Clone, Copy)]
+pub(crate) struct StaticHeaders {
+    items: [Option<(&'static str, &'static str)>; STATIC_HEADER_CAPACITY],
+    len: usize,
+}
+
+impl StaticHeaders {
+    /// No headers.
+    pub(crate) const EMPTY: Self = Self {
+        items: [None; STATIC_HEADER_CAPACITY],
+        len: 0,
+    };
+
+    /// Returns a new list with `name: value` appended.
+    pub(crate) const fn push(self, name: &'static str, value: &'static str) -> Self {
+        let mut items = self.items;
+        items[self.len] = Some((name, value));
+        Self {
+            items,
+            len: self.len + 1,
+        }
+    }
+
+    /// Iterates over the headers in insertion order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
+        self.items[..self.len].iter().filter_map(|header| *header)
+    }
+
+    /// Consumes the list and iterates over its headers.
+    pub(crate) fn into_iter(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        self.items.into_iter().take(self.len).flatten()
+    }
+}
+
+impl fmt::Debug for StaticHeaders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 /// The runtime identity and `specta` definition of a body type.
 ///
 /// This is the type-erased part of a body: the type itself lives in the
@@ -178,6 +225,7 @@ impl PayloadMeta {
 pub struct ResponseMeta {
     pub(crate) status: StatusCode,
     pub(crate) headers: Option<BodyMeta>,
+    pub(crate) static_headers: StaticHeaders,
     pub(crate) body: BodyMeta,
     pub(crate) annotations: Annotations,
     pub(crate) header_encoder: HeaderEncoder,
@@ -192,6 +240,11 @@ impl ResponseMeta {
     /// The response's typed headers, if it declares any.
     pub const fn headers(self) -> Option<BodyMeta> {
         self.headers
+    }
+
+    /// The response's fixed headers, in declaration order.
+    pub fn static_headers(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        self.static_headers.into_iter()
     }
 
     /// The response's body type.

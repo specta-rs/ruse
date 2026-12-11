@@ -450,8 +450,8 @@ fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {
         Value::String(description(&meta.annotations()).unwrap_or("Success").into()),
     );
 
+    let mut header_map = Map::new();
     if let Some(headers) = meta.headers() {
-        let mut map = Map::new();
         for (name, field) in schema::struct_fields(&schema::data_type_of(headers), types)? {
             let mut header = Map::new();
             header.insert("required".into(), Value::Bool(!schema::is_optional(&field)));
@@ -464,11 +464,23 @@ fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {
                     schema::schema_for(schema::strip_nullable(dt), types)?,
                 );
             }
-            map.insert(name.to_ascii_lowercase(), Value::Object(header));
+            header_map.insert(name.to_ascii_lowercase(), Value::Object(header));
         }
-        if !map.is_empty() {
-            response.insert("headers".into(), Value::Object(map));
+    }
+    for (name, value) in meta.static_headers() {
+        let name = name.to_ascii_lowercase();
+        if !header_map.contains_key(&name) {
+            header_map.insert(
+                name,
+                json!({
+                    "schema": {"type": "string"},
+                    "example": value,
+                }),
+            );
         }
+    }
+    if !header_map.is_empty() {
+        response.insert("headers".into(), Value::Object(header_map));
     }
 
     if meta.has_body() {

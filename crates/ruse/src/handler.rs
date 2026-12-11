@@ -185,7 +185,12 @@ impl RawResponse {
 
 /// Encodes a declared response, returning a `500` if the body won't serialize.
 fn encode_response(meta: &ResponseMeta, value: &(dyn std::any::Any + Send)) -> RawResponse {
-    let mut headers = (meta.header_encoder)(value);
+    let mut headers = meta
+        .static_headers
+        .iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect::<Vec<_>>();
+    headers.extend((meta.header_encoder)(value));
     let body = if meta.has_body() {
         match meta.body.encode(value) {
             Some(Ok(body)) => {

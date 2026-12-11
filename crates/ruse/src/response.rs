@@ -6,7 +6,7 @@ use specta::{Type, Types, datatype::DataType};
 
 use crate::{
     annotation::{Annotation, Annotations},
-    body::{BodyMeta, HeaderEncoder, ResponseMeta},
+    body::{BodyMeta, HeaderEncoder, ResponseMeta, StaticHeaders},
 };
 
 /// Gives a response body type its default status code.
@@ -38,6 +38,7 @@ pub struct Response<A = ()> {
     status: StatusCode,
     body: BodyMeta,
     headers: Option<BodyMeta>,
+    static_headers: StaticHeaders,
     header_encoder: HeaderEncoder,
     annotations: Annotations,
     _marker: PhantomData<fn() -> A>,
@@ -164,6 +165,7 @@ impl Response<()> {
             status,
             body: BodyMeta::encodable::<A>(),
             headers: None,
+            static_headers: StaticHeaders::EMPTY,
             header_encoder: no_headers,
             annotations: Annotations::EMPTY,
             _marker: PhantomData,
@@ -186,6 +188,7 @@ impl Response<()> {
             status,
             body: BodyMeta::bytes::<A>(content_type),
             headers: None,
+            static_headers: StaticHeaders::EMPTY,
             header_encoder: no_headers,
             annotations: Annotations::EMPTY,
             _marker: PhantomData,
@@ -207,7 +210,26 @@ impl<A> Response<A> {
             status: self.status,
             body: BodyMeta::encodable::<WithHeaders<A, H>>(),
             headers: Some(BodyMeta::of::<H>()),
+            static_headers: self.static_headers,
             header_encoder: encode_headers::<A, H>,
+            annotations: self.annotations,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Adds a response header with a fixed value.
+    ///
+    /// The header is sent alongside any typed headers declared with
+    /// [`headers`](Self::headers). Up to 16 fixed headers can be declared on
+    /// one response.
+    #[must_use]
+    pub const fn header(self, name: &'static str, value: &'static str) -> Self {
+        Self {
+            status: self.status,
+            body: self.body,
+            headers: self.headers,
+            static_headers: self.static_headers.push(name, value),
+            header_encoder: self.header_encoder,
             annotations: self.annotations,
             _marker: PhantomData,
         }
@@ -220,6 +242,7 @@ impl<A> Response<A> {
             status: self.status,
             body: self.body,
             headers: self.headers,
+            static_headers: self.static_headers,
             header_encoder: self.header_encoder,
             annotations: self.annotations.push(annotation),
             _marker: PhantomData,
@@ -231,6 +254,7 @@ impl<A> Response<A> {
         ResponseMeta {
             status: self.status,
             headers: self.headers,
+            static_headers: self.static_headers,
             body: self.body,
             annotations: self.annotations,
             header_encoder: self.header_encoder,
@@ -252,6 +276,7 @@ impl<A> fmt::Debug for Response<A> {
             .field("status", &self.status)
             .field("body", &self.body)
             .field("headers", &self.headers)
+            .field("static_headers", &self.static_headers)
             .field("header_encoder", &self.header_encoder)
             .field("annotations", &self.annotations)
             .finish()

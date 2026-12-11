@@ -226,3 +226,71 @@ async fn the_json_endpoint_serves_the_document() {
     let body: Value = serde_json::from_slice(response.body()).unwrap();
     assert_eq!(body, document);
 }
+
+#[tokio::test]
+async fn the_json_endpoint_revalidates_with_etag() {
+    let router = common::router();
+    let served =
+        ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
+    let router = router.with(ruse_openapi::json_endpoint("/openapi.json", served));
+
+    let response = call(&router, "GET", "/openapi.json", &[], b"").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("no-cache")
+    );
+    let etag = response
+        .headers()
+        .get("etag")
+        .and_then(|value| value.to_str().ok())
+        .expect("the document carries an ETag")
+        .to_owned();
+    assert!(etag.starts_with('"') && etag.ends_with('"'));
+
+    for value in [
+        etag.clone(),
+        format!("W/{etag}"),
+        format!("\"stale\", W/{etag}"),
+        String::from("*"),
+    ] {
+        let response = call(
+            &router,
+            "GET",
+            "/openapi.json",
+            &[("if-none-match", value.as_str())],
+            b"",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{value}");
+        assert!(response.body().is_empty(), "{value}");
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|value| value.to_str().ok()),
+            Some("no-cache")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("etag")
+                .and_then(|value| value.to_str().ok()),
+            Some(etag.as_str())
+        );
+    }
+
+    let response = call(
+        &router,
+        "GET",
+        "/openapi.json",
+        &[("if-none-match", "\"stale\"")],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_ne!(response.body().as_slice(), b"");
+}

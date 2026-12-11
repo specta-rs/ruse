@@ -31,7 +31,9 @@
 //! The CDN URL is pinned to an exact version and carries a SHA-384 subresource
 //! integrity hash, so a changed bundle is rejected by the browser.
 //!
-//! When both features are enabled, `scalar-cdn` takes precedence.
+//! When both features are enabled, `scalar-cdn` takes precedence. Bundled
+//! assets are served with an immutable cache header and a versioned URL, while
+//! the page itself is revalidated every time.
 #![forbid(unsafe_code)]
 
 use std::borrow::Cow;
@@ -205,7 +207,8 @@ impl AsRef<[u8]> for Asset {
 fn html_endpoint(id: &'static str, path: &'static str, html: Asset) -> ErasedEndpoint {
     Endpoint::get(id, path)
         .annotate(OpenAPI::Exclude(true))
-        .responses((Response::bytes::<Asset>(StatusCode::OK, HTML_CONTENT_TYPE),))
+        .responses((Response::bytes::<Asset>(StatusCode::OK, HTML_CONTENT_TYPE)
+            .header("cache-control", "no-cache"),))
         .handle(move |_request: Request<Input<()>>| {
             let html = html.clone();
             async move { Ok(Responses::new(html)) }
@@ -216,10 +219,10 @@ fn html_endpoint(id: &'static str, path: &'static str, html: Asset) -> ErasedEnd
 fn script_endpoint(id: &'static str, path: &'static str) -> ErasedEndpoint {
     Endpoint::get(id, path)
         .annotate(OpenAPI::Exclude(true))
-        .responses((Response::bytes::<Asset>(
-            StatusCode::OK,
-            JAVASCRIPT_CONTENT_TYPE,
-        ),))
+        .responses((
+            Response::bytes::<Asset>(StatusCode::OK, JAVASCRIPT_CONTENT_TYPE)
+                .header("cache-control", "public, max-age=31536000, immutable"),
+        ))
         .handle(move |_request: Request<Input<()>>| async move {
             Ok(Responses::new(Asset(Cow::Borrowed(STANDALONE))))
         })
@@ -228,8 +231,9 @@ fn script_endpoint(id: &'static str, path: &'static str) -> ErasedEndpoint {
 #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
 fn script_tag(docs_path: &str) -> String {
     format!(
-        "<script src=\"{}\"></script>",
-        escape_html(&asset_path(docs_path))
+        "<script src=\"{}?v={}\"></script>",
+        escape_html(&asset_path(docs_path)),
+        generated::SCALAR_VERSION
     )
 }
 
@@ -311,6 +315,7 @@ mod tests {
                 .unwrap();
             let response = router.handle(request).await;
             assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers().get("cache-control").unwrap(), "no-cache");
             let html = String::from_utf8(response.into_body()).unwrap();
             assert!(html.contains(generated::CDN_URL));
             assert!(html.contains(generated::CDN_INTEGRITY));

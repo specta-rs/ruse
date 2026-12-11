@@ -17,4 +17,6 @@ let router = router
 ```
 
 `scalar-cdn` keeps the bundle out of the binary. If both features are enabled,
-`scalar-cdn` takes precedence.
+`scalar-cdn` takes precedence. Bundled assets are served with an immutable
+cache header and a versioned URL, and `json_endpoint` answers matching
+`If-None-Match` requests with `304 Not Modified`.
