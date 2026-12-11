@@ -154,6 +154,12 @@ be skipped.
   `ruse_hyper::serve(listener, build().await)` needs no helper.
 
 ## 4. Middleware (compile-time checked)
+
+Deferred: typed middleware would put middleware into endpoint types and hurt
+client composability. [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md) compares the
+options; the items below wait for a decision there. The untyped
+`ServerLayer` (§8) already covers server-only behaviour.
+
 - [ ] ```rust
       trait Middleware {
           type Provides;   // a type-level list
@@ -172,6 +178,9 @@ be skipped.
   auth header.
 
 ## 5. Security
+
+Deferred with §4; see [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
+
 - [ ] Schemes:
   - `Bearer` (with `bearerFormat`)
   - `Basic`, which yields `Credentials { username, password: Redacted }`
