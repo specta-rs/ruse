@@ -712,7 +712,6 @@ dependencies = [
  "ruse",
  "ruse-hyper",
  "ruse-openapi",
- "ruse-scalar",
  "serde",
  "specta",
  "tokio",
@@ -736,29 +735,17 @@ dependencies = [
 name = "ruse-openapi"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "http",
  "insta",
  "jsonschema",
  "ruse",
  "serde",
  "serde_json",
+ "sha2",
  "specta",
  "specta-jsonschema",
  "specta-serde",
- "tokio",
-]
-
-[[package]]
-name = "ruse-scalar"
-version = "0.1.0"
-dependencies = [
- "base64",
- "http",
- "ruse",
- "ruse-openapi",
- "serde_json",
- "sha2",
- "specta",
  "tokio",
 ]
 

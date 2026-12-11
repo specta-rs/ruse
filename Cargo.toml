@@ -27,7 +27,6 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 
 ruse-openapi = { version = "0.1.0", path = "crates/ruse-openapi" }
-ruse-scalar = { version = "0.1.0", path = "crates/ruse-scalar" }
 specta-serde = "0.0.16"
 specta-jsonschema = "0.0.7"
 insta = { version = "1", features = ["json"] }

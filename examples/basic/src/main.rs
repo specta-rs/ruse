@@ -283,7 +283,7 @@ async fn main() {
     // `/openapi.json`.
     let router = router
         .with(ruse_openapi::json_endpoint("/openapi.json", spec))
-        .merge(ruse_scalar::docs("/docs", "/openapi.json"));
+        .merge(ruse_openapi::scalar::docs("/docs", "/openapi.json"));
 
     // `serve` validates the router too, then serves it.
     ruse_hyper::serve("0.0.0.0:3000", router).await.unwrap();

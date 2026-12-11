@@ -1,4 +1,5 @@
 //! The docs router driven through the core router.
+#![cfg(any(feature = "scalar-bundled", feature = "scalar-cdn"))]
 
 use http::{HeaderMap, Request as HttpRequest, StatusCode};
 
@@ -12,10 +13,10 @@ async fn send(router: &ruse::Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u
     )
 }
 
-#[cfg(not(feature = "cdn"))]
+#[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
 #[tokio::test]
 async fn serves_the_page_and_the_bundled_script() {
-    let router = ruse_scalar::Docs::new("/docs", "/openapi.json")
+    let router = ruse_openapi::scalar::Docs::new("/docs", "/openapi.json")
         .title("Basic <API>")
         .theme("purple")
         .router();
@@ -41,14 +42,17 @@ async fn serves_the_page_and_the_bundled_script() {
         "application/javascript; charset=utf-8"
     );
     assert!(body.starts_with(b"(function(){try{"));
-    let expected =
-        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/standalone.js")).unwrap();
+    let expected = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/scalar/standalone.js"
+    ))
+    .unwrap();
     assert_eq!(body, expected);
 }
 
 #[tokio::test]
 async fn normalizes_a_trailing_slash_and_escapes_the_configuration() {
-    let router = ruse_scalar::Docs::new("/docs/", "/openapi.json?x=</script>").router();
+    let router = ruse_openapi::scalar::Docs::new("/docs/", "/openapi.json?x=</script>").router();
 
     let (status, _, body) = send(&router, "/docs").await;
     assert_eq!(status, StatusCode::OK);
@@ -58,7 +62,7 @@ async fn normalizes_a_trailing_slash_and_escapes_the_configuration() {
 
 #[tokio::test]
 async fn the_docs_endpoints_are_left_out_of_the_spec() {
-    let router = ruse_scalar::docs("/docs", "/openapi.json");
+    let router = ruse_openapi::scalar::docs("/docs", "/openapi.json");
     let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
     assert_eq!(spec.as_value()["paths"], serde_json::json!({}));
 }

@@ -1,8 +1,8 @@
 //! The [Scalar](https://scalar.com) API reference UI for Ruse.
 //!
-//! [`docs`] builds a [`Router`] that serves the UI and, by default, the Scalar
-//! browser bundle itself. Merge it into your router after adding the `OpenAPI`
-//! document endpoint:
+//! This module is available only when `scalar-bundled` or `scalar-cdn` is
+//! enabled. [`docs`] builds a [`Router`] that serves the UI; merge it into your
+//! router after adding the `OpenAPI` document endpoint:
 //!
 //! ```no_run
 //! # use ruse::Router;
@@ -10,32 +10,35 @@
 //! let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
 //! let router = router
 //!     .with(ruse_openapi::json_endpoint("/openapi.json", spec))
-//!     .merge(ruse_scalar::docs("/docs", "/openapi.json"));
+//!     .merge(ruse_openapi::scalar::docs("/docs", "/openapi.json"));
 //! # }
 //! ```
 //!
 //! # Bundled or CDN
 //!
-//! By default the pinned Scalar browser bundle is compiled into the binary.
-//! The docs router serves it from the same origin, so the UI works without
-//! network access and without a CDN.
+//! `scalar-bundled` compiles the pinned Scalar browser bundle into the binary
+//! and serves it from the same origin, so the UI works without network access
+//! and without a CDN.
 //!
-//! The `cdn` feature loads the bundle from jsDelivr instead, and the bundle is
-//! not compiled into the binary at all:
+//! `scalar-cdn` loads the bundle from jsDelivr instead, and the bundle is not
+//! compiled into the binary at all:
 //!
 //! ```toml
 //! [dependencies]
-//! ruse-scalar = { version = "0.1.0", features = ["cdn"] }
+//! ruse-openapi = { version = "0.1.0", features = ["scalar-cdn"] }
 //! ```
 //!
 //! The CDN URL is pinned to an exact version and carries a SHA-384 subresource
 //! integrity hash, so a changed bundle is rejected by the browser.
+//!
+//! When both features are enabled, `scalar-cdn` takes precedence.
 #![forbid(unsafe_code)]
 
 use std::borrow::Cow;
 
 use ruse::{Endpoint, ErasedEndpoint, Input, Request, Response, Responses, Router, StatusCode};
-use ruse_openapi::OpenAPI;
+
+use crate::OpenAPI;
 use serde_json::{Map, Value};
 use specta::{Type, Types, datatype::DataType};
 
@@ -45,12 +48,12 @@ mod generated;
 const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 
 /// The content type of the bundled Scalar script.
-#[cfg(not(feature = "cdn"))]
+#[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
 const JAVASCRIPT_CONTENT_TYPE: &str = "application/javascript; charset=utf-8";
 
 /// The pinned Scalar browser bundle.
-#[cfg(not(feature = "cdn"))]
-const STANDALONE: &str = include_str!("../assets/standalone.js");
+#[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
+const STANDALONE: &str = include_str!("../../assets/scalar/standalone.js");
 
 /// Serves the Scalar API reference at `path`, reading the document from
 /// `spec_url`.
@@ -62,7 +65,7 @@ const STANDALONE: &str = include_str!("../assets/standalone.js");
 /// # fn run(router: Router, spec: ruse_openapi::Spec) {
 /// let router = router
 ///     .with(ruse_openapi::json_endpoint("/openapi.json", spec))
-///     .merge(ruse_scalar::docs("/docs", "/openapi.json"));
+///     .merge(ruse_openapi::scalar::docs("/docs", "/openapi.json"));
 /// # }
 /// ```
 ///
@@ -81,7 +84,7 @@ pub fn docs(path: &'static str, spec_url: impl Into<String>) -> Router {
 ///
 /// ```no_run
 /// # fn run() {
-/// let router = ruse_scalar::Docs::new("/docs", "/openapi.json")
+/// let router = ruse_openapi::scalar::Docs::new("/docs", "/openapi.json")
 ///     .title("Basic API")
 ///     .theme("purple")
 ///     .router();
@@ -134,13 +137,13 @@ impl Docs {
         let html = self.html(&script_tag(path));
         let router = Router::new().with(html_endpoint(docs_id, path, html));
 
-        #[cfg(not(feature = "cdn"))]
+        #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
         {
             let asset_path = leak(asset_path(path));
             let asset_id = leak(format!("ruseScalarBundle{path}"));
             router.with(script_endpoint(asset_id, asset_path))
         }
-        #[cfg(feature = "cdn")]
+        #[cfg(feature = "scalar-cdn")]
         {
             router
         }
@@ -209,7 +212,7 @@ fn html_endpoint(id: &'static str, path: &'static str, html: Asset) -> ErasedEnd
         })
 }
 
-#[cfg(not(feature = "cdn"))]
+#[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
 fn script_endpoint(id: &'static str, path: &'static str) -> ErasedEndpoint {
     Endpoint::get(id, path)
         .annotate(OpenAPI::Exclude(true))
@@ -222,7 +225,7 @@ fn script_endpoint(id: &'static str, path: &'static str) -> ErasedEndpoint {
         })
 }
 
-#[cfg(not(feature = "cdn"))]
+#[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
 fn script_tag(docs_path: &str) -> String {
     format!(
         "<script src=\"{}\"></script>",
@@ -230,7 +233,7 @@ fn script_tag(docs_path: &str) -> String {
     )
 }
 
-#[cfg(feature = "cdn")]
+#[cfg(feature = "scalar-cdn")]
 fn script_tag(_docs_path: &str) -> String {
     format!(
         "<script src=\"{}\" integrity=\"{}\" crossorigin=\"anonymous\"></script>",
@@ -244,7 +247,7 @@ fn normalize_path(path: &'static str) -> &'static str {
     if path.is_empty() { "/" } else { path }
 }
 
-#[cfg(not(feature = "cdn"))]
+#[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
 fn asset_path(path: &str) -> String {
     if path == "/" {
         String::from("/scalar.js")
@@ -274,7 +277,7 @@ fn escape_html(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(feature = "cdn"))]
+    #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
     mod bundled {
         use base64::Engine;
         use sha2::{Digest, Sha384};
@@ -292,7 +295,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "cdn")]
+    #[cfg(feature = "scalar-cdn")]
     mod cdn {
         use http::StatusCode;
 
