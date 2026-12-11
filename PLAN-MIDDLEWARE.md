@@ -351,6 +351,11 @@ Observable: provides a value the handler reads, fails with a client-visible
 error, or changes the spec (security). Logging, tracing, metrics, CORS,
 compression, timeouts and rate limiting are not.
 
+> **Status:** the untyped half is implemented. `Router::layer(impl
+> ServerLayer)` wraps each request with the matched endpoint, the request
+> metadata and the inner future, and `ruse-tracing` uses it for request spans.
+> Typed middleware (§4 above) and security (§5) remain deferred.
+
 ### 4.2 Endpoint, request and handler
 
 ```rust

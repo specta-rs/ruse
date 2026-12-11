@@ -1,8 +1,9 @@
 //! Composition: groups, prefixes, nested and merged routers, fallbacks,
-//! state and the bundled documentation UIs.
+//! state, tracing and the bundled documentation UIs.
 //!
 //! `examples/basic` is the MVP reference. This example shows how several
-//! routers and groups fit together without middleware (which is deferred).
+//! routers and groups fit together without typed middleware (which is
+//! deferred). A server-only layer adds one tracing span per request.
 
 use std::sync::Arc;
 
@@ -191,7 +192,10 @@ async fn build() -> Router {
         ))
         .annotate(OpenAPI::License(&LICENSE))
         // The root fallback is the last resort for every unmatched path.
-        .fallback(|_req| async { text(StatusCode::NOT_FOUND, "not found") });
+        .fallback(|_req| async { text(StatusCode::NOT_FOUND, "not found") })
+        // A server-only layer: one tracing span per request, including 404s.
+        // It never appears in an endpoint's type, the client or the spec.
+        .layer(ruse_tracing::Tracing::new());
 
     let spec = generate(&router, Info::new("Composition", "0.1.0")).expect("the router is valid");
     router
@@ -213,6 +217,7 @@ fn text(status: StatusCode, body: &'static str) -> http::Response<ruse::Body> {
 
 #[tokio::main]
 async fn main() {
+    tracing_subscriber::fmt().init();
     // An async builder is just an async function; the hyper adapter takes the
     // router it produces.
     let router = build().await;
@@ -247,5 +252,23 @@ mod tests {
         let user = responses.take::<User, 0>().expect("a user");
         assert_eq!(user.id, 7);
         assert_eq!(user.name, "hello, user 7");
+    }
+
+    #[tokio::test]
+    async fn the_typescript_client_is_generated() {
+        // The same router that serves and documents the API generates its
+        // JavaScript client, so the group prefixes and identifiers agree.
+        let router = build().await;
+        // The bundled OpenAPI document is itself an endpoint, and
+        // `serde_json::Value` contains 64-bit integers, so the example allows
+        // them as `number`.
+        let source = ruse_typescript::generate(
+            &router,
+            ruse_typescript::Config::new().bigint(ruse_typescript::Bigint::Number),
+        )
+        .expect("the router is valid");
+        assert!(source.contains("export function createClient"));
+        assert!(source.contains("[\"users\"]"));
+        assert!(source.contains("[\"get\"]"));
     }
 }

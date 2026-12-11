@@ -38,6 +38,7 @@
 #![forbid(unsafe_code)]
 
 mod lazy;
+mod spawner;
 mod timer;
 mod ws;
 
@@ -45,7 +46,7 @@ use std::{future::Future, sync::Arc};
 
 use lazy::RouterCell;
 use ruse::{Router, ValidationError};
-use worker::{Env, HttpRequest, Result};
+use worker::{Context, Env, HttpRequest, Result};
 
 /// The response type [`App::handle`] returns.
 ///
@@ -113,14 +114,23 @@ impl App {
     /// Handles a Workers fetch request.
     ///
     /// `env` is handed to the [`App::lazy`] builder on the first request; an
-    /// [`App::new`] router ignores it.
-    pub async fn handle(&self, mut request: HttpRequest, env: &Env) -> Result<HttpResponse> {
+    /// [`App::new`] router ignores it. `context` keeps an
+    /// [`uninterruptible`](ruse::Endpoint::uninterruptible) endpoint's work
+    /// alive with the Workers runtime's `waitUntil`, so it finishes even if
+    /// the client disconnects or the response is already sent.
+    pub async fn handle(
+        &self,
+        mut request: HttpRequest,
+        env: &Env,
+        context: &Context,
+    ) -> Result<HttpResponse> {
         let router = self
             .cell
             .get(env)
             .await
             .map_err(|error| worker::Error::RustError(error.to_string()))?;
         request.extensions_mut().insert(timer::timer());
+        request.extensions_mut().insert(spawner::spawner(context));
         let mut response = router.handle(request).await;
         ws::finish(&mut response)?;
         Ok(response)

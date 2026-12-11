@@ -79,6 +79,7 @@ pub struct Endpoint<In = (), Out = (), Err = ()> {
     responses: Out,
     errors: Err,
     decode_error: Option<DecodeErrorResponse>,
+    uninterruptible: bool,
     _marker: PhantomData<fn() -> In>,
 }
 
@@ -140,8 +141,28 @@ where
             responses: Out::EMPTY,
             errors: Err::EMPTY,
             decode_error: None,
+            uninterruptible: false,
             _marker: PhantomData,
         }
+    }
+
+    /// Makes the handler run to completion when the client disconnects.
+    ///
+    /// By default a handler's future is dropped when the adapter learns the
+    /// client has gone, cancelling it at its next `await`. An uninterruptible
+    /// endpoint hands the decode, handler and encode work to the runtime with
+    /// [`Spawner`](crate::Spawner) and still waits for its response, so a
+    /// dropped response future leaves the work running.
+    ///
+    /// The guarantee ends with the response: a streaming or WebSocket body is
+    /// produced after the handler returns and is still subject to the
+    /// connection. Without a spawner in the request's extensions the endpoint
+    /// runs inline and cannot be kept alive, so an adapter that means to
+    /// honour this must provide one; `ruse-hyper` and `ruse-workers` do.
+    #[must_use]
+    pub const fn uninterruptible(mut self) -> Self {
+        self.uninterruptible = true;
+        self
     }
 
     /// Prefixes the endpoint's path.
@@ -314,6 +335,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
                 _marker: PhantomData,
             }),
             self.decode_error,
+            self.uninterruptible,
         )
     }
 
@@ -369,6 +391,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
                 _marker: PhantomData,
             }),
             self.decode_error,
+            self.uninterruptible,
         )
     }
 
@@ -418,6 +441,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
                 _marker: PhantomData,
             }),
             self.decode_error,
+            self.uninterruptible,
         )
     }
 
@@ -459,6 +483,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
                 _marker: PhantomData,
             }),
             self.decode_error,
+            self.uninterruptible,
         )
     }
 
@@ -523,6 +548,7 @@ impl<In, Out, Err> fmt::Debug for Endpoint<In, Out, Err> {
             .field("annotations", &self.annotations)
             .field("payload", &self.payload)
             .field("decode_error", &self.decode_error)
+            .field("uninterruptible", &self.uninterruptible)
             .finish_non_exhaustive()
     }
 }

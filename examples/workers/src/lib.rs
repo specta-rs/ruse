@@ -251,9 +251,9 @@ fn app() -> &'static ruse_workers::App {
 async fn fetch(
     request: worker::HttpRequest,
     env: worker::Env,
-    _ctx: worker::Context,
+    ctx: worker::Context,
 ) -> worker::Result<ruse_workers::HttpResponse> {
-    app().handle(request, &env).await
+    app().handle(request, &env, &ctx).await
 }
 
 #[cfg(test)]

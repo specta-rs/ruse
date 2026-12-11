@@ -7,12 +7,13 @@ use http::{
 use serde::Serialize;
 
 use crate::{
-    Annotation, Annotations,
+    Annotation, Annotations, Spawner,
     body::{Body, BoxError},
     codec::{self, DecodeError},
     decode_error::{DecodeErrorResponse, DecodeErrors},
     group::{Group, SharedGroup},
     handler::{BoxFuture, EndpointScope, ErasedEndpoint, Incoming, status_response},
+    layer::{self, ServerFuture, ServerLayer, ServerRequest},
     method::Method,
     prefix,
     state::{self, StateEntry},
@@ -37,6 +38,7 @@ pub struct Router {
     states: Vec<StateEntry>,
     fallbacks: Vec<FallbackEntry>,
     invalid_prefixes: Vec<&'static str>,
+    layers: Vec<Arc<dyn ServerLayer>>,
 }
 
 impl Default for Router {
@@ -48,6 +50,7 @@ impl Default for Router {
             states: Vec::new(),
             fallbacks: Vec::new(),
             invalid_prefixes: Vec::new(),
+            layers: Vec::new(),
         }
     }
 }
@@ -60,7 +63,8 @@ impl Router {
 
     /// Adds an endpoint.
     #[must_use]
-    pub fn with(mut self, endpoint: ErasedEndpoint) -> Self {
+    pub fn with(mut self, mut endpoint: ErasedEndpoint) -> Self {
+        self.wrap_endpoint(&mut endpoint);
         self.endpoints.push(endpoint);
         self
     }
@@ -80,11 +84,16 @@ impl Router {
             self.invalid_prefixes.push(prefix);
         }
         let info: SharedGroup = Arc::new(info);
+        let uninterruptible = info.uninterruptible();
         for mut endpoint in endpoints {
             if let Some(prefix) = prefix {
                 endpoint.prepend_prefix(prefix);
             }
             endpoint.set_group(Arc::clone(&info));
+            if uninterruptible {
+                endpoint.set_uninterruptible(true);
+            }
+            self.wrap_endpoint(&mut endpoint);
             self.endpoints.push(endpoint);
         }
         self
@@ -180,6 +189,35 @@ impl Router {
         self
     }
 
+    /// Adds a server-only layer around every request this router handles.
+    ///
+    /// Layers are for behaviour the server observes, such as tracing and
+    /// logging: they never appear in an endpoint's type, the client or the
+    /// `OpenAPI` document. The layer receives the matched endpoint, the
+    /// request metadata and the rest of the pipeline as a future, and returns
+    /// the future to run. See [`ServerLayer`](crate::ServerLayer).
+    ///
+    /// A layer applies to every endpoint of this router whatever the builder
+    /// order, and to this router's `404`, `405` and fallback responses. The
+    /// last layer added is the outermost. When a router is merged or nested,
+    /// its layers wrap only its own endpoints; the outer router's layers wrap
+    /// everything it handles.
+    ///
+    /// ```ignore
+    /// let router = Router::new()
+    ///     .with(GET_USER.handle(get_user))
+    ///     .layer(ruse_tracing::Tracing::new());
+    /// ```
+    #[must_use]
+    pub fn layer<L: ServerLayer>(mut self, layer: L) -> Self {
+        let layer: Arc<dyn ServerLayer> = Arc::new(layer);
+        for endpoint in &mut self.endpoints {
+            endpoint.push_layer(Arc::clone(&layer));
+        }
+        self.layers.push(layer);
+        self
+    }
+
     /// Replaces the default `400 DecodeError` response for every endpoint
     /// that doesn't set its own.
     ///
@@ -259,6 +297,11 @@ impl Router {
     ///
     /// A WebSocket response carries a [`ws::OnUpgrade`](crate::ws::OnUpgrade)
     /// extension. The adapter finishes the handshake and runs it.
+    ///
+    /// [Layers](Self::layer) wrap the matched endpoint, or the `404`, `405`
+    /// or fallback response. An
+    /// [uninterruptible](crate::Endpoint::uninterruptible) endpoint is run
+    /// through the request's [`Spawner`], if it has one.
     pub async fn handle<B>(&self, request: HttpRequest<B>) -> HttpResponse<Body>
     where
         B: http_body::Body<Data = Bytes> + Send + 'static,
@@ -267,6 +310,7 @@ impl Router {
         let (parts, body) = request.into_parts();
         let method = Method::from_http(&parts.method);
         let path = parts.uri.path();
+        let spawner = parts.extensions.get::<Spawner>().cloned();
 
         let mut matched = None;
         let mut allowed = Vec::new();
@@ -284,27 +328,55 @@ impl Router {
         }
 
         if let Some((endpoint, params)) = matched {
+            // Only a layered request pays for the metadata copy.
+            let metadata = (!endpoint.layers().is_empty()).then(|| ServerRequest::new(&parts));
             let raw = Incoming {
                 path_params: params,
                 parts,
                 body: Body::new(body),
             };
             let decode_errors = DecodeErrors::new(self.on_decode_error_for(endpoint));
-            return endpoint.call(raw, decode_errors, &self.states).await;
+            let response = endpoint.call(raw, decode_errors, &self.states);
+            let response = match &metadata {
+                Some(metadata) => {
+                    layer::wrap(endpoint.layers(), Some(endpoint), metadata, response)
+                }
+                None => response,
+            };
+            return detach(response, endpoint.is_uninterruptible(), spawner).await;
         }
 
-        if !allowed.is_empty() {
-            return method_not_allowed(&allowed);
-        }
+        let metadata = (!self.layers.is_empty()).then(|| ServerRequest::new(&parts));
+        let response: ServerFuture = if allowed.is_empty() {
+            if let Some(fallback) = self.fallback_for(path) {
+                let handler = Arc::clone(&fallback.handler);
+                Box::pin(async move {
+                    handler
+                        .call(HttpRequest::from_parts(parts, Body::new(body)))
+                        .await
+                })
+            } else {
+                Box::pin(async { status_response(StatusCode::NOT_FOUND) })
+            }
+        } else {
+            Box::pin(async move { method_not_allowed(&allowed) })
+        };
+        let response = match &metadata {
+            Some(metadata) => layer::wrap(&self.layers, None, metadata, response),
+            None => response,
+        };
+        response.await
+    }
 
-        if let Some(fallback) = self.fallback_for(path) {
-            return fallback
-                .handler
-                .call(HttpRequest::from_parts(parts, Body::new(body)))
-                .await;
+    /// Prepends this router's layers to an endpoint it adds or adopts.
+    ///
+    /// Endpoints store their layers oldest first. Appending in builder order
+    /// leaves the most recently added layer outermost, which is the order
+    /// `Router::layer` maintains for endpoints that already exist.
+    fn wrap_endpoint(&self, endpoint: &mut ErasedEndpoint) {
+        for layer in &self.layers {
+            endpoint.push_layer(Arc::clone(layer));
         }
-
-        status_response(StatusCode::NOT_FOUND)
     }
 
     /// Adds `other`'s endpoints and fallbacks, optionally under a prefix.
@@ -316,6 +388,7 @@ impl Router {
             states,
             fallbacks,
             invalid_prefixes,
+            layers: _,
         } = other;
         let scope = Arc::new(EndpointScope {
             annotations,
@@ -327,6 +400,7 @@ impl Router {
                 endpoint.prepend_prefix(prefix);
             }
             endpoint.push_scope(Arc::clone(&scope));
+            self.wrap_endpoint(&mut endpoint);
             self.endpoints.push(endpoint);
         }
         for mut fallback in fallbacks {
@@ -357,6 +431,7 @@ impl fmt::Debug for Router {
             .field("states", &self.states)
             .field("fallbacks", &self.fallbacks)
             .field("invalid_prefixes", &self.invalid_prefixes)
+            .field("layers", &self.layers.len())
             .finish()
     }
 }
@@ -425,6 +500,34 @@ fn match_path(pattern: &str, path: &str) -> Option<Vec<(String, String)>> {
     Some(params)
 }
 
+/// Runs an uninterruptible endpoint's response future through the spawner.
+///
+/// The spawned task owns the handler work, so dropping the future returned by
+/// [`Router::handle`] — which is what an adapter does when the client
+/// disconnects — only drops the oneshot receiver. Without a spawner, or for an
+/// interruptible endpoint, the future runs inline as usual.
+async fn detach(
+    response: ServerFuture,
+    uninterruptible: bool,
+    spawner: Option<Spawner>,
+) -> HttpResponse<Body> {
+    let Some(spawner) = spawner.filter(|_| uninterruptible) else {
+        return response.await;
+    };
+
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    spawner.spawn(Box::pin(async move {
+        // The receiver is gone when the client disconnected; the work still
+        // runs to completion.
+        let _ = sender.send(response.await);
+    }));
+
+    match receiver.await {
+        Ok(response) => response,
+        // The spawned task panicked or released its sender without a response.
+        Err(_) => status_response(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
 fn method_not_allowed(allowed: &[Method]) -> HttpResponse<Body> {
     let value = allowed
         .iter()

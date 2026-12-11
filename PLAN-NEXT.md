@@ -206,13 +206,30 @@ be skipped.
 - [x] `ruse::test::client(router)`: a typed in-memory client that panics on
   an invalid router. `Responses` and `Errors` gain
   `get/take/is::<T, _>()` for their declared types.
-- [ ] A TypeScript client generated through specta.
+- [x] `ruse-typescript` generates one self-contained `.ts` module from
+  `generate(&router, Config)`: the specta types, a `urls` helper, and
+  `createClient` grouped like the router. Each method takes the declared path,
+  query, headers and payload plus `init`, and resolves to a discriminated union
+  of every response, error and decode error. Multipart, streams, SSE,
+  WebSockets, `OneOf` and XML/custom codecs are omitted with a generated note;
+  `OpenAPI::Exclude` doesn't affect it.
 
 ## 8. Runtime and platforms
-- [ ] `.uninterruptible()`: the handler runs to completion even if the client
-  disconnects.
-- [ ] `ruse-tracing`: automatic request spans carrying the identifier, method,
-  route and status, plus annotations such as the summary. Handlers don't need
+- [x] `.uninterruptible()`: `Endpoint::uninterruptible()` (const) and
+  `Group::uninterruptible(bool)` mark the work to finish after the client
+  disconnects. The router runs decode, handler and encode on the adapter's
+  `ruse::Spawner` and waits for the result; without one it runs inline.
+  `ruse-hyper` spawns a Tokio task and `ruse-workers` uses
+  `Context::wait_until`, which `App::handle` now takes. The guarantee covers
+  the handler, not a streamed or WebSocket response body.
+- [x] `ruse-tracing`: `Router::layer(impl ServerLayer)` is the untyped server
+  layer: it sees the matched endpoint (or none for `404`/`405`/fallback), the
+  request metadata and the inner future, and never appears in types, clients
+  or specs. `ruse_tracing::Tracing` opens one `request` span with
+  `http.request.method`, `url.path`, `http.route`, `ruse.operation_id`,
+  `ruse.group`, `ruse.summary` (`openapi` feature) and `otel.name`, and
+  records `http.response.status_code`. The level is configurable (default
+  INFO) and headers are off by default. Handlers don't need
   `#[tracing::instrument]`.
 - [x] `ruse-workers` adapter for Cloudflare Workers, with the deployment
   example in `examples/workers`.

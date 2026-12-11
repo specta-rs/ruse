@@ -1,0 +1,32 @@
+[package]
+name = "ruse-tracing"
+description = "Automatic tracing spans for Ruse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["openapi"]
+# Record the endpoint's `OpenAPI` summary as `ruse.summary`.
+openapi = ["dep:ruse-openapi"]
+
+[dependencies]
+http.workspace = true
+ruse.workspace = true
+ruse-openapi = { workspace = true, optional = true }
+tracing.workspace = true
+
+[dev-dependencies]
+http.workspace = true
+ruse-openapi.workspace = true
+serde = { workspace = true, features = ["derive"] }
+specta = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
+
+[lints]
+workspace = true

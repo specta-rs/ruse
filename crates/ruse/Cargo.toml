@@ -19,6 +19,7 @@ xml = ["dep:quick-xml"]
 
 [dependencies]
 bytes.workspace = true
+futures-channel.workspace = true
 futures-core.workspace = true
 futures-sink.workspace = true
 http.workspace = true
@@ -36,7 +37,7 @@ futures-sink.workspace = true
 futures-util.workspace = true
 serde = { workspace = true, features = ["derive"] }
 specta = { workspace = true, features = ["derive"] }
-tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
 trybuild.workspace = true
 
 [lints]

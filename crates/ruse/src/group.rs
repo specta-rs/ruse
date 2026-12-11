@@ -40,6 +40,7 @@ pub struct Group {
     annotations: Annotations,
     defaults: Annotations,
     decode_error: Option<DecodeErrorResponse>,
+    uninterruptible: bool,
     states: Vec<StateEntry>,
     endpoints: Vec<ErasedEndpoint>,
 }
@@ -57,6 +58,7 @@ impl Group {
             annotations: Annotations::EMPTY,
             defaults: Annotations::EMPTY,
             decode_error: None,
+            uninterruptible: false,
             states: Vec::new(),
             endpoints: Vec::new(),
         }
@@ -132,6 +134,19 @@ impl Group {
         self
     }
 
+    /// Makes every endpoint in the group run to completion when the client
+    /// disconnects.
+    ///
+    /// Works like [`Endpoint::uninterruptible`](crate::Endpoint::uninterruptible)
+    /// and applies to the endpoints added to the group, whatever the builder
+    /// order. `false` (the default) leaves each endpoint's own setting as it
+    /// is.
+    #[must_use]
+    pub fn uninterruptible(mut self, uninterruptible: bool) -> Self {
+        self.uninterruptible = uninterruptible;
+        self
+    }
+
     /// Registers a value for every endpoint in the group.
     ///
     /// Works like [`Router::state`](crate::Router::state); a group's value is
@@ -154,6 +169,7 @@ impl Group {
             annotations,
             defaults,
             decode_error,
+            uninterruptible,
             states,
             endpoints,
         } = self;
@@ -164,6 +180,7 @@ impl Group {
                 annotations,
                 defaults,
                 decode_error,
+                uninterruptible,
                 states,
             },
             prefix,
@@ -184,6 +201,7 @@ pub struct GroupInfo {
     annotations: Annotations,
     defaults: Annotations,
     decode_error: Option<DecodeErrorResponse>,
+    uninterruptible: bool,
     states: Vec<StateEntry>,
 }
 
@@ -211,6 +229,11 @@ impl GroupInfo {
     /// The group's decode error replacement.
     pub(crate) fn decode_error(&self) -> Option<DecodeErrorResponse> {
         self.decode_error
+    }
+
+    /// Whether the group made its endpoints uninterruptible.
+    pub(crate) const fn uninterruptible(&self) -> bool {
+        self.uninterruptible
     }
 
     /// The values registered with [`Group::state`].

@@ -1,6 +1,6 @@
 //! The `OpenAPI` annotation namespace.
 
-use ruse::{Annotation, Schema};
+use ruse::{Annotation, ErasedEndpoint, Schema};
 
 /// The annotations `ruse-openapi` understands.
 ///
@@ -174,6 +174,18 @@ impl OpenAPI {
     }
 }
 
+/// An endpoint's [`OpenAPI::Summary`], if it declared one.
+///
+/// This resolves the annotation through the endpoint's scopes, exactly as
+/// [`generate`](crate::generate) documents it: the endpoint's own annotation,
+/// a group's endpoint defaults, then merged or nested routers. It is the
+/// supported way for another crate, such as `ruse-tracing`, to read an
+/// annotation whose marker key is private to this crate.
+pub fn summary(endpoint: &ErasedEndpoint) -> Option<&'static str> {
+    endpoint
+        .annotation::<keys::Summary>()
+        .and_then(Annotation::as_str)
+}
 /// The document's `info.license` object.
 ///
 /// Construct one inline, which a `const` or a function call promotes to

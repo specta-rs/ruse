@@ -41,12 +41,14 @@ fn lazy_signature() -> ruse_workers::App {
     })
 }
 
-/// Compiles [`ruse_workers::App::handle`] handing each request its `Env`.
+/// Compiles [`ruse_workers::App::handle`] handing each request its `Env`
+/// and `Context`.
 #[allow(dead_code)]
 async fn handle_signature(
     app: &ruse_workers::App,
     request: worker::HttpRequest,
     env: &worker::Env,
+    context: &worker::Context,
 ) -> worker::Result<ruse_workers::HttpResponse> {
-    app.handle(request, env).await
+    app.handle(request, env, context).await
 }

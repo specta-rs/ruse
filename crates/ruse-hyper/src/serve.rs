@@ -7,7 +7,7 @@ use std::{
 
 use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use ruse::{Router, Timer, ValidationError};
+use ruse::{Router, Spawner, Timer, ValidationError};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::{IntoListener, ws};
@@ -100,12 +100,21 @@ async fn serve_connection(stream: TcpStream, router: Arc<Router>) -> Result<(), 
 /// `Incoming`, read only as far as the endpoint needs, and the response body
 /// is sent as the router produces it.
 /// Tokio's timer is handed to the router for features such as
-/// [`Sse::keep_alive`](ruse::Sse::keep_alive).
+/// [`Sse::keep_alive`](ruse::Sse::keep_alive), and Tokio's task spawner for
+/// [`Endpoint::uninterruptible`](ruse::Endpoint::uninterruptible): the work
+/// runs in its own task, so Hyper dropping the response future on disconnect
+/// does not cancel it.
 async fn handle(router: &Router, mut request: Request<Incoming>) -> Response<ruse::Body> {
     static TIMER: OnceLock<Timer> = OnceLock::new();
+    static SPAWNER: OnceLock<Spawner> = OnceLock::new();
     request
         .extensions_mut()
         .insert(TIMER.get_or_init(|| Timer::new(tokio::time::sleep)).clone());
+    request.extensions_mut().insert(
+        SPAWNER
+            .get_or_init(|| Spawner::new(|future| drop(tokio::spawn(future))))
+            .clone(),
+    );
     let pending = ws::prepare(&mut request);
     let mut response = router.handle(request).await;
     ws::finish(&mut response, pending);

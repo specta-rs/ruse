@@ -34,6 +34,11 @@
 //! [`Endpoint::handle_raw`] hands over the undecoded body, and
 //! [`Responses::raw`] and [`Errors::raw`] send a response the schema doesn't
 //! describe. [`ResponseExt`] adds headers and cookies to either union.
+//!
+//! Server-only behaviour stays out of the endpoint's type:
+//! [`Router::layer`] wraps every request with a [`ServerLayer`] for tracing or
+//! logging, and [`Endpoint::uninterruptible`] finishes the handler on the
+//! adapter's [`Spawner`] after the client disconnects.
 #![forbid(unsafe_code)]
 
 mod annotation;
@@ -48,6 +53,7 @@ pub mod errors;
 mod group;
 mod handler;
 mod input;
+mod layer;
 mod meta;
 mod method;
 #[cfg(feature = "multipart")]
@@ -58,6 +64,7 @@ mod payload;
 mod prefix;
 pub mod response;
 mod router;
+mod spawner;
 pub mod sse;
 mod state;
 pub mod status;
@@ -83,6 +90,7 @@ pub use group::{Group, GroupInfo};
 pub use handler::{ErasedEndpoint, RawRequest, Request};
 pub use http::StatusCode;
 pub use input::{Alternative, DeclaredPayload, InputMeta, InputType, NoPayload, PayloadPart};
+pub use layer::{ServerFuture, ServerLayer, ServerRequest};
 pub use meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, ResponseMeta, Schema};
 pub use method::Method;
 #[cfg(feature = "multipart")]
@@ -95,6 +103,7 @@ pub use parts::{
 pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
 pub use response::{NoHeaders, Response, WithHeaders};
 pub use router::Router;
+pub use spawner::Spawner;
 pub use sse::{Event, Sse};
 pub use state::State;
 pub use status::HttpStatus;

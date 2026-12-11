@@ -61,7 +61,7 @@ pub mod swagger;
 ))]
 mod ui;
 
-pub use annotations::{ExternalDocs, License, OpenAPI, Server};
+pub use annotations::{ExternalDocs, License, OpenAPI, Server, summary};
 pub use endpoint::json_endpoint;
 pub use error::Error;
 pub use generate::{Info, generate};

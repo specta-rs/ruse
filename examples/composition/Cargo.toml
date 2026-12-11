@@ -12,12 +12,15 @@ http.workspace = true
 ruse.workspace = true
 ruse-hyper.workspace = true
 ruse-openapi = { workspace = true, features = ["scalar-bundled", "swagger-bundled"] }
+ruse-tracing.workspace = true
 serde = { workspace = true, features = ["derive"] }
 specta = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [dev-dependencies]
 ruse-client.workspace = true
+ruse-typescript.workspace = true
 
 [lints]
 workspace = true

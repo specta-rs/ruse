@@ -10,6 +10,7 @@ use crate::{
     decode_error::{DecodeErrorResponse, DecodeErrors},
     group::{GroupInfo, SharedGroup},
     input::{DecodeCx, InputMeta, InputType, PayloadError, PayloadPart, match_media},
+    layer::ServerLayer,
     meta::{BodyKind, PayloadMeta, ResponseMeta},
     method::Method,
     prefix,
@@ -126,6 +127,8 @@ pub struct ErasedEndpoint {
     scopes: Vec<Arc<EndpointScope>>,
     handler: Arc<dyn ErasedHandler>,
     decode_error: Option<DecodeErrorResponse>,
+    uninterruptible: bool,
+    layers: Vec<Arc<dyn ServerLayer>>,
 }
 
 /// A merged or nested router's defaults, carried by each of its endpoints.
@@ -159,6 +162,7 @@ impl ErasedEndpoint {
         annotations: Annotations,
         handler: Arc<dyn ErasedHandler>,
         decode_error: Option<DecodeErrorResponse>,
+        uninterruptible: bool,
     ) -> Self {
         Self {
             method,
@@ -171,6 +175,8 @@ impl ErasedEndpoint {
             scopes: Vec::new(),
             handler,
             decode_error,
+            uninterruptible,
+            layers: Vec::new(),
         }
     }
 
@@ -295,6 +301,14 @@ impl ErasedEndpoint {
         self.decode_error
     }
 
+    /// Whether the handler runs to completion when the client disconnects.
+    ///
+    /// Set with [`Endpoint::uninterruptible`](crate::Endpoint::uninterruptible)
+    /// or [`Group::uninterruptible`](crate::Group::uninterruptible).
+    pub const fn is_uninterruptible(&self) -> bool {
+        self.uninterruptible
+    }
+
     /// The name of the state type the handler needs, if any.
     ///
     /// This is the `S` of
@@ -324,6 +338,25 @@ impl ErasedEndpoint {
     /// Adds an enclosing router's defaults, innermost first.
     pub(crate) fn push_scope(&mut self, scope: Arc<EndpointScope>) {
         self.scopes.push(scope);
+    }
+
+    /// Marks the endpoint uninterruptible, as a group default does.
+    pub(crate) fn set_uninterruptible(&mut self, uninterruptible: bool) {
+        self.uninterruptible = uninterruptible;
+    }
+
+    /// Adds a server layer outside the ones already attached.
+    ///
+    /// Layers are stored oldest first, so appending is what lets a router
+    /// wrap endpoints it adopted, or endpoints added before it gained the
+    /// layer.
+    pub(crate) fn push_layer(&mut self, layer: Arc<dyn ServerLayer>) {
+        self.layers.push(layer);
+    }
+
+    /// The server layers wrapping this endpoint, oldest first.
+    pub(crate) fn layers(&self) -> &[Arc<dyn ServerLayer>] {
+        &self.layers
     }
 
     /// Prefixes the endpoint's full path.
@@ -395,6 +428,7 @@ impl fmt::Debug for ErasedEndpoint {
             .field("errors", &self.errors())
             .field("annotations", &self.annotations)
             .field("decode_error", &self.decode_error)
+            .field("uninterruptible", &self.uninterruptible)
             .finish_non_exhaustive()
     }
 }
