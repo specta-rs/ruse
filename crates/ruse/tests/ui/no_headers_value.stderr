@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/no_headers_value.rs:12:53
+   |
+12 |     let _ = Responses::<(response::Ok<User>,)>::new(WithHeaders(User { id: 1 }, NoHeaders));
+   |             --------------------------------------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `User`, found `WithHeaders<User, NoHeaders>`
+   |             |
+   |             arguments to this function are incorrect
+   |
+   = note: expected struct `User`
+              found struct `WithHeaders<User, NoHeaders>`
+note: associated function defined here
+  --> src/union/mod.rs
+   |
+   |     pub fn new<T, I>(value: T) -> Self
+   |            ^^^

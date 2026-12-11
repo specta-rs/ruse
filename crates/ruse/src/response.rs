@@ -195,16 +195,12 @@ where
     }
 }
 
-/// Turns a response's `H` parameter into the value the handler supplies and
-/// the metadata that encodes it.
+/// Turns a response's `H` parameter into the metadata that encodes it.
 ///
 /// Implemented for [`NoHeaders`] and for any serializable headers type. Users
 /// never implement it by hand.
 #[doc(hidden)]
 pub trait Attach<B> {
-    /// What the handler passes to `Responses::new` or `Errors::new`.
-    type Value: Send + 'static;
-
     /// The runtime metadata of a response with this status.
     fn meta(status: StatusCode) -> ResponseMeta;
 }
@@ -213,8 +209,6 @@ impl<B> Attach<B> for NoHeaders
 where
     B: Type + Serialize + Send + 'static,
 {
-    type Value = B;
-
     fn meta(status: StatusCode) -> ResponseMeta {
         ResponseMeta {
             status,
@@ -231,8 +225,6 @@ impl<A> Attach<Bytes<A>> for NoHeaders
 where
     A: Type + AsRef<[u8]> + Send + 'static,
 {
-    type Value = Bytes<A>;
-
     fn meta(status: StatusCode) -> ResponseMeta {
         ResponseMeta {
             status,
@@ -250,8 +242,6 @@ where
     B: Type + Serialize + Send + 'static,
     H: Type + Serialize + Send + 'static,
 {
-    type Value = WithHeaders<B, H>;
-
     fn meta(status: StatusCode) -> ResponseMeta {
         ResponseMeta {
             status,
@@ -275,9 +265,6 @@ where
     note = "`Out` and `Err` list declarations such as `response::Ok<{Self}>`, not body types"
 )]
 pub trait Declare: Copy + 'static {
-    /// What the handler passes to `Responses::new` or `Errors::new`.
-    type Value: Send + 'static;
-
     /// A declaration with no annotations.
     const EMPTY: Self;
 
@@ -291,8 +278,6 @@ where
     B: 'static,
     H: Attach<B> + 'static,
 {
-    type Value = H::Value;
-
     const EMPTY: Self = Self::new();
 
     fn meta(&self) -> ResponseMeta {
