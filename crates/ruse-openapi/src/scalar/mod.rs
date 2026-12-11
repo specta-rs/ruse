@@ -81,14 +81,17 @@ pub fn docs(path: &'static str, spec_url: impl Into<String>) -> Router {
 
 /// A configurable Scalar API reference.
 ///
-/// [`docs`] is the short form; use this builder to change the page title or
-/// theme:
+/// [`docs`] is the short form; use this builder to change the page title,
+/// theme or Scalar's own configuration:
 ///
 /// ```no_run
 /// # fn run() {
 /// let router = ruse_openapi::scalar::Docs::new("/docs", "/openapi.json")
 ///     .title("Basic API")
 ///     .theme("purple")
+///     .configuration(serde_json::json!({
+///         "showDeveloperTools": "always",
+///     }))
 ///     .router();
 /// # }
 /// ```
@@ -98,6 +101,7 @@ pub struct Docs {
     spec_url: String,
     title: String,
     theme: Option<String>,
+    configuration: Option<Value>,
 }
 
 impl Docs {
@@ -108,6 +112,7 @@ impl Docs {
             spec_url: spec_url.into(),
             title: String::from("API Reference"),
             theme: None,
+            configuration: None,
         }
     }
 
@@ -124,6 +129,34 @@ impl Docs {
     #[must_use]
     pub fn theme(mut self, theme: impl Into<String>) -> Self {
         self.theme = Some(theme.into());
+        self
+    }
+
+    /// Merges a Scalar configuration object into the page.
+    ///
+    /// The object is embedded as JSON alongside the generated `url`,
+    /// `theme` and `showDeveloperTools` defaults. Keys here take precedence,
+    /// so a custom configuration can override any of them:
+    ///
+    /// ```no_run
+    /// # fn run() {
+    /// let router = ruse_openapi::scalar::Docs::new("/docs", "/openapi.json")
+    ///     .configuration(serde_json::json!({
+    ///         "showDeveloperTools": "always",
+    ///         "defaultOpenAllTags": true,
+    ///     }))
+    ///     .router();
+    /// # }
+    /// ```
+    ///
+    /// The value must be a JSON object.
+    #[must_use]
+    pub fn configuration(mut self, configuration: Value) -> Self {
+        assert!(
+            configuration.is_object(),
+            "the Scalar configuration must be a JSON object"
+        );
+        self.configuration = Some(configuration);
         self
     }
 
@@ -156,8 +189,17 @@ impl Docs {
     fn html(&self, script: &str) -> Asset {
         let mut configuration = Map::new();
         configuration.insert("url".into(), Value::String(self.spec_url.clone()));
+        configuration.insert(
+            "showDeveloperTools".into(),
+            Value::String(String::from("never")),
+        );
         if let Some(theme) = &self.theme {
             configuration.insert("theme".into(), Value::String(theme.clone()));
+        }
+        if let Some(Value::Object(custom)) = &self.configuration {
+            for (key, value) in custom {
+                configuration.insert(key.clone(), value.clone());
+            }
         }
         let configuration = serde_json::to_string(&Value::Object(configuration))
             .expect("the Scalar configuration is always serializable");
@@ -320,6 +362,7 @@ mod tests {
             assert!(html.contains(generated::CDN_URL));
             assert!(html.contains(generated::CDN_INTEGRITY));
             assert!(html.contains(r#"crossorigin="anonymous""#));
+            assert!(html.contains(r#""showDeveloperTools":"never""#));
 
             let request = http::Request::builder()
                 .uri("/docs/scalar.js")

@@ -21,6 +21,10 @@ let router = router
 cache header and a versioned URL, and `json_endpoint` answers matching
 `If-None-Match` requests with `304 Not Modified`.
 
+Scalar's developer tools are disabled by default
+(`showDeveloperTools: "never"`). Use `Docs::configuration` to merge a custom
+Scalar configuration object into the page.
+
 ## Cloudflare Workers
 
 `ruse-workers` validates the router and bridges the Workers `fetch` handler to

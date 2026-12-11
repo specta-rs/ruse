@@ -33,6 +33,7 @@ async fn serves_the_page_and_the_bundled_script() {
     assert!(html.contains("/docs/scalar.js?v="));
     assert!(html.contains(r#""url":"/openapi.json""#));
     assert!(html.contains(r#""theme":"purple""#));
+    assert!(html.contains(r#""showDeveloperTools":"never""#));
     assert!(html.contains("Scalar.createApiReference('#app', "));
     assert!(!html.contains("cdn.jsdelivr.net"));
 
@@ -53,6 +54,27 @@ async fn serves_the_page_and_the_bundled_script() {
     ))
     .unwrap();
     assert_eq!(body, expected);
+}
+
+#[tokio::test]
+async fn custom_configuration_is_injected_and_overrides_defaults() {
+    let router = ruse_openapi::scalar::Docs::new("/docs", "/openapi.json")
+        .theme("purple")
+        .configuration(serde_json::json!({
+            "url": "/custom.json",
+            "theme": "moon",
+            "showDeveloperTools": "always",
+            "defaultOpenAllTags": true,
+        }))
+        .router();
+
+    let (status, _, body) = send(&router, "/docs").await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains(r#""url":"/custom.json""#));
+    assert!(html.contains(r#""theme":"moon""#));
+    assert!(html.contains(r#""showDeveloperTools":"always""#));
+    assert!(html.contains(r#""defaultOpenAllTags":true"#));
 }
 
 #[tokio::test]
