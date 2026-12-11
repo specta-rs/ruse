@@ -72,6 +72,12 @@ pub struct Of;
 /// Implemented for every [`Status`] and for [`Of`]. Users never implement it
 /// by hand.
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` doesn't give a status to a `{B}` response",
+    label = "no status for `{B}`",
+    note = "`status::Of` takes the status from `{B}`'s `HttpStatus` impl; implement it, or name the status as in `response::NotFound<{B}>`",
+    note = "any other status type implements `status::Status`"
+)]
 pub trait StatusFor<B> {
     /// The status code.
     fn status() -> StatusCode;

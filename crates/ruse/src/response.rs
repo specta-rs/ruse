@@ -195,54 +195,64 @@ where
     }
 }
 
+/// A response body: JSON for any serializable type, raw for [`Bytes`].
+///
+/// Users never implement it by hand.
+#[doc(hidden)]
+pub trait Body: Send + 'static {
+    /// The body's runtime metadata and encoder.
+    fn meta() -> BodyMeta;
+}
+
+impl<T> Body for T
+where
+    T: Type + Serialize + Send + 'static,
+{
+    fn meta() -> BodyMeta {
+        BodyMeta::encodable::<T>()
+    }
+}
+
+impl<A> Body for Bytes<A>
+where
+    A: Type + AsRef<[u8]> + Send + 'static,
+{
+    fn meta() -> BodyMeta {
+        BodyMeta::bytes::<Self>(BYTES_CONTENT_TYPE)
+    }
+}
+
 /// Turns a response's `H` parameter into the metadata that encodes it.
 ///
 /// Implemented for [`NoHeaders`] and for any serializable headers type. Users
 /// never implement it by hand.
 #[doc(hidden)]
 pub trait Attach<B> {
-    /// The runtime metadata of a response with this status.
-    fn meta(status: StatusCode) -> ResponseMeta;
+    /// The runtime metadata of a response with this status, whose body on its
+    /// own is `body`.
+    fn meta(status: StatusCode, body: BodyMeta) -> ResponseMeta;
 }
 
-impl<B> Attach<B> for NoHeaders
-where
-    B: Type + Serialize + Send + 'static,
-{
-    fn meta(status: StatusCode) -> ResponseMeta {
+impl<B> Attach<B> for NoHeaders {
+    fn meta(status: StatusCode, body: BodyMeta) -> ResponseMeta {
         ResponseMeta {
             status,
             headers: None,
             static_headers: StaticHeaders::EMPTY,
-            body: BodyMeta::encodable::<B>(),
+            body,
             annotations: Annotations::EMPTY,
             header_encoder: no_headers,
         }
     }
 }
 
-impl<A> Attach<Bytes<A>> for NoHeaders
-where
-    A: Type + AsRef<[u8]> + Send + 'static,
-{
-    fn meta(status: StatusCode) -> ResponseMeta {
-        ResponseMeta {
-            status,
-            headers: None,
-            static_headers: StaticHeaders::EMPTY,
-            body: BodyMeta::bytes::<Bytes<A>>(BYTES_CONTENT_TYPE),
-            annotations: Annotations::EMPTY,
-            header_encoder: no_headers,
-        }
-    }
-}
-
+/// Typed headers need a JSON body, because they travel in [`WithHeaders`].
 impl<B, H> Attach<B> for H
 where
     B: Type + Serialize + Send + 'static,
     H: Type + Serialize + Send + 'static,
 {
-    fn meta(status: StatusCode) -> ResponseMeta {
+    fn meta(status: StatusCode, _: BodyMeta) -> ResponseMeta {
         ResponseMeta {
             status,
             headers: Some(BodyMeta::of::<H>()),
@@ -275,13 +285,13 @@ pub trait Declare: Copy + 'static {
 impl<S, B, H> Declare for Response<S, B, H>
 where
     S: StatusFor<B> + 'static,
-    B: 'static,
+    B: Body,
     H: Attach<B> + 'static,
 {
     const EMPTY: Self = Self::new();
 
     fn meta(&self) -> ResponseMeta {
-        let meta = H::meta(S::status());
+        let meta = H::meta(S::status(), B::meta());
         ResponseMeta {
             annotations: self.annotations,
             static_headers: self.headers,
