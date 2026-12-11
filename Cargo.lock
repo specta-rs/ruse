@@ -1105,6 +1105,7 @@ name = "ruse-example-encodings"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "http",
  "ruse",
  "ruse-hyper",
  "ruse-openapi",

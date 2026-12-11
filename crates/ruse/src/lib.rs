@@ -28,11 +28,18 @@
 //! inline definition. Handlers are ordinary async functions or closures whose
 //! signature the compiler checks against the endpoint; the endpoint's types
 //! are never inferred from the handler.
+//!
+//! The escape hatches are there when the typed API isn't enough:
+//! [`Request::raw`] returns the request's method, URI, headers and extensions,
+//! [`Endpoint::handle_raw`] hands over the undecoded body, and
+//! [`Responses::raw`] and [`Errors::raw`] send a response the schema doesn't
+//! describe. [`ResponseExt`] adds headers and cookies to either union.
 #![forbid(unsafe_code)]
 
 mod annotation;
 mod body;
 pub mod codec;
+mod cookie;
 mod encoded;
 mod endpoint;
 mod handler;
@@ -57,11 +64,14 @@ pub use annotation::{Annotation, Annotations};
 pub use body::{Body, BoxError};
 pub use bytes;
 pub use codec::{DecodeError, DecodeLocation};
+pub use cookie::{Cookie, SameSite};
 #[cfg(feature = "xml")]
 pub use encoded::Xml;
 pub use encoded::{Accepts, Bytes, Encoded, Form, Json, Text};
-pub use endpoint::{Endpoint, EndpointTypes, NotInferred, ReplyOf, RequestOf, Specifies};
-pub use handler::{ErasedEndpoint, Request};
+pub use endpoint::{
+    Endpoint, EndpointTypes, NotInferred, RawRequestOf, ReplyOf, RequestOf, Specifies,
+};
+pub use handler::{ErasedEndpoint, RawRequest, Request};
 pub use http::StatusCode;
 pub use input::{Alternative, DeclaredPayload, InputMeta, InputType, NoPayload, PayloadPart};
 pub use meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, ResponseMeta, Schema};
@@ -79,7 +89,7 @@ pub use router::Router;
 pub use sse::{Event, Sse};
 pub use status::HttpStatus;
 pub use timer::Timer;
-pub use union::{Contains, Declared, Errors, ResponseSet, Responses};
+pub use union::{Contains, Declared, Errors, ResponseExt, ResponseSet, Responses};
 pub use validate::{ValidationError, ValidationErrorKind};
 pub use ws::{Socket, WebSocket};
 

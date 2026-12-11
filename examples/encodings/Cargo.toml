@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 futures-util.workspace = true
+http.workspace = true
 ruse.workspace = true
 ruse-hyper.workspace = true
 ruse-openapi = { workspace = true, features = ["scalar-bundled"] }

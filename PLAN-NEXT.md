@@ -67,15 +67,19 @@ be skipped.
   `ruse::Timer` (Tokio in `ruse-hyper`, `Delay` in `ruse-workers`).
 - [x] WebSocket subprotocols: `WebSocket::on_upgrade(..).protocols(&[..])`
   picks the server's first protocol the client offered;
-  `Socket::protocol()` reads it.- [ ] Escape hatches:
-  - `req.raw()`;
-  - `.handle_raw(f)`, which skips body decoding;
-  - `Response::raw(http::Response)` for redirects;
-  - `ResponseExt` for extra headers and `Set-Cookie` the schema doesn't
-    describe.
-- [ ] Cookies: there's no `.cookies()` option, same as Effect. Validated
-  cookies go through `ApiKey` cookie security, and raw cookies through
-  `req.raw()`.
+  `Socket::protocol()` reads it.
+- [x] Escape hatches:
+  - `req.raw()` returns the request's `http::request::Parts`;
+  - `.handle_raw(f)` hands the handler a `RawRequest<In>` whose `body` is the
+    undecoded `ruse::Body`, with no content-type check or `415`;
+  - `Responses::raw(..)` and `Errors::raw(..)` take an `http::Response<Body>`
+    for redirects and other responses the schema doesn't describe;
+  - `ResponseExt` adds extra headers and `Set-Cookie` to either union, on
+    declared and raw responses alike.
+- [x] Cookies: there's no `.cookies()` option, same as Effect.
+  `req.cookie(name)` reads a raw cookie, and `ResponseExt::set_cookie` sets
+  one with `ruse::Cookie`. Validated cookies go through `ApiKey` cookie
+  security, which stays in the deferred security section (§5).
 
 ## 2. Errors
 - [ ] The `ruse::errors` module:

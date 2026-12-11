@@ -3,7 +3,7 @@ use std::{fmt, future::Future, marker::PhantomData, sync::Arc};
 use crate::{
     Reply,
     annotation::{Annotation, Annotations},
-    handler::{ErasedEndpoint, HandlerAdapter, Request},
+    handler::{Decoded, ErasedEndpoint, HandlerAdapter, RawRequest, Request, Undecoded},
     input::{DeclaredPayload, InputType},
     method::Method,
     payload::{Payload, PayloadOptions},
@@ -245,7 +245,52 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
             self.id,
             self.path,
             self.annotations,
-            Arc::new(HandlerAdapter {
+            Arc::new(HandlerAdapter::<_, HIn, HOut, HErr, Decoded> {
+                handler,
+                input: HIn::metadata(self.payload),
+                responses: self.responses.metas(),
+                errors: self.errors.metas(),
+                _marker: PhantomData,
+            }),
+        )
+    }
+
+    /// Attaches a handler that reads the body itself.
+    ///
+    /// The handler must be
+    /// `Fn(RawRequest<In>) -> impl Future<Output = Reply<Out, Err>>`. It is
+    /// checked against the endpoint exactly like [`Endpoint::handle`].
+    ///
+    /// The path, query and headers are decoded as usual, but the body is
+    /// handed over undecoded as [`RawRequest::body`]: the payload type in
+    /// `In` is not decoded and the request's `Content-Type` is not checked,
+    /// so a JSON payload accepts any media type. `OpenAPI` still documents
+    /// the declared payload.
+    ///
+    /// Use it for a webhook whose body is verified from its signature, a
+    /// proxy, or a body that is decoded with a format Ruse doesn't know.
+    ///
+    /// Like [`Endpoint::handle`], the endpoint's types must come from a
+    /// `const`'s type or a turbofish and are never inferred from the handler.
+    pub fn handle_raw<F, Fut, HIn, HOut, HErr>(self, handler: F) -> ErasedEndpoint
+    where
+        Out: ResponseSet,
+        Err: ResponseSet,
+        In: Specifies<HIn>,
+        Out: Specifies<HOut>,
+        Err: Specifies<HErr>,
+        HIn: InputType + 'static,
+        HOut: 'static,
+        HErr: 'static,
+        F: Fn(RawRequest<HIn>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
+    {
+        ErasedEndpoint::new(
+            self.method,
+            self.id,
+            self.path,
+            self.annotations,
+            Arc::new(HandlerAdapter::<_, HIn, HOut, HErr, Undecoded> {
                 handler,
                 input: HIn::metadata(self.payload),
                 responses: self.responses.metas(),
@@ -324,6 +369,14 @@ impl<In, Out, Err> EndpointTypes for Endpoint<In, Out, Err> {
 /// async fn create_user(req: RequestOf<CreateUserApi>) -> ReplyOf<CreateUserApi> { .. }
 /// ```
 pub type RequestOf<E> = Request<<E as EndpointTypes>::In>;
+
+/// The [`RawRequest`] a [`handle_raw`](Endpoint::handle_raw) handler for the
+/// endpoint type `E` receives.
+///
+/// ```ignore
+/// async fn webhook(req: RawRequestOf<WebhookApi>) -> ReplyOf<WebhookApi> { .. }
+/// ```
+pub type RawRequestOf<E> = RawRequest<<E as EndpointTypes>::In>;
 
 /// The [`Reply`] a handler for the endpoint type `E` returns.
 pub type ReplyOf<E> = Reply<<E as EndpointTypes>::Out, <E as EndpointTypes>::Err>;

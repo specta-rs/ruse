@@ -6,9 +6,8 @@ use http::{
 use crate::{
     body::{Body, BoxError},
     codec,
-    handler::{ErasedEndpoint, RawRequest, status_response},
+    handler::{ErasedEndpoint, Incoming, status_response},
     method::Method,
-    timer::Timer,
     validate::{self, ValidationError},
 };
 
@@ -104,11 +103,9 @@ impl Router {
         }
 
         if let Some((endpoint, params)) = matched {
-            let raw = RawRequest {
+            let raw = Incoming {
                 path_params: params,
-                query: parts.uri.query().map(str::to_owned),
-                headers: parts.headers,
-                timer: parts.extensions.get::<Timer>().cloned(),
+                parts,
                 body: Body::new(body),
             };
             return endpoint.call(raw).await;

@@ -6,9 +6,11 @@
 use std::{convert::Infallible, time::Duration};
 
 use futures_util::stream;
+use http::{StatusCode, header};
 use ruse::{
-    Accepts, Body, Endpoint, Event, File, Form, Multipart, MultipartStream, Path, Payload, ReplyOf,
-    RequestOf, Response, Responses, Router, Sse, Text, WebSocket, codec, response,
+    Accepts, Body, Cookie, Endpoint, Event, File, Form, Json, Multipart, MultipartStream, Path,
+    Payload, RawRequestOf, ReplyOf, RequestOf, Response, ResponseExt, Responses, Router, SameSite,
+    Sse, Text, WebSocket, codec, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -232,6 +234,63 @@ async fn chat(req: RequestOf<ChatApi>) -> ReplyOf<ChatApi> {
     )))
 }
 
+// ---------------------------------------------------------------------------
+// Escape hatches and cookies
+//
+// `handle_raw` decodes the parts but hands over the body as it arrived, so a
+// webhook can verify its signature before parsing. `req.raw()` reaches the
+// method, URI, headers and extensions; `req.cookie(name)` reads a cookie.
+// `Responses::raw` sends a response the schema doesn't describe, and
+// `ResponseExt` adds headers and `Set-Cookie` values the schema doesn't
+// describe either.
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Type)]
+#[allow(dead_code)]
+struct Webhook {
+    event: String,
+}
+
+type WebhookApi = Endpoint<Json<Webhook>, response::Ok<Text>>;
+
+const WEBHOOK: WebhookApi = Endpoint::post("webhook", "/webhooks/github");
+
+async fn webhook(req: RawRequestOf<WebhookApi>) -> ReplyOf<WebhookApi> {
+    let signature = req.raw().headers.contains_key("x-hub-signature-256");
+    let who = req.cookie("session").unwrap_or("anonymous").to_owned();
+    let body = req.body.collect().await.unwrap_or_default();
+    Ok(Responses::new(format!(
+        "{} bytes from {who}, signature present: {signature}",
+        body.len()
+    )))
+}
+
+type OldApi = Endpoint<(), response::Ok<Text>>;
+
+const OLD: OldApi = Endpoint::get("old", "/old");
+
+async fn old(_: RequestOf<OldApi>) -> ReplyOf<OldApi> {
+    Ok(Responses::raw(
+        http::Response::builder()
+            .status(StatusCode::PERMANENT_REDIRECT)
+            .header(header::LOCATION, "/new")
+            .body(Body::from("moved"))
+            .unwrap(),
+    ))
+}
+
+type ThemeApi = Endpoint<(), response::Ok<Text>>;
+
+async fn theme(req: RequestOf<ThemeApi>) -> ReplyOf<ThemeApi> {
+    let theme = req.cookie("theme").unwrap_or("light");
+    Ok(Responses::new(theme.to_owned()).set_cookie(
+        Cookie::new("theme", theme)
+            .path("/")
+            .max_age(Duration::from_hours(24))
+            .same_site(SameSite::Lax),
+    ))
+}
+
 #[tokio::main]
 async fn main() {
     let router = Router::new()
@@ -249,7 +308,10 @@ async fn main() {
         )
         .with(DOWNLOAD.handle(download))
         .with(PricesApi::get("prices", "/prices").handle(prices))
-        .with(ChatApi::get("chat", "/rooms/:room").handle(chat));
+        .with(ChatApi::get("chat", "/rooms/:room").handle(chat))
+        .with(WEBHOOK.handle_raw(webhook))
+        .with(OLD.handle(old))
+        .with(ThemeApi::get("theme", "/theme").handle(theme));
 
     let spec =
         ruse_openapi::generate(&router, ruse_openapi::Info::new("Encodings", "0.1.0")).unwrap();

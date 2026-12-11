@@ -3,15 +3,22 @@
 //! [`Responses<L>`] and [`Errors<L>`] only accept values that one of the
 //! declarations in the tuple `L` takes. The check is the [`Contains`] trait,
 //! implemented for each tuple position in the generated `tuples.rs` file.
+//!
+//! Both unions also carry extra headers that no declaration describes, added
+//! with [`ResponseExt`], and either can hold a raw `http::Response` that
+//! bypasses the schema with [`Responses::raw`] and [`Errors::raw`].
 
 mod tuples;
 
 use std::{any::Any, fmt, marker::PhantomData};
 
+use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, header};
 use serde::Serialize;
 
 use crate::{
     Result,
+    body::Body,
+    cookie::Cookie,
     encoded::Encoded,
     meta::ResponseMeta,
     response::{Declare, Response, WithHeaders},
@@ -84,10 +91,55 @@ impl<S, C, B> Contains<B, 0> for Response<S, Encoded<C, B>> {}
 #[diagnostic::do_not_recommend]
 impl<S, C, B, H: Serialize> Contains<WithHeaders<B, H>, 0> for Response<S, Encoded<C, B>, H> {}
 
+/// A raw `http::Response` returned by a handler.
+///
+/// It bypasses the declared status, body and headers: the encoder sends it
+/// as it is, apart from the extra headers added with [`ResponseExt`].
+pub(crate) struct RawResponse(pub(crate) HttpResponse<Body>);
+
+/// A union's value and the extra headers that go with it.
+pub(crate) struct ResponseParts {
+    /// The declared value, or a boxed [`RawResponse`].
+    pub(crate) value: Box<dyn Any + Send>,
+    /// Headers added with [`ResponseExt`].
+    pub(crate) headers: ExtraHeaders,
+}
+
+/// Headers added to a response that no declaration describes.
+///
+/// They are appended after the declaration's fixed and typed headers, so a
+/// response can carry several `Set-Cookie` values.
+#[derive(Debug, Default)]
+pub(crate) struct ExtraHeaders(Vec<(HeaderName, HeaderValue)>);
+
+impl ExtraHeaders {
+    /// No extra headers.
+    pub(crate) const fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Appends `name: value`.
+    pub(crate) fn push(&mut self, name: HeaderName, value: HeaderValue) {
+        self.0.push((name, value));
+    }
+
+    /// Appends every header to `headers`, in insertion order.
+    pub(crate) fn append_to(&self, headers: &mut HeaderMap) {
+        for (name, value) in &self.0 {
+            headers.append(name.clone(), value.clone());
+        }
+    }
+}
+
 /// A successful response whose value one of the endpoint's declarations takes.
 ///
 /// A value is stored boxed; the encoder finds its declaration by `TypeId`.
-pub struct Responses<L>(Box<dyn Any + Send>, PhantomData<fn() -> L>);
+/// A raw response bypasses that lookup, and extra headers can be added with
+/// [`ResponseExt`].
+pub struct Responses<L> {
+    parts: ResponseParts,
+    _marker: PhantomData<fn() -> L>,
+}
 
 impl<L> Responses<L> {
     /// Wraps a declared response value.
@@ -99,19 +151,47 @@ impl<L> Responses<L> {
         T: Send + 'static,
         L: Contains<T, I>,
     {
-        Self(Box::new(value), PhantomData)
+        Self {
+            parts: ResponseParts {
+                value: Box::new(value),
+                headers: ExtraHeaders::empty(),
+            },
+            _marker: PhantomData,
+        }
     }
 
-    /// The boxed value.
-    pub(crate) fn into_parts(self) -> Box<dyn Any + Send> {
-        self.0
+    /// A raw response the schema doesn't describe.
+    ///
+    /// The encoder sends `response` unchanged, apart from the extra headers
+    /// added with [`ResponseExt`]. Use it for a redirect, a proxy response or
+    /// any other response whose shape isn't one of the endpoint's
+    /// declarations. `OpenAPI` still documents only the declarations.
+    pub fn raw(response: HttpResponse<Body>) -> Self {
+        Self {
+            parts: ResponseParts {
+                value: Box::new(RawResponse(response)),
+                headers: ExtraHeaders::empty(),
+            },
+            _marker: PhantomData,
+        }
+    }
+
+    /// The boxed value and extra headers.
+    pub(crate) fn into_parts(self) -> ResponseParts {
+        self.parts
     }
 }
 
 impl Responses<()> {
     /// An empty response for an endpoint with no declared success bodies.
     pub fn empty() -> Self {
-        Self(Box::new(()), PhantomData)
+        Self {
+            parts: ResponseParts {
+                value: Box::new(()),
+                headers: ExtraHeaders::empty(),
+            },
+            _marker: PhantomData,
+        }
     }
 }
 
@@ -124,7 +204,12 @@ impl<L> fmt::Debug for Responses<L> {
 /// An error response whose value one of the endpoint's error declarations takes.
 ///
 /// A value is stored boxed; the encoder finds its declaration by `TypeId`.
-pub struct Errors<L>(Box<dyn Any + Send>, PhantomData<fn() -> L>);
+/// A raw response bypasses that lookup, and extra headers can be added with
+/// [`ResponseExt`].
+pub struct Errors<L> {
+    parts: ResponseParts,
+    _marker: PhantomData<fn() -> L>,
+}
 
 impl<L> Errors<L> {
     /// Wraps a declared error value.
@@ -136,12 +221,31 @@ impl<L> Errors<L> {
         T: Send + 'static,
         L: Contains<T, I>,
     {
-        Self(Box::new(value), PhantomData)
+        Self {
+            parts: ResponseParts {
+                value: Box::new(value),
+                headers: ExtraHeaders::empty(),
+            },
+            _marker: PhantomData,
+        }
     }
 
-    /// The boxed value.
-    pub(crate) fn into_parts(self) -> Box<dyn Any + Send> {
-        self.0
+    /// A raw response the schema doesn't describe.
+    ///
+    /// Works like [`Responses::raw`], for the endpoint's errors.
+    pub fn raw(response: HttpResponse<Body>) -> Self {
+        Self {
+            parts: ResponseParts {
+                value: Box::new(RawResponse(response)),
+                headers: ExtraHeaders::empty(),
+            },
+            _marker: PhantomData,
+        }
+    }
+
+    /// The boxed value and extra headers.
+    pub(crate) fn into_parts(self) -> ResponseParts {
+        self.parts
     }
 }
 
@@ -185,3 +289,43 @@ where
         }
     }
 }
+
+/// Adds headers to a response that its declaration doesn't describe.
+///
+/// Implemented for [`Responses`] and [`Errors`]. The headers are appended
+/// after the declaration's fixed and typed headers, and they also apply to a
+/// raw response. Each call adds another header, so several `Set-Cookie`
+/// values can be sent.
+///
+/// ```ignore
+/// Ok(Responses::new(user)
+///     .header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
+///     .set_cookie(Cookie::new("session", token).http_only(true)))
+/// ```
+pub trait ResponseExt: Sized {
+    /// Appends a header.
+    #[must_use]
+    fn header(self, name: HeaderName, value: HeaderValue) -> Self;
+
+    /// Appends a `Set-Cookie` header.
+    #[must_use]
+    fn set_cookie(self, cookie: Cookie) -> Self;
+}
+
+macro_rules! impl_response_ext {
+    ($union:ident) => {
+        impl<L> ResponseExt for $union<L> {
+            fn header(mut self, name: HeaderName, value: HeaderValue) -> Self {
+                self.parts.headers.push(name, value);
+                self
+            }
+
+            fn set_cookie(self, cookie: Cookie) -> Self {
+                self.header(header::SET_COOKIE, cookie.to_header_value())
+            }
+        }
+    };
+}
+
+impl_response_ext!(Responses);
+impl_response_ext!(Errors);

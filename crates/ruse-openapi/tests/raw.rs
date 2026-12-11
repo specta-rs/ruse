@@ -1,0 +1,61 @@
+//! `handle_raw` endpoints are documented from their declared types.
+//!
+//! Skipping body decoding doesn't change the endpoint's type, so `OpenAPI`
+//! documents the declared payload, its media type and its `415` just as for
+//! [`Endpoint::handle`].
+
+use ruse::{Endpoint, Json, RawRequest, Request, Responses, Result, Router, response};
+use ruse_openapi::{Info, generate};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+#[derive(Deserialize, Type)]
+#[allow(dead_code)]
+struct Upload {
+    name: String,
+}
+
+#[derive(Serialize, Type)]
+struct Answer {
+    bytes: u64,
+}
+
+type RawApi = Endpoint<Json<Upload>, response::Ok<Answer>>;
+
+async fn raw(request: RawRequest<Json<Upload>>) -> Result<Responses<response::Ok<Answer>>> {
+    let body = request.body.collect().await.unwrap();
+    Ok(Responses::new(Answer {
+        bytes: body.len() as u64,
+    }))
+}
+
+async fn typed(_request: Request<Json<Upload>>) -> Result<Responses<response::Ok<Answer>>> {
+    Ok(Responses::new(Answer { bytes: 0 }))
+}
+
+#[test]
+fn a_raw_handler_is_documented_like_a_typed_one() {
+    let raw_router = Router::new().with(RawApi::post("upload", "/upload").handle_raw(raw));
+    let typed_router = Router::new().with(RawApi::post("upload", "/upload").handle(typed));
+
+    let raw_spec = generate(&raw_router, Info::new("Raw", "1.0"))
+        .unwrap()
+        .into_value();
+    let typed_spec = generate(&typed_router, Info::new("Raw", "1.0"))
+        .unwrap()
+        .into_value();
+
+    let raw_operation = &raw_spec["paths"]["/upload"]["post"];
+    let typed_operation = &typed_spec["paths"]["/upload"]["post"];
+    assert_eq!(raw_operation, typed_operation);
+    assert_eq!(raw_operation["operationId"], "upload");
+    assert_eq!(
+        raw_operation["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/Upload"
+    );
+    assert!(raw_operation["responses"]["415"].is_object());
+    assert!(
+        raw_spec["components"]["schemas"]["Answer"].is_object(),
+        "the declared response body is still a component"
+    );
+}
