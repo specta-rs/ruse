@@ -1,0 +1,7 @@
+name = "ruse-example-workers"
+main = "build/index.js"
+compatibility_date = "2026-12-11"
+workers_dev = true
+
+[build]
+command = "cargo install -q \"worker-build@^0.9\" && worker-build --release"

@@ -1,5 +1,5 @@
 [package]
-name = "ruse-workers-rs"
+name = "ruse-workers"
 description = "Cloudflare Workers adapter for Ruse"
 version.workspace = true
 edition.workspace = true
@@ -8,6 +8,13 @@ license.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
+
+[dependencies]
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+ruse.workspace = true
+worker = { workspace = true, features = ["http"] }
 
 [lints]
 workspace = true

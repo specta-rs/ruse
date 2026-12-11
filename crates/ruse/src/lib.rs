@@ -4,7 +4,7 @@
 //! and response types, routing and validation live here. Runtime integrations are
 //! provided by adapter crates such as
 //! [`ruse-hyper`](https://crates.io/crates/ruse-hyper) and
-//! [`ruse-workers-rs`](https://crates.io/crates/ruse-workers-rs).
+//! [`ruse-workers`](https://crates.io/crates/ruse-workers).
 //!
 //! Endpoints are `const` values built with `const fn` methods. Handlers are
 //! ordinary async functions or closures whose signature the compiler checks

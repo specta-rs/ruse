@@ -149,8 +149,8 @@ be skipped.
 - [ ] `ruse-tracing`: automatic request spans carrying the identifier, method,
   route and status, plus annotations such as the summary. Handlers don't need
   `#[tracing::instrument]`.
-- [ ] `ruse-workers-rs` adapter for Cloudflare Workers, where futures aren't
-  `Send`.
+- [x] `ruse-workers` adapter for Cloudflare Workers, with the deployment
+  example in `examples/workers`.
 
 ## Suggested order
 

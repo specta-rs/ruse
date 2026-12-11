@@ -1,0 +1,23 @@
+[package]
+name = "ruse-example-workers"
+description = "A Ruse application on Cloudflare Workers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ruse.workspace = true
+ruse-openapi = { workspace = true, features = ["scalar-cdn"] }
+ruse-workers.workspace = true
+serde = { workspace = true, features = ["derive"] }
+specta = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+worker = { workspace = true, features = ["experimental_tokio", "http"] }
+
+[lints]
+workspace = true

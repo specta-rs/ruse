@@ -20,3 +20,9 @@ let router = router
 `scalar-cdn` takes precedence. Bundled assets are served with an immutable
 cache header and a versioned URL, and `json_endpoint` answers matching
 `If-None-Match` requests with `304 Not Modified`.
+
+## Cloudflare Workers
+
+`ruse-workers` validates the router and bridges the Workers `fetch` handler to
+`Router::handle`. See [`examples/workers`](./examples/workers) for a deployable
+worker that serves Scalar from the CDN.
