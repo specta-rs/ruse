@@ -4,7 +4,7 @@
 
 use ruse::{
     Endpoint, Errors, Headers, Json, Path, Query, Request, Responses, Result, Router,
-    ValidationErrorKind, response,
+    ValidationErrorKind, WithHeaders, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -289,3 +289,212 @@ fn assert_error_is_std_error(error: impl std::error::Error) {
 
 #[allow(dead_code)]
 fn uses_errors(_: Errors<()>) {}
+
+// Path patterns -------------------------------------------------------------
+
+#[test]
+fn malformed_path_patterns_are_rejected() {
+    for path in ["a", "/a?x", "/a#x", "/a{b}", "/a}", "/a//b"] {
+        let router = Router::new().with(Endpoint::<()>::get("badPath", path).handle(unit));
+        assert_eq!(
+            router.validate().unwrap_err().kind(),
+            ValidationErrorKind::PathPattern,
+            "`{path}` was accepted"
+        );
+    }
+}
+
+#[test]
+fn the_root_path_is_a_valid_pattern() {
+    Router::new()
+        .with(Endpoint::<()>::get("root", "/").handle(unit))
+        .validate()
+        .unwrap();
+}
+
+#[derive(Deserialize, Type)]
+struct IdPath {
+    id: u32,
+}
+
+#[derive(Deserialize, Type)]
+struct NamePath {
+    name: u32,
+}
+
+async fn id_path(_req: Request<Path<IdPath>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+async fn name_path(_req: Request<Path<NamePath>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+// Regression: `/users/:id` and `/users/:name` matched the same requests, but
+// only an exact path comparison was checked, so both were served and the
+// second was unreachable.
+#[test]
+fn parametrised_routes_that_match_the_same_requests_collide() {
+    let router = Router::new()
+        .with(Endpoint::<Path<IdPath>>::get("byId", "/users/:id").handle(id_path))
+        .with(Endpoint::<Path<NamePath>>::get("byName", "/users/:name").handle(name_path));
+    assert_eq!(
+        router.validate().unwrap_err().kind(),
+        ValidationErrorKind::DuplicateRoute
+    );
+
+    // Different methods don't collide.
+    Router::new()
+        .with(Endpoint::<Path<IdPath>>::get("byId", "/users/:id").handle(id_path))
+        .with(Endpoint::<Path<NamePath>>::post("byName", "/users/:name").handle(name_path))
+        .validate()
+        .unwrap();
+}
+
+#[derive(Deserialize, Type)]
+struct DupPath {
+    id: u32,
+}
+
+async fn dup_path(_req: Request<Path<DupPath>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+// Regression: a repeated `:param` was accepted, but the decoder collects both
+// segments into one field, so every request answered 400.
+#[test]
+fn a_path_parameter_may_appear_only_once() {
+    let router =
+        Router::new().with(Endpoint::<Path<DupPath>>::get("dup", "/a/:id/b/:id").handle(dup_path));
+    assert_eq!(
+        router.validate().unwrap_err().kind(),
+        ValidationErrorKind::DuplicatePathParam
+    );
+}
+
+#[derive(Deserialize, Type)]
+struct OptionalPath {
+    name: Option<String>,
+}
+
+#[derive(Deserialize, Type)]
+struct ListPath {
+    tag: Vec<String>,
+}
+
+async fn optional_path(_req: Request<Path<OptionalPath>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+async fn list_path(_req: Request<Path<ListPath>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+// Regression: a path parameter is one required segment, so an `Option` or a
+// list field could never be produced by a URL.
+#[test]
+fn path_fields_are_required_scalars() {
+    let optional = Router::new()
+        .with(Endpoint::<Path<OptionalPath>>::get("optional", "/opt/:name").handle(optional_path));
+    assert_eq!(
+        optional.validate().unwrap_err().kind(),
+        ValidationErrorKind::PathField
+    );
+
+    let list =
+        Router::new().with(Endpoint::<Path<ListPath>>::get("list", "/vec/:tag").handle(list_path));
+    assert_eq!(
+        list.validate().unwrap_err().kind(),
+        ValidationErrorKind::PathField
+    );
+}
+
+// Header names --------------------------------------------------------------
+
+#[derive(Deserialize, Type)]
+struct UpperRequestHeaders {
+    #[serde(rename = "X-Token")]
+    token: String,
+}
+
+async fn upper_request(_req: Request<Headers<UpperRequestHeaders>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+#[derive(Serialize, Type)]
+struct UpperResponseHeaders {
+    #[serde(rename = "X-Token")]
+    token: String,
+}
+
+async fn upper_response(
+    _req: Request<()>,
+) -> Result<Responses<(response::Ok<User, UpperResponseHeaders>,)>> {
+    Ok(Responses::new(WithHeaders(
+        User { id: 1 },
+        UpperResponseHeaders {
+            token: "secret".into(),
+        },
+    )))
+}
+
+// Regression: `http` lower-cases header names, so a serde rename with an
+// upper-case letter never matched a request or response header.
+#[test]
+fn typed_header_names_are_lowercase() {
+    let request = Router::new().with(
+        Endpoint::<Headers<UpperRequestHeaders>>::get("upperRequest", "/x").handle(upper_request),
+    );
+    assert_eq!(
+        request.validate().unwrap_err().kind(),
+        ValidationErrorKind::HeaderName
+    );
+
+    let response = Router::new().with(
+        Endpoint::<(), (response::Ok<User, UpperResponseHeaders>,)>::get("upperResponse", "/x")
+            .handle(upper_response),
+    );
+    assert_eq!(
+        response.validate().unwrap_err().kind(),
+        ValidationErrorKind::HeaderName
+    );
+}
+
+// Bodyless statuses ---------------------------------------------------------
+
+async fn no_content_user(_req: Request<()>) -> Result<Responses<(response::NoContent<User>,)>> {
+    Ok(Responses::new(User { id: 1 }))
+}
+
+#[derive(Serialize, Type, Default)]
+struct EmptyBody;
+
+async fn no_content_marked(
+    _req: Request<()>,
+) -> Result<Responses<(response::NoContent<EmptyBody>,)>> {
+    Ok(Responses::new(EmptyBody))
+}
+
+const MARKED_NO_CONTENT: Endpoint<(), (response::NoContent<EmptyBody>,)> =
+    Endpoint::get("noContentMarked", "/nc")
+        .responses((response::NoContent::<EmptyBody>::new().no_content(),));
+
+// Regression: a `204`/`304` response silently dropped a declared body, so the
+// handler's value vanished. It now has to be `()` or a `no_content`
+// declaration, which is what exporters document.
+#[test]
+fn a_bodyless_status_cannot_declare_a_body() {
+    let plain = Router::new().with(
+        Endpoint::<(), (response::NoContent<User>,)>::get("noContentBody", "/nc")
+            .handle(no_content_user),
+    );
+    assert_eq!(
+        plain.validate().unwrap_err().kind(),
+        ValidationErrorKind::BodylessStatus
+    );
+
+    Router::new()
+        .with(MARKED_NO_CONTENT.handle(no_content_marked))
+        .validate()
+        .unwrap();
+}

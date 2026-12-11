@@ -50,6 +50,11 @@ be skipped.
 - [x] Streaming: `ruse::Body` is the payload for a streamed request and the
   response body for a streamed reply (`Body::from_stream(..).with_length(..)`).
   `Router::handle` takes any `http_body::Body` and returns `Response<Body>`.
+- [x] `HEAD` responses keep their status and headers but `Router::handle`
+  drops the body, as RFC 9110 requires; a `Content-Length` is kept only if
+  an encoder set one. Typed request headers decode a list from one
+  comma-separated line or several lines, and a non-UTF-8 value is a `400`
+  `headers` decode error.
 - [x] `Sse<T, E>`: items are `T`, `Event<T>` or `Result<_, E>`; a failure is a
   final `ruse/failure` event. Streams are rejected in errors and on `HEAD`.
 - [x] WebSockets: `response::SwitchingProtocols<WebSocket<In, Out, C = Json>>`,
@@ -59,7 +64,8 @@ be skipped.
   `WebSocketPair` in `ruse-workers`). Non-handshakes get `426`.
 - [x] OpenAPI: one content entry per media type, binary schemas for bytes and
   files, `x-ruse-stream` for SSE and byte streams, `x-ruse-websocket` on `101`,
-  and documented `413`/`415`/`426`.
+  `413` only when a payload has a size limit, `415` only when the payload
+  constrains its media type, and `426`.
 - [x] `OneOf<(A, B, ..)>`: payloads of different types and encodings in one
   endpoint. The content type picks one and the handler gets a positional
   enum (`one_of::Two`, `Three`, `Four`). Alternatives can't share a content
@@ -78,8 +84,10 @@ be skipped.
   - `ResponseExt` adds extra headers and `Set-Cookie` to either union, on
     declared and raw responses alike.
 - [x] Cookies: there's no `.cookies()` option, same as Effect.
-  `req.cookie(name)` reads a raw cookie, and `ResponseExt::set_cookie` sets
-  one with `ruse::Cookie`. Validated cookies go through `ApiKey` cookie
+  `req.cookie(name)` reads a raw cookie, unquoting and percent-decoding it so
+  a value set with `ruse::Cookie` round-trips, and
+  `ResponseExt::set_cookie` sets one with `ruse::Cookie`. `SameSite::None`
+  adds `Secure` automatically. Validated cookies go through `ApiKey` cookie
   security, which stays in the deferred security section (§5).
 
 ## 2. Errors
@@ -93,7 +101,10 @@ be skipped.
 
   Each one has a `::no_content()` declaration, and `Response::no_content()`
   marks any `B: Default` body bodyless. The response is just the status, with
-  no body or content type, and OpenAPI omits `content`.
+  no body or content type, and OpenAPI omits `content`. A `204` or `304`
+  response must have a `()` body unless it is a `no_content` declaration;
+  validation rejects the rest, and a `204`/`304` decode-error replacement is
+  sent with no body and no content type.
 - [x] `.on_decode_error::<T>()` replaces the default `400 DecodeError` at
   endpoint, group or router scope, for example with a `422 ValidationError`.
   A router default also reaches endpoints added before it. The most specific
@@ -127,7 +138,9 @@ be skipped.
 - [x] `Router::fallback(handler)`: answers unmatched paths instead of the
   `404` (`405` is unchanged) and stays out of OpenAPI. A nested router's
   fallback applies under its prefix, a merged one at its root, and the
-  longest prefix wins. Two fallbacks at the same prefix fail validation.
+  longest prefix wins. The prefix is matched segment by segment, so it may
+  declare `:params` like the routes under it. Two fallbacks at the same
+  prefix fail validation.
 - [x] `State<T>`: `Router::state` and `Group::state` register a cloneable
   value by type, and `Endpoint::handle_state` (or `handle_raw_state`) takes
   `State<S>` before the request. The most specific scope wins: group, merged
@@ -186,6 +199,12 @@ be skipped.
   `ruse_openapi::Error`. `Transform(fn(&mut serde_json::Value))` runs after
   the overrides, at the same three scopes. Every override or transform at a
   scope runs, in annotation order, from least to most specific.
+- [x] Request parts and request bodies use the serde *deserialize* shape and
+  response bodies and headers the *serialize* shape, so a field with
+  `skip_serializing_if` stays required as input. A type whose two shapes
+  differ becomes `<name>_Serialize` / `<name>_Deserialize` when both
+  directions use it; a type used in one direction keeps its plain component
+  name.
 - [x] Scalar, with bundled and CDN modes and themes.
 - [x] Swagger UI, with bundled and CDN modes, a syntax-highlighting theme and
   Swagger's own configuration; the CDN assets are pinned and SHA-384 checked.
@@ -202,7 +221,11 @@ be skipped.
 - [x] `ruse-client`: `ReqwestTransport` and `client(base_url)`, with buffered
   request and response bodies on `wasm32` where `fetch` needs them.
 - [x] `ENDPOINT.url(&path, &query)` builds typed relative URLs with the
-  client's path and query encoding.
+  client's path and query encoding; `try_url` reports a value it can't
+  encode, and `.`/`..` path segments are escaped as `%2E`/`%2E%2E`.
+- [x] The client decodes a bodyless response (`204`, `304`, `no_content` or
+  any `HEAD` response) from its typed headers, building the body value from
+  `()` or the `no_content` default rather than decoding a body.
 - [x] `ruse::test::client(router)`: a typed in-memory client that panics on
   an invalid router. `Responses` and `Errors` gain
   `get/take/is::<T, _>()` for their declared types.
@@ -213,6 +236,12 @@ be skipped.
   of every response, error and decode error. Multipart, streams, SSE,
   WebSockets, `OneOf` and XML/custom codecs are omitted with a generated note;
   `OpenAPI::Exclude` doesn't affect it.
+- **Known gaps**
+  - An empty `Vec` in a query or form is sent as no key and needs
+    `#[serde(default)]` on the field.
+  - The TypeScript client types an undeclared `on_decode_error` replacement
+    while the Rust client reports it as `Unexpected`.
+  - The client buffers response bodies without a size limit.
 
 ## 8. Runtime and platforms
 - [x] `.uninterruptible()`: `Endpoint::uninterruptible()` (const) and

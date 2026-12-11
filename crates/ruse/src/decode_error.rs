@@ -26,7 +26,8 @@ use crate::{
 /// Build one with [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error)
 /// or [`Router::on_decode_error`](crate::Router::on_decode_error). The type
 /// `T` is converted from the [`DecodeError`] and encoded as JSON with its
-/// own [`HttpStatus`] status.
+/// own [`HttpStatus`] status. A `204` or `304` status is sent with no body and
+/// no content type.
 ///
 /// The metadata is available for exporters such as `ruse-openapi` through
 /// [`DecodeErrorResponse::status`], [`DecodeErrorResponse::body`] and
@@ -83,12 +84,19 @@ impl DecodeErrorResponse {
 }
 
 /// Encodes a replacement value as JSON.
+///
+/// A `204` or `304` status is sent with no body and no content type, matching
+/// [`DecodeErrorResponse::has_body`] and what exporters document.
 fn encode_value<T>(error: &DecodeError) -> HttpResponse<crate::Body>
 where
     T: From<DecodeError> + Serialize + HttpStatus + 'static,
 {
     let value = T::from(error.clone());
-    if let Ok(body) = codec::to_json(&value) {
+    if matches!(T::STATUS, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED) {
+        let mut response = HttpResponse::new(crate::Body::empty());
+        *response.status_mut() = T::STATUS;
+        response
+    } else if let Ok(body) = codec::to_json(&value) {
         let mut response = HttpResponse::new(crate::Body::from(body));
         *response.status_mut() = T::STATUS;
         response.headers_mut().insert(

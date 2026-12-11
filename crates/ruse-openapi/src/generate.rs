@@ -9,6 +9,7 @@ use ruse::{
 use serde_json::{Map, Value, json};
 use specta::Types;
 use specta_jsonschema::{JsonSchema, SchemaVersion};
+use specta_serde::Phase;
 
 use crate::{
     Error, Spec,
@@ -66,12 +67,21 @@ impl Info {
 /// nested router, document that operation.
 ///
 /// Endpoints annotated [`OpenAPI::Exclude(true)`](crate::OpenAPI) are left out, but
-/// are still validated and routed.
+/// are still validated and routed. Their types are not collected either, so an
+/// excluded endpoint cannot affect the document.
+///
+/// Request parts and payloads are documented with the shape serde
+/// *deserializes*, and response bodies and headers with the shape it
+/// *serializes*. When a type's two shapes differ it appears as
+/// `<name>_Serialize` / `<name>_Deserialize` components; if only one
+/// direction is used, that component keeps the type's name. This is the naming
+/// `specta-serde` produces for a split type.
 ///
 /// # Errors
 ///
 /// Fails if the router is invalid, if two types want the same component name,
-/// or if a type cannot be represented as JSON Schema.
+/// if two endpoints document the same operation, if the license is invalid, or
+/// if a type cannot be represented as JSON Schema.
 pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     let Info { title, version } = info;
     router.validate()?;
@@ -83,7 +93,7 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
         .unwrap_or(&[]);
 
     let mut types = Types::default();
-    for endpoint in router.endpoints() {
+    for endpoint in included_endpoints(router) {
         register_types(endpoint, &mut types, router.on_decode_error_for(endpoint));
     }
     for schema in additional {
@@ -91,11 +101,16 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     }
 
     // Serde renames (`#[serde(rename)]`, `rename_all`, `skip`, ...) only reach
-    // the schema once they have been applied to the type graph.
-    let types = types.format(&specta_serde::Format).map_err(Error::Format)?;
+    // the schema once they have been applied to the type graph. `PhasesFormat`
+    // keeps the two wire directions apart, so a field that is only omitted
+    // when serializing stays required when it is deserialized.
+    let types = schema::normalize_generic_arguments(types)
+        .format(&specta_serde::PhasesFormat)
+        .map_err(Error::Format)?;
     check_duplicate_names(&types)?;
 
     let definitions = definitions(&types)?;
+    let twins = phase_twins(&definitions);
     let mut components = components(definitions)?;
     if types.iter_sorted().any(|declaration| {
         declaration.name == FILE_COMPONENT && declaration.module_path.starts_with("ruse::multipart")
@@ -107,29 +122,28 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     // root has to reference them for them to stay in the document.
     let mut additional_roots = BTreeSet::new();
     for schema in additional {
-        let name =
-            schema::component_for(*schema, &types).ok_or_else(|| Error::UnsupportedType {
+        let name = schema::component_for(*schema, &types, Phase::Serialize).ok_or_else(|| {
+            Error::UnsupportedType {
                 message: String::from(
                     "an AdditionalSchemas entry is not a named type, so it has no component",
                 ),
-            })?;
+            }
+        })?;
         additional_roots.insert(name);
     }
 
-    let mut paths: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
-    for endpoint in router.endpoints() {
-        if is_excluded(endpoint) {
-            continue;
-        }
-        let operation = operation(endpoint, router.on_decode_error_for(endpoint), &types)?;
-        paths
-            .entry(openapi_path(endpoint.path()))
-            .or_default()
-            .insert(method_key(endpoint.method()), operation);
-    }
+    let mut paths = document_paths(router, &types)?;
 
     let tags = document_tags(router)?;
-    let schemas = prune_components(components, &paths, &additional_roots);
+    let mut schemas = prune_components(components, &paths, &additional_roots);
+    let aliases = collapse_phase_twins(&mut schemas, &twins);
+    if !aliases.is_empty() {
+        for operation in paths.values_mut() {
+            for value in operation.values_mut() {
+                rename_component_refs(value, &aliases);
+            }
+        }
+    }
 
     let mut info_value = Map::new();
     info_value.insert("title".into(), Value::String(title));
@@ -150,7 +164,7 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
         .get::<keys::License>()
         .and_then(Annotation::as_value::<License>)
     {
-        info_value.insert("license".into(), license_value(license));
+        info_value.insert("license".into(), license_value(license)?);
     }
 
     let mut document = json!({
@@ -187,15 +201,33 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     Ok(Spec::new(document))
 }
 
+/// Every documented operation, keyed by `OpenAPI` path and method.
+///
+/// Two endpoints that document the same path and method would collide in the
+/// path item, so the second is an error rather than replacing the first.
+fn document_paths(
+    router: &Router,
+    types: &Types,
+) -> Result<BTreeMap<String, Map<String, Value>>, Error> {
+    let mut paths: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    for endpoint in included_endpoints(router) {
+        let path = openapi_path(endpoint.path());
+        let method = method_key(endpoint.method());
+        let operation = operation(endpoint, router.on_decode_error_for(endpoint), types)?;
+        let path_item = paths.entry(path.clone()).or_default();
+        if path_item.insert(method.clone(), operation).is_some() {
+            return Err(Error::DuplicateOperation { path, method });
+        }
+    }
+    Ok(paths)
+}
+
 /// Every group that documents an included operation, in first appearance
 /// order, with the group's own description, external docs and overrides.
 fn document_tags(router: &Router) -> Result<Vec<Value>, Error> {
     let mut tags: Vec<Value> = Vec::new();
     let mut names: Vec<&str> = Vec::new();
-    for endpoint in router.endpoints() {
-        if is_excluded(endpoint) {
-            continue;
-        }
+    for endpoint in included_endpoints(router) {
         let Some(group) = endpoint.group() else {
             continue;
         };
@@ -236,7 +268,14 @@ fn tag_value(group: &GroupInfo) -> Result<Value, Error> {
     Ok(tag)
 }
 
-fn license_value(license: &License) -> Value {
+fn license_value(license: &License) -> Result<Value, Error> {
+    if license.identifier.is_some() && license.url.is_some() {
+        return Err(Error::License {
+            message: String::from(
+                "`License::identifier` and `License::url` are mutually exclusive in OpenAPI 3.1",
+            ),
+        });
+    }
     let mut value = Map::new();
     value.insert("name".into(), Value::String(license.name.into()));
     if let Some(identifier) = license.identifier {
@@ -245,7 +284,7 @@ fn license_value(license: &License) -> Value {
     if let Some(url) = license.url {
         value.insert("url".into(), Value::String(url.into()));
     }
-    Value::Object(value)
+    Ok(Value::Object(value))
 }
 
 fn server_value(server: &Server) -> Value {
@@ -364,18 +403,24 @@ fn binary_schema() -> Value {
 }
 
 /// The schema of one media type of a body.
-fn media_schema(body: BodyMeta, format: Format, types: &Types) -> Result<Value, Error> {
+fn media_schema(
+    body: BodyMeta,
+    format: Format,
+    types: &Types,
+    phase: Phase,
+) -> Result<Value, Error> {
     match (format, body.schema()) {
         (Format::Binary, _) | (_, None) => Ok(binary_schema()),
         (Format::Text, _) => Ok(json!({"type": "string"})),
         (Format::Structured, Some(schema)) => {
-            schema::schema_for(&schema::data_type_of(schema), types)
+            let dt = schema::select_phase(&schema::data_type_of(schema), types, phase);
+            schema::schema_for(&dt, types)
         }
     }
 }
 
 /// The `content` map of a body: one entry per media type.
-fn content(body: BodyMeta, types: &Types) -> Result<Value, Error> {
+fn content(body: BodyMeta, types: &Types, phase: Phase) -> Result<Value, Error> {
     let mut content = Map::new();
     for media in body.media() {
         let mut entry = Map::new();
@@ -384,21 +429,20 @@ fn content(body: BodyMeta, types: &Types) -> Result<Value, Error> {
             let mut stream = Map::new();
             stream.insert("encoding".into(), Value::String("sse".into()));
             if let Some(schema) = body.schema() {
-                stream.insert(
-                    "data".into(),
-                    schema::schema_for(&schema::data_type_of(schema), types)?,
-                );
+                let dt = schema::select_phase(&schema::data_type_of(schema), types, phase);
+                stream.insert("data".into(), schema::schema_for(&dt, types)?);
             }
             if let Some(failure) = failure {
                 stream.insert("failureEvent".into(), Value::String(FAILURE_EVENT.into()));
-                stream.insert(
-                    "failure".into(),
-                    schema::schema_for(&schema::data_type_of(failure), types)?,
-                );
+                let dt = schema::select_phase(&schema::data_type_of(failure), types, phase);
+                stream.insert("failure".into(), schema::schema_for(&dt, types)?);
             }
             entry.insert("x-ruse-stream".into(), Value::Object(stream));
         } else {
-            entry.insert("schema".into(), media_schema(body, media.format(), types)?);
+            entry.insert(
+                "schema".into(),
+                media_schema(body, media.format(), types, phase)?,
+            );
         }
         if matches!(body.kind(), BodyKind::Stream) {
             entry.insert("x-ruse-stream".into(), json!({"encoding": "bytes"}));
@@ -527,6 +571,130 @@ fn is_excluded(endpoint: &ErasedEndpoint) -> bool {
         .unwrap_or(false)
 }
 
+/// The endpoints the document describes, in router order.
+///
+/// An excluded endpoint never reaches type collection or the operations, so it
+/// cannot change the document at all.
+fn included_endpoints(router: &Router) -> impl Iterator<Item = &ErasedEndpoint> {
+    router
+        .endpoints()
+        .iter()
+        .filter(|endpoint| !is_excluded(endpoint))
+}
+
+/// The definition keys `specta-serde` produced for a type split by wire
+/// direction, mapped to the key it split from.
+///
+/// A split declaration is named `<base>_Serialize` / `<base>_Deserialize`,
+/// and a generic instantiation appends `<arguments>` after the name.
+fn phase_twins(definitions: &Map<String, Value>) -> BTreeMap<String, (String, String)> {
+    let keys = definitions
+        .keys()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let mut twins = BTreeMap::new();
+    for key in &keys {
+        let Some((base, deserialize)) = phase_key_pair(key) else {
+            continue;
+        };
+        if keys.contains(deserialize.as_str()) {
+            twins.insert(base, (key.to_string(), deserialize));
+        }
+    }
+    twins
+}
+
+/// Splits a `_Serialize` definition key into its base and `_Deserialize`
+/// sibling.
+fn phase_key_pair(key: &str) -> Option<(String, String)> {
+    let (head, arguments) = match key.split_once('<') {
+        Some((head, _)) => (head, &key[head.len()..]),
+        None => (key, ""),
+    };
+    let base = head.strip_suffix("_Serialize")?;
+    Some((
+        format!("{base}{arguments}"),
+        format!("{base}_Deserialize{arguments}"),
+    ))
+}
+
+/// Gives a split type its plain name back when only one of its two shapes is
+/// documented, and returns the component renames that did it.
+///
+/// `specta-serde` always splits a type whose serialized and deserialized
+/// shapes differ, but an input-only type only ever documents the deserialize
+/// shape (and an output-only one the serialize shape). Naming that component
+/// `Foo` rather than `Foo_Deserialize` keeps component names stable for the
+/// common case. When both shapes are documented they keep the distinct
+/// `Foo_Serialize` / `Foo_Deserialize` names.
+fn collapse_phase_twins(
+    components: &mut Map<String, Value>,
+    twins: &BTreeMap<String, (String, String)>,
+) -> BTreeMap<String, String> {
+    let mut aliases = BTreeMap::new();
+    for (base, (serialize, deserialize)) in twins {
+        let base = schema::component_name(base);
+        let serialize = schema::component_name(serialize);
+        let deserialize = schema::component_name(deserialize);
+        let kept = match (
+            components.contains_key(&serialize),
+            components.contains_key(&deserialize),
+        ) {
+            (true, false) => Some(serialize),
+            (false, true) => Some(deserialize),
+            (true, true) | (false, false) => None,
+        };
+        let Some(kept) = kept else {
+            continue;
+        };
+        // A shared type already owns the plain name, so its split sibling
+        // keeps the generated name instead of overwriting it.
+        if components.contains_key(&base) {
+            continue;
+        }
+        if let Some(mut component) = components.remove(&kept) {
+            // The schema's title repeats the declaration name, so it gets the
+            // plain name too.
+            if let Some(Value::String(title)) = component.get_mut("title")
+                && *title == kept
+            {
+                title.clone_from(&base);
+            }
+            components.insert(base.clone(), component);
+            aliases.insert(kept, base);
+        }
+    }
+    if !aliases.is_empty() {
+        for component in components.values_mut() {
+            rename_component_refs(component, &aliases);
+        }
+    }
+    aliases
+}
+
+/// Rewrites `components.schemas` references through `aliases`.
+fn rename_component_refs(value: &mut Value, aliases: &BTreeMap<String, String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(reference)) = map.get_mut("$ref")
+                && let Some(name) = reference.strip_prefix(REF_PREFIX)
+                && let Some(alias) = aliases.get(name)
+            {
+                *reference = format!("{REF_PREFIX}{alias}");
+            }
+            for value in map.values_mut() {
+                rename_component_refs(value, aliases);
+            }
+        }
+        Value::Array(items) => {
+            for value in items {
+                rename_component_refs(value, aliases);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The operation's tags: its group first, then every `OpenAPI::Tags`
 /// annotation from least to most specific, deduplicated.
 fn operation_tags(endpoint: &ErasedEndpoint) -> Vec<String> {
@@ -535,9 +703,12 @@ fn operation_tags(endpoint: &ErasedEndpoint) -> Vec<String> {
         push_tag(&mut tags, group.id());
     }
     for scope in endpoint.annotation_scopes() {
-        if let Some(values) = scope.get::<keys::Tags>().and_then(Annotation::as_strs) {
-            for tag in values {
-                push_tag(&mut tags, tag);
+        // Repeated annotations at one scope all apply, in annotation order.
+        for annotation in scope.get_all::<keys::Tags>() {
+            if let Some(values) = annotation.as_strs() {
+                for tag in values {
+                    push_tag(&mut tags, tag);
+                }
             }
         }
     }
@@ -634,7 +805,8 @@ fn parameters(endpoint: &ErasedEndpoint, types: &Types) -> Result<Vec<Value>, Er
     let mut parameters = Vec::new();
 
     if let Some(body) = input.path() {
-        let fields = schema::struct_fields(&schema::data_type_of(body), types)?;
+        let dt = schema::select_phase(&schema::data_type_of(body), types, Phase::Deserialize);
+        let fields = schema::struct_fields(&dt, types)?;
         for name in endpoint.path_params() {
             let Some(field) = fields
                 .iter()
@@ -648,7 +820,8 @@ fn parameters(endpoint: &ErasedEndpoint, types: &Types) -> Result<Vec<Value>, Er
     }
 
     if let Some(body) = input.query() {
-        for (name, field) in schema::struct_fields(&schema::data_type_of(body), types)? {
+        let dt = schema::select_phase(&schema::data_type_of(body), types, Phase::Deserialize);
+        for (name, field) in schema::struct_fields(&dt, types)? {
             let required = !schema::is_optional(&field);
             let mut parameter = parameter(&name, "query", &field, required, types)?;
             if field
@@ -665,7 +838,8 @@ fn parameters(endpoint: &ErasedEndpoint, types: &Types) -> Result<Vec<Value>, Er
     }
 
     if let Some(body) = input.headers() {
-        for (name, field) in schema::struct_fields(&schema::data_type_of(body), types)? {
+        let dt = schema::select_phase(&schema::data_type_of(body), types, Phase::Deserialize);
+        for (name, field) in schema::struct_fields(&dt, types)? {
             let required = !schema::is_optional(&field);
             parameters.push(parameter(
                 &name.to_ascii_lowercase(),
@@ -715,12 +889,49 @@ fn request_body(part: &PayloadMeta, types: &Types) -> Result<Value, Error> {
     }
     let mut merged = Map::new();
     for body in part.bodies() {
-        if let Value::Object(content) = content(body, types)? {
+        if let Value::Object(content) = content(body, types, Phase::Deserialize)? {
             merged.extend(content);
         }
     }
     request_body.insert("content".into(), Value::Object(merged));
     Ok(Value::Object(request_body))
+}
+
+/// Whether a body accepts a request with any `Content-Type`.
+///
+/// Mirrors `ruse::input::match_media`'s `accepts_anything` rule: a streamed
+/// body, or a body whose media type is binary, is the fallback when no
+/// declared content type matches, so `415` can never be sent. `BodyMeta` does
+/// not expose whether `Payload::content_type` replaced the declared media
+/// type, so an overridden binary body is treated as accepting anything: the
+/// document then omits a `415` the router could send, but never promises one
+/// it can't.
+fn accepts_anything(body: BodyMeta) -> bool {
+    matches!(body.kind(), BodyKind::Stream)
+        || body
+            .media()
+            .next()
+            .is_some_and(|media| media.format() == Format::Binary)
+}
+
+/// Whether the runtime can answer `413 Payload Too Large` for this payload.
+///
+/// A buffered body always has a limit ([`ruse::DEFAULT_MAX_SIZE`] unless
+/// declared). A streamed body only has one when `max_size` is set, and a
+/// streamed multipart is also cut off by its part and field limits.
+fn can_exceed_limit(payload: &PayloadMeta) -> bool {
+    let limits = payload.limits();
+    payload.bodies().any(|body| match body.kind() {
+        BodyKind::Stream => limits.max_size().is_some(),
+        BodyKind::Multipart { streamed: true } => {
+            limits.max_size().is_some()
+                || limits.max_parts().is_some()
+                || limits.max_field_size().is_some()
+                || limits.max_file_size().is_some()
+        }
+        BodyKind::Encoded | BodyKind::Multipart { streamed: false } => true,
+        _ => false,
+    })
 }
 
 fn responses(
@@ -729,7 +940,11 @@ fn responses(
     types: &Types,
 ) -> Result<Value, Error> {
     let payload = endpoint.input().payload();
-    let has_payload = payload.is_some();
+    // Mirror the runtime: `match_media` picks a body for every request when
+    // one of them accepts any content type, and a buffered body always has a
+    // limit.
+    let unsupported = payload.is_some_and(|payload| !payload.bodies().any(accepts_anything));
+    let too_large = payload.is_some_and(|payload| can_exceed_limit(&payload));
     let websocket = endpoint
         .responses()
         .iter()
@@ -740,11 +955,11 @@ fn responses(
             StatusCode::BAD_REQUEST if decode_error.is_none() => {
                 Some("400 is always the DecodeError response, so it cannot also be declared")
             }
-            StatusCode::UNSUPPORTED_MEDIA_TYPE if has_payload => Some(
-                "415 is always the unsupported media type response for an endpoint with a payload",
-            ),
-            StatusCode::PAYLOAD_TOO_LARGE if has_payload => {
-                Some("413 is always the payload too large response for an endpoint with a payload")
+            StatusCode::UNSUPPORTED_MEDIA_TYPE if unsupported => {
+                Some("415 is always the unsupported media type response for this payload")
+            }
+            StatusCode::PAYLOAD_TOO_LARGE if too_large => {
+                Some("413 is always the payload too large response for this payload")
             }
             StatusCode::UPGRADE_REQUIRED if websocket => {
                 Some("426 is always the upgrade required response for a WebSocket endpoint")
@@ -796,18 +1011,22 @@ fn responses(
     }
 
     if let Some(payload) = payload {
-        let accepted = payload
-            .bodies()
-            .flat_map(BodyMeta::media)
-            .map(|media| format!("`{}`", media.content_type()))
-            .collect::<Vec<_>>()
-            .join(" or ");
-        responses.entry("415".into()).or_insert_with(
-            || json!({"description": format!("The request body is not {accepted}.")}),
-        );
-        responses.entry("413".into()).or_insert_with(
-            || json!({"description": "The request body is larger than its limit."}),
-        );
+        if unsupported {
+            let accepted = payload
+                .bodies()
+                .flat_map(BodyMeta::media)
+                .map(|media| format!("`{}`", media.content_type()))
+                .collect::<Vec<_>>()
+                .join(" or ");
+            responses.entry("415".into()).or_insert_with(
+                || json!({"description": format!("The request body is not {accepted}.")}),
+            );
+        }
+        if can_exceed_limit(&payload) {
+            responses.entry("413".into()).or_insert_with(
+                || json!({"description": "The request body is larger than its limit."}),
+            );
+        }
     }
 
     if websocket {
@@ -827,7 +1046,10 @@ fn decode_error_response(replacement: DecodeErrorResponse, types: &Types) -> Res
         Value::String("The request could not be decoded.".into()),
     );
     if replacement.has_body() {
-        response.insert("content".into(), content(replacement.body(), types)?);
+        response.insert(
+            "content".into(),
+            content(replacement.body(), types, Phase::Serialize)?,
+        );
     }
     Ok(Value::Object(response))
 }
@@ -841,7 +1063,8 @@ fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {
 
     let mut header_map = Map::new();
     if let Some(headers) = meta.headers() {
-        for (name, field) in schema::struct_fields(&schema::data_type_of(headers), types)? {
+        let dt = schema::select_phase(&schema::data_type_of(headers), types, Phase::Serialize);
+        for (name, field) in schema::struct_fields(&dt, types)? {
             let mut header = Map::new();
             header.insert("required".into(), Value::Bool(!schema::is_optional(&field)));
             if !field.docs.is_empty() {
@@ -882,18 +1105,15 @@ fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {
             );
         }
         if let Some(incoming) = body.schema() {
-            socket.insert(
-                "incoming".into(),
-                schema::schema_for(&schema::data_type_of(incoming), types)?,
-            );
+            let dt =
+                schema::select_phase(&schema::data_type_of(incoming), types, Phase::Deserialize);
+            socket.insert("incoming".into(), schema::schema_for(&dt, types)?);
         }
-        socket.insert(
-            "outgoing".into(),
-            schema::schema_for(&schema::data_type_of(outgoing), types)?,
-        );
+        let dt = schema::select_phase(&schema::data_type_of(outgoing), types, Phase::Serialize);
+        socket.insert("outgoing".into(), schema::schema_for(&dt, types)?);
         response.insert("x-ruse-websocket".into(), Value::Object(socket));
     } else if meta.has_body() {
-        response.insert("content".into(), content(body, types)?);
+        response.insert("content".into(), content(body, types, Phase::Serialize)?);
     }
 
     Ok(Value::Object(response))

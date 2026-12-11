@@ -20,8 +20,10 @@ pub enum SameSite {
     /// Sent in same-site requests and on top-level cross-site navigation:
     /// `SameSite=Lax`.
     Lax,
-    /// Sent in every request, and must be paired with `Secure`:
-    /// `SameSite=None`.
+    /// Sent in every request: `SameSite=None`.
+    ///
+    /// [`Cookie`] adds `Secure` automatically, because browsers reject
+    /// `SameSite=None` without it.
     None,
 }
 
@@ -137,6 +139,8 @@ impl Cookie {
     }
 
     /// Sets the `Secure` attribute, which sends the cookie over HTTPS only.
+    ///
+    /// [`SameSite::None`] sets it whether or not this is called.
     #[must_use]
     pub fn secure(mut self, secure: bool) -> Self {
         self.secure = secure;
@@ -144,6 +148,9 @@ impl Cookie {
     }
 
     /// Sets the `SameSite` attribute.
+    ///
+    /// [`SameSite::None`] also adds `Secure`, because browsers reject
+    /// `SameSite=None` without it.
     #[must_use]
     pub fn same_site(mut self, same_site: SameSite) -> Self {
         self.same_site = Some(same_site);
@@ -178,7 +185,7 @@ impl fmt::Display for Cookie {
         if let Some(max_age) = self.max_age {
             write!(f, "; Max-Age={}", max_age.as_secs())?;
         }
-        if self.secure {
+        if self.secure || self.same_site == Some(SameSite::None) {
             f.write_str("; Secure")?;
         }
         if self.http_only {
@@ -191,19 +198,32 @@ impl fmt::Display for Cookie {
     }
 }
 
-/// Reads the cookie called `name` from a request's `Cookie` headers.
+/// The request's cookies, with their values percent-decoded.
 ///
 /// A request can carry several `Cookie` headers, and each one lists pairs
-/// separated by `;`. A value in double quotes is unquoted.
-pub(crate) fn find<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+/// separated by `;`. A value in double quotes is unquoted first.
+pub(crate) fn values(headers: &HeaderMap) -> Vec<(String, String)> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.split_once('='))
-        .find(|(key, _)| key.trim() == name)
-        .map(|(_, value)| unquote(value.trim()))
+        .map(|(key, value)| {
+            (
+                key.trim().to_owned(),
+                crate::codec::cookie_decode(unquote(value.trim())),
+            )
+        })
+        .collect()
+}
+
+/// The first cookie called `name`.
+pub(crate) fn find<'a>(cookies: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    cookies
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
 }
 
 fn unquote(value: &str) -> &str {

@@ -6,7 +6,8 @@ use crate::{
     Endpoint,
     body::Body,
     client::{
-        Args, Client, ClientError, Transport, args::ClientPayload, decode, error::RequestError, url,
+        Args, Client, ClientError, Transport, args::ClientPayload, decode, decode::DecodeBodyless,
+        error::RequestError, url,
     },
     input::InputType,
     method::Method,
@@ -42,14 +43,21 @@ where
     /// A response whose body can't be decoded, such as a stream or a
     /// `WebSocket`, fails to compile; use [`call_raw`](Self::call_raw) for
     /// those.
+    ///
+    /// A `HEAD` response never carries a body, so it's decoded as a bodyless
+    /// declaration: the value is `()` or a
+    /// [`no_content`](crate::Response::no_content) default, and the typed
+    /// headers are still decoded from the response. A `HEAD` declaration with
+    /// any other body type can't be recreated and is
+    /// [`ClientError::Decode`].
     pub async fn call<T: Transport>(
         &self,
         client: &Client<T>,
         args: Args<In>,
     ) -> Result<Responses<Out>, ClientError<Errors<Err>>>
     where
-        Out: ResponseSet + DecodeResponses,
-        Err: ResponseSet + DecodeResponses,
+        Out: ResponseSet + DecodeResponses + DecodeBodyless,
+        Err: ResponseSet + DecodeResponses + DecodeBodyless,
     {
         let response = self.send(client, args).await?;
         let (parts, body) = response.into_parts();
@@ -59,6 +67,7 @@ where
             parts.status,
             &parts.headers,
             body,
+            self.method() == Method::Head,
         )
         .await
     }
@@ -79,8 +88,8 @@ where
         args: Args<In>,
     ) -> Result<(Responses<Out>, http::response::Parts), ClientError<Errors<Err>>>
     where
-        Out: ResponseSet + DecodeResponses,
-        Err: ResponseSet + DecodeResponses,
+        Out: ResponseSet + DecodeResponses + DecodeBodyless,
+        Err: ResponseSet + DecodeResponses + DecodeBodyless,
     {
         let response = self.send(client, args).await?;
         let (parts, body) = response.into_parts();
@@ -90,6 +99,7 @@ where
             parts.status,
             &parts.headers,
             body,
+            self.method() == Method::Head,
         )
         .await?;
         Ok((responses, parts))

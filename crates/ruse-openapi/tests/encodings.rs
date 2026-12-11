@@ -1,8 +1,8 @@
 //! How each encoding, stream and upgrade is documented.
 
 use ruse::{
-    Accepts, Body, Endpoint, File, Form, Multipart, MultipartStream, OneOf, Responses, Router, Sse,
-    Text, WebSocket, codec, response,
+    Accepts, Body, Bytes, Endpoint, File, Form, Multipart, MultipartStream, OneOf, Payload,
+    Request, Responses, Router, Sse, StatusCode, Text, WebSocket, codec, response,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -213,4 +213,111 @@ fn a_websocket_documents_its_messages() {
     );
     assert!(responses["101"].get("content").is_none());
     assert!(responses["426"].is_object());
+}
+
+// ---------------------------------------------------------------------------
+// Regression: `413` and `415` were documented from `has_payload` alone. A
+// binary (`Bytes`) or streamed (`Body`) payload accepts any `Content-Type`
+// unless it declares one, so `415` can never be produced; and a streamed
+// payload has no size limit unless one is declared, so `413` can't either.
+// Documenting them also reserved the statuses, rejecting a real error.
+// ---------------------------------------------------------------------------
+
+type BinaryApi = Endpoint<Bytes, (response::Ok<String>,)>;
+type RawApi = Endpoint<Body, (response::Ok<Body>,)>;
+type StreamedUploadApi = Endpoint<MultipartStream<Upload>, (response::Created,)>;
+
+async fn upload_binary(
+    _request: Request<Bytes>,
+) -> ruse::Result<Responses<(response::Ok<String>,)>> {
+    Ok(Responses::new(String::new()))
+}
+
+async fn upload_raw(_request: Request<Body>) -> ruse::Result<Responses<(response::Ok<Body>,)>> {
+    Ok(Responses::new(Body::empty()))
+}
+
+async fn upload_stream(
+    _request: Request<MultipartStream<Upload>>,
+) -> ruse::Result<Responses<(response::Created,)>> {
+    Ok(Responses::new(()))
+}
+
+#[tokio::test]
+async fn a_binary_payload_accepts_any_content_type_and_documents_no_415() {
+    let router = Router::new().with(BinaryApi::post("upload", "/upload").handle(upload_binary));
+    let document = spec_of(&router);
+    let responses = &document["paths"]["/upload"]["post"]["responses"];
+    assert!(
+        responses["415"].is_null(),
+        "the router never answers 415 for this payload: {document}"
+    );
+    assert!(
+        responses["413"].is_object(),
+        "a buffered payload always has a limit: {document}"
+    );
+
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/upload")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    assert_eq!(
+        router.handle(request).await.status(),
+        StatusCode::OK,
+        "a binary payload accepts every content type"
+    );
+}
+
+#[test]
+fn a_streamed_payload_documents_413_only_with_a_limit() {
+    let unlimited = Router::new().with(RawApi::put("raw", "/raw").handle(upload_raw));
+    let document = spec_of(&unlimited);
+    let responses = &document["paths"]["/raw"]["put"]["responses"];
+    assert!(responses["413"].is_null(), "{document}");
+    assert!(responses["415"].is_null(), "{document}");
+
+    let limited = Router::new().with(
+        RawApi::put("raw", "/raw")
+            .payload(Payload::new().max_size(1024))
+            .handle(upload_raw),
+    );
+    let document = spec_of(&limited);
+    assert!(
+        document["paths"]["/raw"]["put"]["responses"]["413"].is_object(),
+        "a limited stream answers 413: {document}"
+    );
+}
+
+#[test]
+fn a_streamed_multipart_documents_413_only_with_a_part_limit() {
+    let unlimited =
+        Router::new().with(StreamedUploadApi::post("upload", "/upload").handle(upload_stream));
+    let document = spec_of(&unlimited);
+    assert!(
+        document["paths"]["/upload"]["post"]["responses"]["413"].is_null(),
+        "{document}"
+    );
+
+    let limited = Router::new().with(
+        StreamedUploadApi::post("upload", "/upload")
+            .payload(Payload::new().max_parts(4))
+            .handle(upload_stream),
+    );
+    let document = spec_of(&limited);
+    assert!(
+        document["paths"]["/upload"]["post"]["responses"]["413"].is_object(),
+        "a part limit answers 413: {document}"
+    );
+    assert!(
+        document["paths"]["/upload"]["post"]["responses"]["415"].is_object(),
+        "a multipart payload only accepts multipart/form-data: {document}"
+    );
+}
+
+fn spec_of(router: &Router) -> Value {
+    ruse_openapi::generate(router, ruse_openapi::Info::new("Encodings", "0.1.0"))
+        .unwrap()
+        .into_value()
 }

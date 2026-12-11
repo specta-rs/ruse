@@ -141,7 +141,8 @@ expression: spec
           }
         },
         "required": [
-          "users"
+          "users",
+          "next_page"
         ],
         "title": "UserPage",
         "type": "object"

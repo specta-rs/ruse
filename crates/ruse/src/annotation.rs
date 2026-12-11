@@ -205,7 +205,8 @@ impl Annotation {
 /// A fixed-capacity list of [`Annotation`]s.
 ///
 /// Annotations are looked up by marker type. Pushing beyond the fixed
-/// capacity of 16 fails at compile time for `const` endpoints.
+/// capacity of 16 panics, with a message naming the limit: at compile time
+/// for a `const` endpoint, and at runtime otherwise.
 #[derive(Clone, Copy)]
 pub struct Annotations {
     items: [Option<Annotation>; CAPACITY],
@@ -220,8 +221,17 @@ impl Annotations {
     };
 
     /// Returns a new list with `annotation` appended.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the list already holds 16 annotations,
+    /// because there is no room for another one.
     #[must_use]
     pub const fn push(self, annotation: Annotation) -> Self {
+        assert!(
+            self.len < CAPACITY,
+            "an item can carry at most 16 annotations"
+        );
         let mut items = self.items;
         items[self.len] = Some(annotation);
         Self {

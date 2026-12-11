@@ -60,7 +60,10 @@ impl OpenAPI {
 
     /// The document's `info.license`.
     ///
-    /// Only a router annotation; `Info` keeps the title and version.
+    /// Only a router annotation; `Info` keeps the title and version. Setting
+    /// both an identifier and a URL is an error from
+    /// [`generate`](crate::generate), because `OpenAPI` 3.1 makes them
+    /// mutually exclusive.
     pub const fn License(value: &'static License) -> Annotation {
         Annotation::value::<keys::License, _>(value)
     }
@@ -161,6 +164,9 @@ impl OpenAPI {
     }
 
     /// The operation's tags.
+    ///
+    /// Every `Tags` annotation at a scope applies; the lists merge in
+    /// annotation order, after the endpoint's group, and are deduplicated.
     pub const fn Tags(value: &'static [&'static str]) -> Annotation {
         Annotation::strs::<keys::Tags>(value)
     }
@@ -168,7 +174,8 @@ impl OpenAPI {
     /// Leaves the endpoint out of the generated document.
     ///
     /// The endpoint is still routed; it just does not appear in the `OpenAPI`
-    /// paths.
+    /// paths. Its types are not collected either, so an excluded endpoint
+    /// cannot affect the document's components.
     pub const fn Exclude(value: bool) -> Annotation {
         Annotation::bool::<keys::Exclude>(value)
     }

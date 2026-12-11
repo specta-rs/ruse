@@ -21,8 +21,12 @@ type JsonEndpointApi = Endpoint<
 /// The request header used to revalidate a cached document.
 #[derive(Deserialize, Type)]
 struct ConditionalHeaders {
+    /// Every `If-None-Match` field line.
+    ///
+    /// RFC 9110 combines repeated field lines into one comma-separated list,
+    /// which is why this is a list rather than one string.
     #[serde(rename = "if-none-match")]
-    if_none_match: Option<String>,
+    if_none_match: Option<Vec<String>>,
 }
 
 /// The headers every document response carries.
@@ -40,7 +44,8 @@ struct EntityHeaders {
 ///
 /// The response carries an `ETag`. A request whose `If-None-Match` matches it
 /// gets `304 Not Modified` with an empty body, so clients that already have the
-/// document do not download it again.
+/// document do not download it again. Every repeated `If-None-Match` field line
+/// is checked, because RFC 9110 combines them into one list.
 pub fn json_endpoint(path: &'static str, spec: Spec) -> ErasedEndpoint {
     let body = Arc::new(spec.into_value());
     let encoded = serde_json::to_vec(body.as_ref()).expect("a Spec is always serializable");
@@ -63,7 +68,11 @@ pub fn json_endpoint(path: &'static str, spec: Spec) -> ErasedEndpoint {
                     .headers
                     .if_none_match
                     .as_deref()
-                    .is_some_and(|value| etag_matches(value, etag.as_str()));
+                    .is_some_and(|values| {
+                        values
+                            .iter()
+                            .any(|value| etag_matches(value, etag.as_str()))
+                    });
                 if matches {
                     return Ok(Responses::new(WithHeaders((), headers)));
                 }

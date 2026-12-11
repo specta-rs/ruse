@@ -18,6 +18,10 @@ pub enum ClientError<E> {
     /// The server answered `400` with its default [`DecodeError`] body, so
     /// the request couldn't be decoded.
     ///
+    /// A declared `400` error wins when its body decodes. When a declared
+    /// `400` error exists but its body doesn't decode, the client tries the
+    /// default `DecodeError` next and reports it here.
+    ///
     /// An endpoint that replaces the decode error with
     /// [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error) gets
     /// its replacement here instead, if the replacement is declared, or

@@ -1,6 +1,6 @@
 use std::{any::Any, borrow::Cow, fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
 
-use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
+use http::{HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
 
 use crate::{
     annotation::{Annotation, Annotations},
@@ -47,6 +47,7 @@ pub struct Request<In: InputType> {
     /// The decoded payload.
     pub payload: <In::Payload as PayloadPart>::Value,
     raw: http::request::Parts,
+    cookies: Vec<(String, String)>,
 }
 
 impl<In: InputType> Request<In> {
@@ -61,10 +62,11 @@ impl<In: InputType> Request<In> {
 
     /// The value of the request's `name` cookie, if it sent one.
     ///
-    /// Cookies aren't an input part. This reads the `Cookie` headers directly;
-    /// a value in double quotes is unquoted.
+    /// Cookies aren't an input part. This reads the `Cookie` headers, unquotes
+    /// a quoted value and percent-decodes it, so a value set with
+    /// [`Cookie`](crate::Cookie) round-trips.
     pub fn cookie(&self, name: &str) -> Option<&str> {
-        cookie::find(&self.raw.headers, name)
+        cookie::find(&self.cookies, name)
     }
 }
 
@@ -90,6 +92,7 @@ pub struct RawRequest<In: InputType> {
     /// The request body, exactly as it arrived.
     pub body: Body,
     raw: http::request::Parts,
+    cookies: Vec<(String, String)>,
 }
 
 impl<In: InputType> RawRequest<In> {
@@ -100,8 +103,11 @@ impl<In: InputType> RawRequest<In> {
     }
 
     /// The value of the request's `name` cookie, if it sent one.
+    ///
+    /// A value in double quotes is unquoted and percent escapes are decoded,
+    /// as for [`Request::cookie`].
     pub fn cookie(&self, name: &str) -> Option<&str> {
-        cookie::find(&self.raw.headers, name)
+        cookie::find(&self.cookies, name)
     }
 }
 
@@ -456,19 +462,6 @@ fn decode_part<T>(result: Result<T, String>, location: DecodeLocation) -> Result
     result.map_err(|message| DecodeError::new(location, message))
 }
 
-/// The request's headers as name/value pairs, for typed headers.
-fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
-    headers
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_owned(),
-                value.to_str().unwrap_or_default().to_owned(),
-            )
-        })
-        .collect()
-}
-
 /// The decoded path, query and headers of an input.
 #[allow(clippy::type_complexity)]
 type DecodedParts<In> = (
@@ -497,15 +490,17 @@ fn decode_parts<In: InputType>(
         codec::from_pairs::<In::Query>(query_pairs),
         DecodeLocation::Query,
     )?;
-    let header_values = if input.headers().is_some() {
-        header_pairs(&parts.headers)
+    let typed_headers = if input.headers().is_some() {
+        decode_part(
+            codec::from_headers::<In::Headers>(&parts.headers),
+            DecodeLocation::Headers,
+        )?
     } else {
-        Vec::new()
+        decode_part(
+            codec::from_pairs::<In::Headers>(Vec::new()),
+            DecodeLocation::Headers,
+        )?
     };
-    let typed_headers = decode_part(
-        codec::from_pairs::<In::Headers>(header_values),
-        DecodeLocation::Headers,
-    )?;
     Ok((path, query, typed_headers))
 }
 
@@ -557,6 +552,7 @@ async fn decode_request<In: InputType>(
         query,
         headers,
         payload,
+        cookies: cookie::values(&parts.headers),
         raw: parts,
     })
 }
@@ -579,6 +575,7 @@ fn decode_raw<In: InputType>(
         query,
         headers,
         body,
+        cookies: cookie::values(&parts.headers),
         raw: parts,
     }))
 }

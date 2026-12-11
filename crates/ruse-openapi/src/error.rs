@@ -38,6 +38,25 @@ pub enum Error {
         /// A human-readable explanation.
         message: String,
     },
+    /// The document's license is not valid `OpenAPI` 3.1.
+    ///
+    /// [`License::identifier`](crate::License) and
+    /// [`License::url`](crate::License) are mutually exclusive, so setting
+    /// both cannot produce a valid document.
+    License {
+        /// A human-readable explanation.
+        message: String,
+    },
+    /// Two endpoints document the same `OpenAPI` path and method.
+    ///
+    /// The second operation would silently replace the first, so generation
+    /// fails instead.
+    DuplicateOperation {
+        /// The `OpenAPI` path, with its parameters as `{name}`.
+        path: String,
+        /// The lower-case HTTP method.
+        method: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -60,6 +79,13 @@ impl fmt::Display for Error {
             Self::Override { message } => {
                 write!(f, "an Override annotation is invalid: {message}")
             }
+            Self::License { message } => {
+                write!(f, "the document's license is invalid: {message}")
+            }
+            Self::DuplicateOperation { path, method } => write!(
+                f,
+                "two endpoints document the same operation: `{method} {path}`"
+            ),
         }
     }
 }
@@ -72,7 +98,9 @@ impl std::error::Error for Error {
             Self::Schema(error) => Some(error),
             Self::DuplicateSchemaName { .. }
             | Self::UnsupportedType { .. }
-            | Self::Override { .. } => None,
+            | Self::Override { .. }
+            | Self::License { .. }
+            | Self::DuplicateOperation { .. } => None,
         }
     }
 }

@@ -53,9 +53,34 @@ struct FormData {
     interests: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 struct Location {
     location: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+struct Health {
+    ok: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+struct Tags {
+    #[serde(rename = "x-tag")]
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+struct MyBadRequest {
+    reason: String,
+}
+
+impl HttpStatus for MyBadRequest {
+    const STATUS: StatusCode = StatusCode::BAD_REQUEST;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+struct VecPath {
+    tag: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -116,6 +141,36 @@ type MapApi = Endpoint<(), response::Ok<Text>>;
 
 type EmptyApi = Endpoint<(), ()>;
 const EMPTY: EmptyApi = Endpoint::get("empty", "/empty");
+
+type HeadApi = Endpoint<(), response::Ok<(), Location>>;
+const HEAD: HeadApi = Endpoint::head("head", "/head");
+
+type HeadBodyApi = Endpoint<(), response::Ok<Text>>;
+const HEAD_BODY: HeadBodyApi = Endpoint::head("headBody", "/head-body");
+
+type NoContentHeadersApi = Endpoint<(), response::NoContent<(), Location>>;
+const NO_CONTENT_HEADERS: NoContentHeadersApi =
+    Endpoint::get("noContentHeaders", "/no-content-headers")
+        .responses(response::NoContent::<(), Location>::new().no_content());
+
+type NotModifiedApi = Endpoint<(), response::NotModified<(), Location>>;
+const NOT_MODIFIED: NotModifiedApi = Endpoint::get("notModified", "/not-modified");
+
+type NoContentDefaultApi = Endpoint<(), response::NoContent<Health, Location>>;
+const NO_CONTENT_DEFAULT: NoContentDefaultApi =
+    Endpoint::get("noContentDefault", "/no-content-default")
+        .responses(response::NoContent::<Health, Location>::new().no_content());
+
+type TagsResponseApi = Endpoint<(), response::Ok<Text, Tags>>;
+const TAGS_RESPONSE: TagsResponseApi = Endpoint::get("tagsResponse", "/tags-response");
+
+type DeclaredBadRequestApi =
+    Endpoint<Json<Health>, response::Ok<Health>, response::Of<MyBadRequest>>;
+const DECLARED_BAD_REQUEST: DeclaredBadRequestApi =
+    Endpoint::post("declaredBadRequest", "/declared-bad-request");
+
+type VecPathApi = Endpoint<Path<VecPath>, response::Ok<Text>>;
+const VEC_PATH: VecPathApi = Endpoint::get("vecPath", "/vec/:tag");
 
 // Handlers ------------------------------------------------------------------
 
@@ -204,6 +259,63 @@ async fn teapot(_: RequestOf<UnexpectedApi>) -> ReplyOf<UnexpectedApi> {
             .body(Body::from("short and stout"))
             .unwrap(),
     ))
+}
+
+async fn head(_: RequestOf<HeadApi>) -> ReplyOf<HeadApi> {
+    Ok(Responses::new(WithHeaders(
+        (),
+        Location {
+            location: "/next".to_owned(),
+        },
+    )))
+}
+
+async fn head_body(_: RequestOf<HeadBodyApi>) -> ReplyOf<HeadBodyApi> {
+    Ok(Responses::new(
+        "a HEAD response never sends this".to_owned(),
+    ))
+}
+
+async fn no_content_headers(_: RequestOf<NoContentHeadersApi>) -> ReplyOf<NoContentHeadersApi> {
+    Ok(Responses::new(WithHeaders(
+        (),
+        Location {
+            location: "/next".to_owned(),
+        },
+    )))
+}
+
+async fn not_modified(_: RequestOf<NotModifiedApi>) -> ReplyOf<NotModifiedApi> {
+    Ok(Responses::new(WithHeaders(
+        (),
+        Location {
+            location: "/next".to_owned(),
+        },
+    )))
+}
+
+async fn no_content_default(_: RequestOf<NoContentDefaultApi>) -> ReplyOf<NoContentDefaultApi> {
+    Ok(Responses::new(WithHeaders(
+        Health { ok: true },
+        Location {
+            location: "/next".to_owned(),
+        },
+    )))
+}
+
+async fn tags_response(_: RequestOf<TagsResponseApi>) -> ReplyOf<TagsResponseApi> {
+    Ok(Responses::new(WithHeaders(
+        "ok".to_owned(),
+        Tags {
+            tags: vec!["a".to_owned(), "b".to_owned()],
+        },
+    )))
+}
+
+async fn declared_bad_request(
+    req: RequestOf<DeclaredBadRequestApi>,
+) -> ReplyOf<DeclaredBadRequestApi> {
+    Ok(Responses::new(req.payload))
 }
 
 // Tests ---------------------------------------------------------------------
@@ -330,6 +442,28 @@ async fn path_parameters_are_percent_encoded() {
         .take::<String, 0>()
         .unwrap();
     assert_eq!(echo, name);
+
+    // A `.` or `..` parameter must stay one literal segment rather than
+    // being resolved as path navigation.
+    for dot in [".", ".."] {
+        let echo = NAME
+            .call(
+                &client,
+                ruse::client::Args::new(
+                    NamePath {
+                        name: dot.to_owned(),
+                    },
+                    (),
+                    (),
+                    NoPayload,
+                ),
+            )
+            .await
+            .unwrap()
+            .take::<String, 0>()
+            .unwrap();
+        assert_eq!(echo, dot);
+    }
 }
 
 #[tokio::test]
@@ -594,4 +728,169 @@ async fn the_three_response_modes_agree() {
     let body = body.collect().await.unwrap();
     let body: User = serde_json::from_slice(&body).unwrap();
     assert_eq!(body.id, 2);
+}
+
+// -- HEAD and bodyless responses -------------------------------------------
+//
+// A response to `HEAD` never has a body (RFC 9110 §9.3.2), so the client must
+// build the declared value like a bodyless declaration instead of decoding an
+// empty body. Bodyless declarations (204, 304 and `no_content`) still have
+// typed headers, and those come from the response rather than `H::default()`.
+
+#[tokio::test]
+async fn a_head_response_is_bodyless_and_keeps_its_typed_headers() {
+    let client = ruse::test::client(Router::new().with(HEAD.handle(head)));
+    let WithHeaders((), location) = HEAD
+        .call(&client, ruse::client::Args::default())
+        .await
+        .unwrap()
+        .take::<WithHeaders<(), Location>, 0>()
+        .unwrap();
+    assert_eq!(location.location, "/next");
+}
+
+#[tokio::test]
+async fn a_head_response_with_a_body_does_not_decode_one() {
+    let client = ruse::test::client(Router::new().with(HEAD_BODY.handle(head_body)));
+    let error = HEAD_BODY
+        .call(&client, ruse::client::Args::default())
+        .await
+        .unwrap_err();
+    // The value of a non-unit body can't be recreated without bytes. The
+    // client must say so rather than reporting a JSON EOF for an empty body.
+    let ClientError::Decode(message) = error else {
+        panic!("expected a decode failure, got {error:?}");
+    };
+    assert!(message.contains("can't be recreated"), "{message}");
+}
+
+#[tokio::test]
+async fn a_no_content_response_keeps_its_typed_headers() {
+    let client =
+        ruse::test::client(Router::new().with(NO_CONTENT_HEADERS.handle(no_content_headers)));
+    let WithHeaders((), location) = NO_CONTENT_HEADERS
+        .call(&client, ruse::client::Args::default())
+        .await
+        .unwrap()
+        .take::<WithHeaders<(), Location>, 0>()
+        .unwrap();
+    assert_eq!(location.location, "/next");
+}
+
+#[tokio::test]
+async fn a_not_modified_response_keeps_its_typed_headers() {
+    let client = ruse::test::client(Router::new().with(NOT_MODIFIED.handle(not_modified)));
+    let WithHeaders((), location) = NOT_MODIFIED
+        .call(&client, ruse::client::Args::default())
+        .await
+        .unwrap()
+        .take::<WithHeaders<(), Location>, 0>()
+        .unwrap();
+    assert_eq!(location.location, "/next");
+}
+
+#[tokio::test]
+async fn a_no_content_body_is_recreated_from_its_default() {
+    let client =
+        ruse::test::client(Router::new().with(NO_CONTENT_DEFAULT.handle(no_content_default)));
+    let WithHeaders(health, location) = NO_CONTENT_DEFAULT
+        .call(&client, ruse::client::Args::default())
+        .await
+        .unwrap()
+        .take::<WithHeaders<Health, Location>, 0>()
+        .unwrap();
+    assert_eq!(health, Health::default());
+    assert_eq!(location.location, "/next");
+}
+
+// -- response header lists --------------------------------------------------
+//
+// The server sends a list header as one line joined with ", ". The client must
+// split it back into elements instead of decoding the whole line as one value.
+
+#[tokio::test]
+async fn a_response_header_list_is_split_into_elements() {
+    let client = ruse::test::client(Router::new().with(TAGS_RESPONSE.handle(tags_response)));
+    let WithHeaders(_, decoded) = TAGS_RESPONSE
+        .call(&client, ruse::client::Args::default())
+        .await
+        .unwrap()
+        .take::<WithHeaders<String, Tags>, 0>()
+        .unwrap();
+    assert_eq!(decoded.tags, ["a".to_owned(), "b".to_owned()]);
+}
+
+// -- a declared 400 error and the default decode error ----------------------
+//
+// `ClientError::DecodeFailed` promises that a `400` carrying the default
+// `DecodeError` body comes back as `DecodeFailed`, even when the endpoint
+// declares a different `400` error whose body doesn't decode.
+
+#[tokio::test]
+async fn a_server_decode_error_wins_over_a_declared_400_error() {
+    let client =
+        ruse::test::client(Router::new().with(DECLARED_BAD_REQUEST.handle(declared_bad_request)))
+            .map_request(|mut request| {
+                *request.body_mut() = Body::from("{");
+                request
+            });
+    let error = DECLARED_BAD_REQUEST
+        .call(
+            &client,
+            ruse::client::Args::new((), (), (), Health { ok: true }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::DecodeFailed(_)),
+        "expected DecodeFailed, got {error:?}"
+    );
+}
+
+// -- the URL builder --------------------------------------------------------
+
+#[test]
+fn dot_path_segments_are_percent_encoded() {
+    let endpoint = Endpoint::<Path<NamePath>>::get("dots", "/names/:name");
+    assert_eq!(
+        endpoint.url(
+            &NamePath {
+                name: ".".to_owned()
+            },
+            &()
+        ),
+        "/names/%2E"
+    );
+    assert_eq!(
+        endpoint.url(
+            &NamePath {
+                name: "..".to_owned()
+            },
+            &()
+        ),
+        "/names/%2E%2E"
+    );
+    // Dots inside a larger segment stay as they are; only navigation is
+    // escaped.
+    assert_eq!(
+        endpoint.url(
+            &NamePath {
+                name: "a.b".to_owned()
+            },
+            &()
+        ),
+        "/names/a.b"
+    );
+}
+
+#[test]
+fn try_url_reports_a_value_it_cannot_encode() {
+    let path = VecPath {
+        tag: vec!["a".to_owned(), "b".to_owned()],
+    };
+    // `url` keeps its `String` signature and documents the empty result;
+    // `try_url` reports the encoding error.
+    assert_eq!(VEC_PATH.url(&path, &()), "");
+    let error = VEC_PATH.try_url(&path, &()).unwrap_err();
+    assert!(error.contains("not a scalar"), "{error}");
 }

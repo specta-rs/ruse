@@ -224,3 +224,67 @@ fn a_declared_replacement_is_not_duplicated() {
         "#/components/schemas/ValidationError"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Regression: a 204/304 `on_decode_error` replacement is bodyless — the
+// document omits `content` — but the encoder still serialized the value and set
+// `Content-Type: application/json`. The response now matches the document.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Type)]
+struct NoContentError;
+
+impl HttpStatus for NoContentError {
+    const STATUS: StatusCode = StatusCode::NO_CONTENT;
+}
+
+impl From<DecodeError> for NoContentError {
+    fn from(_: DecodeError) -> Self {
+        Self
+    }
+}
+
+#[derive(Deserialize, Type)]
+#[allow(dead_code)]
+struct BodylessPayload {
+    name: String,
+}
+
+type JsonApi = Endpoint<Json<BodylessPayload>, (response::Ok<String>,)>;
+
+async fn json_handler(
+    _request: Request<Json<BodylessPayload>>,
+) -> ruse::Result<Responses<(response::Ok<String>,)>> {
+    Ok(Responses::new(String::new()))
+}
+
+#[tokio::test]
+async fn a_bodyless_decode_error_replacement_is_served_bodyless() {
+    let router = Router::new().with(
+        JsonApi::post("post", "/post")
+            .on_decode_error::<NoContentError>()
+            .handle(json_handler),
+    );
+    let spec = spec(&router);
+    let response = &spec["paths"]["/post"]["post"]["responses"]["204"];
+    assert!(response.is_object(), "{spec}");
+    assert!(response["content"].is_null(), "{response}");
+
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/post")
+        .header("content-type", "application/json")
+        .body(ruse::Body::from("not json"))
+        .unwrap();
+    let response = router.handle(request).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(
+        response.headers().get("content-type").is_none(),
+        "a bodyless response carries a content type: {:?}",
+        response.headers()
+    );
+    assert!(
+        response.into_body().collect().await.unwrap().is_empty(),
+        "a bodyless response carries a body"
+    );
+}

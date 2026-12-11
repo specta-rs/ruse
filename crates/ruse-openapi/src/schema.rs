@@ -15,6 +15,7 @@ use specta::{
         DataType, Field, Fields, NamedReference, NamedReferenceType, Primitive, Reference, Struct,
     },
 };
+use specta_serde::{Phase, select_phase_datatype};
 
 use crate::Error;
 
@@ -50,6 +51,154 @@ impl Format for AsIs {
 /// it was collected in.
 pub(crate) fn data_type_of(schema: Schema) -> DataType {
     schema.data_type(&mut Types::default())
+}
+
+/// The directional shape of `dt` for `phase`.
+///
+/// Request parts and payloads are decoded, so they use
+/// [`Phase::Deserialize`]; response bodies and headers are encoded, so they
+/// use [`Phase::Serialize`]. When a type's two shapes differ,
+/// `specta-serde` splits it into `<name>_Serialize` and
+/// `<name>_Deserialize` declarations and this resolves a reference to the
+/// matching one.
+pub(crate) fn select_phase(dt: &DataType, types: &Types, phase: Phase) -> DataType {
+    select_phase_datatype(dt, types, phase)
+}
+
+/// Rewrites every inline type used as a generic argument to the datatype it
+/// inlines.
+///
+/// A standard wrapper such as `Vec<Item>` used as a generic argument is a
+/// named reference whose payload is [`NamedReferenceType::Inline`]. Definition
+/// keys name a reference by its declaration, so `Env<Vec<Item>>` and
+/// `Env<Vec<String>>` would both key as `Env<Vec>` and collide. Unwrapping
+/// the argument makes the key name what it contains instead, matching
+/// [`datatype_key`].
+pub(crate) fn normalize_generic_arguments(types: Types) -> Types {
+    types
+        .map_roots(|mut dt| {
+            normalize_datatype(&mut dt);
+            dt
+        })
+        .map(|mut declaration| {
+            if let Some(ty) = declaration.ty.as_mut() {
+                normalize_datatype(ty);
+            }
+            for generic in declaration.generics.to_mut() {
+                if let Some(default) = generic.default.as_mut() {
+                    normalize_datatype(default);
+                }
+            }
+            declaration
+        })
+}
+
+/// Applies [`normalize_generic_arguments`] to one datatype, everywhere it can
+/// appear.
+fn normalize_datatype(dt: &mut DataType) {
+    match dt {
+        DataType::Primitive(_) | DataType::Generic(_) => {}
+        DataType::List(list) => normalize_datatype(&mut list.ty),
+        DataType::Map(map) => {
+            normalize_datatype(map.key_ty_mut());
+            normalize_datatype(map.value_ty_mut());
+        }
+        DataType::Struct(strct) => normalize_fields(&mut strct.fields),
+        DataType::Enum(enm) => {
+            for (_, variant) in &mut enm.variants {
+                normalize_fields(&mut variant.fields);
+            }
+        }
+        DataType::Tuple(tuple) => {
+            for element in &mut tuple.elements {
+                normalize_datatype(element);
+            }
+        }
+        DataType::Nullable(inner) => normalize_datatype(inner),
+        DataType::Intersection(parts) => {
+            for part in parts {
+                normalize_datatype(part);
+            }
+        }
+        DataType::Reference(reference) => normalize_reference(reference),
+    }
+}
+
+fn normalize_reference(reference: &mut Reference) {
+    match reference {
+        Reference::Named(reference) => match &mut reference.inner {
+            NamedReferenceType::Reference { generics, .. } => {
+                for (_, argument) in generics {
+                    normalize_argument(argument);
+                }
+            }
+            NamedReferenceType::Inline { dt, .. } => normalize_datatype(dt),
+            NamedReferenceType::Recursive(_) => {}
+        },
+        Reference::Opaque(_) => {}
+    }
+}
+
+/// Unwraps an inline type in a generic argument and normalises its payload.
+///
+/// It recurses through containers and further inline references so the whole
+/// argument is named by its shape, not by any wrapper's name.
+fn normalize_argument(dt: &mut DataType) {
+    while let DataType::Reference(Reference::Named(reference)) = dt {
+        let inlined = match &reference.inner {
+            NamedReferenceType::Inline { dt, .. } => (**dt).clone(),
+            _ => break,
+        };
+        *dt = inlined;
+    }
+    match dt {
+        DataType::Primitive(_) | DataType::Generic(_) => {}
+        DataType::List(list) => normalize_argument(&mut list.ty),
+        DataType::Map(map) => {
+            normalize_argument(map.key_ty_mut());
+            normalize_argument(map.value_ty_mut());
+        }
+        DataType::Struct(strct) => normalize_fields(&mut strct.fields),
+        DataType::Enum(enm) => {
+            for (_, variant) in &mut enm.variants {
+                normalize_fields(&mut variant.fields);
+            }
+        }
+        DataType::Tuple(tuple) => {
+            for element in &mut tuple.elements {
+                normalize_argument(element);
+            }
+        }
+        DataType::Nullable(inner) => normalize_argument(inner),
+        DataType::Intersection(parts) => {
+            for part in parts {
+                normalize_argument(part);
+            }
+        }
+        DataType::Reference(reference) => normalize_reference(reference),
+    }
+}
+
+fn normalize_fields(fields: &mut Fields) {
+    match fields {
+        Fields::Named(named) => {
+            for (_, field) in &mut named.fields {
+                normalize_field(field);
+            }
+        }
+        Fields::Unnamed(unnamed) => {
+            for field in &mut unnamed.fields {
+                normalize_field(field);
+            }
+        }
+        Fields::Unit => {}
+    }
+}
+
+fn normalize_field(field: &mut Field) {
+    if let Some(ty) = field.ty.as_mut() {
+        normalize_datatype(ty);
+    }
 }
 
 /// The field list of a flat struct, following named references.
@@ -253,34 +402,40 @@ fn primitive_schema(primitive: &Primitive) -> Value {
 ///
 /// An inline type has no component, which is why `AdditionalSchemas` only
 /// accepts named types.
-pub(crate) fn component_for(schema: Schema, types: &Types) -> Option<String> {
-    match data_type_of(schema) {
-        DataType::Reference(Reference::Named(reference)) => {
-            reference_key(types, &reference).map(|key| component_name(&key))
-        }
+pub(crate) fn component_for(schema: Schema, types: &Types, phase: Phase) -> Option<String> {
+    let dt = select_phase(&data_type_of(schema), types, phase);
+    match &dt {
+        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+            NamedReferenceType::Reference { .. } => {
+                reference_key(types, reference).map(|key| component_name(&key))
+            }
+            // An inline or recursive type has no component.
+            NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => None,
+        },
         _ => None,
     }
 }
 
 /// The name a named reference gets in `components.schemas`.
 fn reference_key(types: &Types, reference: &NamedReference) -> Option<String> {
+    let NamedReferenceType::Reference { generics, .. } = &reference.inner else {
+        return None;
+    };
     let declaration = types.get(reference)?;
-    match &reference.inner {
-        NamedReferenceType::Reference { generics, .. } if !generics.is_empty() => {
-            let arguments = declaration
-                .generics
-                .iter()
-                .filter_map(|parameter| {
-                    generics
-                        .iter()
-                        .find(|(generic, _)| generic.name().as_ref() == parameter.name.as_ref())
-                })
-                .map(|(_, dt)| datatype_key(types, dt))
-                .collect::<Vec<_>>();
-            Some(format!("{}<{}>", declaration.name, arguments.join(", ")))
-        }
-        _ => Some(declaration.name.to_string()),
+    if generics.is_empty() {
+        return Some(declaration.name.to_string());
     }
+    let arguments = declaration
+        .generics
+        .iter()
+        .filter_map(|parameter| {
+            generics
+                .iter()
+                .find(|(generic, _)| generic.name().as_ref() == parameter.name.as_ref())
+        })
+        .map(|(_, dt)| datatype_key(types, dt))
+        .collect::<Vec<_>>();
+    Some(format!("{}<{}>", declaration.name, arguments.join(", ")))
 }
 
 /// Mirrors `specta-jsonschema`'s key for a generic instantiation.
@@ -304,9 +459,13 @@ fn datatype_key(types: &Types, dt: &DataType) -> String {
                 .collect::<Vec<_>>()
                 .join("_")
         ),
-        DataType::Reference(Reference::Named(reference)) => {
-            reference_key(types, reference).unwrap_or_else(|| "Reference".into())
-        }
+        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+            // An inline wrapper names its declaration ("Vec"), not its
+            // argument, so recurse into the payload the way a definition key
+            // names it.
+            NamedReferenceType::Inline { dt, .. } => datatype_key(types, dt),
+            _ => reference_key(types, reference).unwrap_or_else(|| "Reference".into()),
+        },
         DataType::Reference(Reference::Opaque(reference)) => reference.type_name().to_string(),
         other => format!("{other:?}"),
     }

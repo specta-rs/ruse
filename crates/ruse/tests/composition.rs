@@ -507,6 +507,32 @@ async fn a_fallback_serves_unmatched_paths() {
 }
 
 #[tokio::test]
+async fn a_nested_fallback_under_a_parametrised_prefix_is_reached() {
+    // Regression: a fallback's prefix was compared as a literal string, so a
+    // prefix declaring `:params` like `/org/:org` never matched a real path.
+    // The scope is now matched segment by segment, like the routes under it.
+    let inner = Router::new().fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "inner") });
+    let router = Router::new().nest("/org/:org", inner);
+
+    assert_eq!(
+        send(&router, "GET", "/org/acme/missing", &[], b"")
+            .await
+            .text(),
+        "inner"
+    );
+    assert_eq!(
+        send(&router, "GET", "/org/acme", &[], b"").await.text(),
+        "inner",
+        "the prefix itself is under the fallback"
+    );
+    assert_eq!(
+        send(&router, "GET", "/org", &[], b"").await.status,
+        StatusCode::NOT_FOUND,
+        "a shorter path is outside the prefix"
+    );
+}
+
+#[tokio::test]
 async fn a_nested_fallback_is_scoped_to_its_prefix() {
     let inner = Router::new()
         .with(Endpoint::<()>::get("inner", "/inner").handle(unit))

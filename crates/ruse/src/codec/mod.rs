@@ -29,7 +29,9 @@ use crate::{
 
 #[cfg(feature = "multipart")]
 pub(crate) use pairs::Strings;
-pub(crate) use pairs::{from_pairs, header_pairs, parse_query, path_decode};
+pub(crate) use pairs::{
+    cookie_decode, from_headers, from_pairs, header_pairs, parse_query, path_decode,
+};
 
 /// Where a request part failed to decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

@@ -1,6 +1,6 @@
 //! Router matching and runtime behaviour, driven directly with `http` values.
 
-use http::{HeaderMap, Request as HttpRequest, StatusCode};
+use http::{HeaderMap, HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode};
 use ruse::{
     Annotation, Body, Bytes, DecodeError, DecodeLocation, Endpoint, Errors, Headers, HttpStatus,
     Json, Path, Payload, Query, ReplyOf, Request, RequestOf, Response, Responses, Result, Router,
@@ -37,7 +37,7 @@ struct CreateUser {
     name: String,
 }
 
-#[derive(Serialize, Deserialize, Type)]
+#[derive(Serialize, Deserialize, Type, Default)]
 struct User {
     id: u32,
     name: String,
@@ -139,8 +139,11 @@ const BYTES: Endpoint<(), (response::Ok<Bytes<String>>,)> = Endpoint::get("bytes
 
 const TEAPOT: Endpoint<(), (Response<ImATeapot, Teapot>,)> = Endpoint::get("teapot", "/teapot");
 
+// A bodyless status must be a `no_content` declaration or carry `()`, so the
+// value is dropped deliberately rather than silently.
 const NO_CONTENT_BODY: Endpoint<(), (response::NoContent<User>,)> =
-    Endpoint::get("noContentBody", "/no-content");
+    Endpoint::get("noContentBody", "/no-content")
+        .responses((response::NoContent::<User>::new().no_content(),));
 
 async fn get_user(
     req: Request<GetUserIn>,
@@ -779,4 +782,197 @@ fn metadata_comes_from_the_types() {
             (StatusCode::UNAUTHORIZED, false)
         ]
     );
+}
+
+// Path parameters, typed headers and `HEAD` --------------------------------
+
+#[derive(Deserialize, Type)]
+struct NamePath {
+    name: String,
+}
+
+async fn name(req: Request<Path<NamePath>>) -> Result<Responses<(response::Ok<String>,)>> {
+    Ok(Responses::new(req.path.name))
+}
+
+// Regression: `codec::percent_decode` sliced the `&str` at a byte index, which
+// panicked when a multi-byte character followed a `%`. It works on bytes now,
+// and an invalid escape stays literal.
+#[tokio::test]
+async fn an_invalid_percent_escape_stays_literal_in_a_path() {
+    let router = Router::new().with(
+        Endpoint::<Path<NamePath>, (response::Ok<String>,)>::get("name", "/names/:name")
+            .handle(name),
+    );
+    let reply = send(&router, "GET", "/names/%\u{20ac}", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let value: String = json(&reply);
+    assert_eq!(value, "%\u{20ac}");
+}
+
+#[tokio::test]
+async fn an_invalid_percent_escape_stays_literal_in_the_query() {
+    let reply = send(&router(), "GET", "/users?tag=%\u{20ac}", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let page: UserPage = json(&reply);
+    assert_eq!(page.tags, ["%\u{20ac}"]);
+}
+
+#[derive(Deserialize, Type)]
+struct SlugPath {
+    #[allow(dead_code)]
+    slug: String,
+}
+
+async fn slug(_req: Request<Path<SlugPath>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+// Regression: an empty segment used to fill a `:param`, so `/users/` matched
+// `/users/:slug` and `/` matched `/:slug` with an empty value.
+#[tokio::test]
+async fn a_path_parameter_does_not_match_an_empty_segment() {
+    let router =
+        Router::new().with(Endpoint::<Path<SlugPath>>::get("user", "/users/:slug").handle(slug));
+    assert_eq!(
+        send(&router, "GET", "/users/", &[], &[]).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    let root = Router::new().with(Endpoint::<Path<SlugPath>>::get("root", "/:slug").handle(slug));
+    assert_eq!(
+        send(&root, "GET", "/", &[], &[]).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[derive(Deserialize, Type)]
+struct SecretHeader {
+    #[serde(rename = "x-secret")]
+    #[allow(dead_code)]
+    secret: Option<String>,
+}
+
+async fn secret(_req: Request<Headers<SecretHeader>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+// Regression: a non-UTF-8 header value was replaced with "", so the handler
+// saw `Some("")`. When an endpoint declares `Headers`, such a value is now a
+// `400` decode failure naming the `headers` location.
+#[tokio::test]
+async fn a_non_utf8_typed_header_is_a_decode_error() {
+    let router = Router::new()
+        .with(Endpoint::<Headers<SecretHeader>>::get("secret", "/secret").handle(secret));
+    let request = HttpRequest::builder()
+        .uri("/secret")
+        .header("x-secret", HeaderValue::from_bytes(b"\xff\xfe").unwrap())
+        .body(Body::empty())
+        .unwrap();
+    let response = router.handle(request).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let (_, body) = response.into_parts();
+    let error: DecodeError = serde_json::from_slice(&body.collect().await.unwrap()).unwrap();
+    assert_eq!(error.location, DecodeLocation::Headers);
+}
+
+#[derive(Deserialize, Type)]
+struct TagHeaders {
+    #[serde(rename = "x-tag")]
+    tag: Vec<String>,
+}
+
+async fn tag_headers(
+    req: Request<Headers<TagHeaders>>,
+) -> Result<Responses<(response::Ok<String>,)>> {
+    Ok(Responses::new(format!(
+        "{}:{}",
+        req.headers.tag.len(),
+        req.headers.tag.join("|")
+    )))
+}
+
+// Regression: a list header was decoded as one element. One line is split on
+// commas and repeated lines are collected, so either form gives two values.
+#[tokio::test]
+async fn a_header_list_splits_one_line_and_collects_each_line() {
+    let router = Router::new().with(
+        Endpoint::<Headers<TagHeaders>, (response::Ok<String>,)>::get("tags", "/tags")
+            .handle(tag_headers),
+    );
+
+    let one_line = [("x-tag", "a, b")];
+    let reply = send(&router, "GET", "/tags", &one_line, &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let echoed: String = json(&reply);
+    assert_eq!(echoed, "2:a|b");
+
+    let two_lines = [("x-tag", "a"), ("x-tag", "b")];
+    let reply = send(&router, "GET", "/tags", &two_lines, &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let echoed: String = json(&reply);
+    assert_eq!(echoed, "2:a|b");
+}
+
+#[derive(Serialize, Deserialize, Type)]
+struct Health {
+    ok: bool,
+}
+
+const HEAD: Endpoint<(), (response::Ok<Health>,)> = Endpoint::head("head", "/head");
+
+async fn head(_req: Request<()>) -> Result<Responses<(response::Ok<Health>,)>> {
+    Ok(Responses::new(Health { ok: true }))
+}
+
+// Regression: `Router::handle` sent the encoded body for a `HEAD` request.
+// RFC 9110 §9.3.2 requires the body to be dropped, while the status and
+// headers stay, and no `Content-Length` is invented.
+#[tokio::test]
+async fn a_head_response_has_no_body() {
+    let router = Router::new().with(HEAD.handle(head));
+    let reply = send(&router, "HEAD", "/head", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.is_empty(), "HEAD response carried a body");
+    assert_eq!(
+        reply.headers.get("content-type").unwrap(),
+        "application/json"
+    );
+    assert!(reply.headers.get("content-length").is_none());
+}
+
+// Regression: `Annotations::push` wrote past its fixed array, which was an
+// index panic without a clear message (and silently accepted a 17th item in
+// some builds). It now asserts the capacity.
+#[test]
+#[should_panic(expected = "at most 16 annotations")]
+fn pushing_more_than_sixteen_annotations_panics() {
+    struct Note;
+
+    let mut annotations = ruse::Annotations::EMPTY;
+    for _ in 0..16 {
+        annotations = annotations.push(Annotation::str::<Note>("note"));
+    }
+    let _ = annotations.push(Annotation::str::<Note>("seventeenth"));
+}
+
+// A raw response keeps the `Content-Length` it set, because the encoder knew
+// the body's length, but the body itself is still dropped for `HEAD`.
+#[tokio::test]
+async fn a_head_response_keeps_a_content_length_it_set() {
+    async fn raw(_req: Request<()>) -> Result<Responses<()>> {
+        Ok(Responses::raw(
+            HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header("content-length", "5")
+                .body(Body::from("hello"))
+                .unwrap(),
+        ))
+    }
+
+    let router = Router::new().with(Endpoint::<()>::head("rawHead", "/raw").handle(raw));
+    let reply = send(&router, "HEAD", "/raw", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body, Vec::<u8>::new());
+    assert_eq!(reply.headers.get("content-length").unwrap(), "5");
 }

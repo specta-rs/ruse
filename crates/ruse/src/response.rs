@@ -134,6 +134,10 @@ impl<S, B, H> Response<S, B, H> {
     /// recreate from nothing, such as a unit error type. A declaration with
     /// typed headers needs `H: Default` too, so the client can rebuild
     /// `WithHeaders(B::default(), H::default())`.
+    ///
+    /// A `204` or `304` response must either have a `()` body or be marked
+    /// with this method; validation rejects a body type that would otherwise
+    /// be silently dropped.
     #[must_use]
     pub const fn no_content(mut self) -> Self
     where

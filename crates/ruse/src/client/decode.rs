@@ -1,7 +1,11 @@
 //! Decoding a response back into a declared value.
 
-use std::{any::Any, future::Future};
+use std::{
+    any::{Any, TypeId},
+    future::Future,
+};
 
+use bytes::Bytes;
 use http::{HeaderMap, StatusCode, header};
 use serde::{Serialize, de::DeserializeOwned};
 use specta::Type;
@@ -20,9 +24,10 @@ use crate::{
 /// Decodes a declared response body.
 ///
 /// Implemented for plain values (JSON), [`Encoded`] codecs that can decode,
-/// and [`Body`]. Streams, `Sse`s and `WebSocket`s aren't supported: they're
-/// read through [`Endpoint::call_raw`](crate::Endpoint::call_raw). Users never
-/// implement it by hand.
+/// and [`Body`]. Streams, [`Sse`](crate::sse::Sse)s and
+/// [`WebSocket`](crate::ws::WebSocket)s aren't supported: they're read through
+/// [`Endpoint::call_raw`](crate::Endpoint::call_raw). Users never implement it
+/// by hand.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "the client can't decode `{Self}` from a response",
@@ -85,6 +90,10 @@ impl DecodeBody for Body {
 ///
 /// Implemented for [`NoHeaders`] and for a serializable headers type. Users
 /// never implement it by hand.
+///
+/// Response headers are decoded with the server's own rule, so a list header
+/// such as `x-tag: a, b` decodes as two values: repeated lines are combined
+/// and a list field splits on `,`.
 #[doc(hidden)]
 pub trait DecodeHeaders<B: ResponseBody>: Sized {
     /// The value the union hands the caller.
@@ -95,6 +104,11 @@ pub trait DecodeHeaders<B: ResponseBody>: Sized {
 
     /// Puts the body and headers back together.
     fn wrap(value: B::Value, headers: Self) -> Self::Value;
+
+    /// Takes the body value out of a
+    /// [`no_content`](crate::Response::no_content) declaration's default, so
+    /// the response's real headers can replace the default ones.
+    fn body_from_default(default: Box<dyn Any + Send>) -> Result<B::Value, String>;
 }
 
 impl<B: ResponseBody> DecodeHeaders<B> for NoHeaders {
@@ -107,6 +121,13 @@ impl<B: ResponseBody> DecodeHeaders<B> for NoHeaders {
     fn wrap(value: B::Value, _: Self) -> Self::Value {
         value
     }
+
+    fn body_from_default(default: Box<dyn Any + Send>) -> Result<B::Value, String> {
+        default
+            .downcast::<B::Value>()
+            .map(|value| *value)
+            .map_err(|_| "the declaration's default value has the wrong type".to_owned())
+    }
 }
 
 impl<B, H> DecodeHeaders<B> for H
@@ -117,21 +138,47 @@ where
     type Value = WithHeaders<B::Value, H>;
 
     fn decode(headers: &HeaderMap) -> Result<Self, String> {
-        let pairs = headers
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_owned(),
-                    value.to_str().unwrap_or_default().to_owned(),
-                )
-            })
-            .collect();
-        codec::from_pairs(pairs)
+        codec::from_headers(headers)
     }
 
     fn wrap(value: B::Value, headers: Self) -> Self::Value {
         WithHeaders(value, headers)
     }
+
+    fn body_from_default(default: Box<dyn Any + Send>) -> Result<B::Value, String> {
+        default
+            .downcast::<WithHeaders<B::Value, H>>()
+            .map(|value| value.0)
+            .map_err(|_| "the declaration's default value has the wrong type".to_owned())
+    }
+}
+
+/// Builds the value of a declaration that carries no body.
+///
+/// The body is `()` or, for a
+/// [`no_content`](crate::Response::no_content) declaration, `B::default()`;
+/// the typed headers are decoded from the response rather than defaulted.
+fn decode_bodyless<B, H>(
+    declaration: &impl Declare,
+    headers: &HeaderMap,
+) -> Result<Box<dyn Any + Send>, String>
+where
+    B: DecodeBody,
+    H: DecodeHeaders<B>,
+{
+    let meta = declaration.meta();
+    let value = if meta.body.value_type() == TypeId::of::<()>() {
+        let unit: Box<dyn Any + Send> = Box::new(());
+        *unit
+            .downcast::<B::Value>()
+            .map_err(|_| "the declaration's body type isn't `()`".to_owned())?
+    } else if let Some(default) = meta.bodyless_value {
+        H::body_from_default(default())?
+    } else {
+        return Err("the declaration has no body, and its value can't be recreated".to_owned());
+    };
+    let headers = H::decode(headers)?;
+    Ok(Box::new(H::wrap(value, headers)))
 }
 
 /// Decodes one declaration, including a bodyless one.
@@ -156,13 +203,7 @@ where
     async fn decode(&self, headers: &HeaderMap, body: Body) -> Result<Box<dyn Any + Send>, String> {
         let meta = self.meta();
         if !meta.has_body() {
-            if let Some(default) = meta.bodyless_value {
-                return Ok(default());
-            }
-            if meta.body.value_type() == std::any::TypeId::of::<()>() {
-                return Ok(Box::new(()));
-            }
-            return Err("the declaration has no body and its value can't be recreated".into());
+            return decode_bodyless::<B, H>(self, headers);
         }
         let content_type = headers
             .get(header::CONTENT_TYPE)
@@ -171,6 +212,89 @@ where
         let headers = H::decode(headers)?;
         Ok(Box::new(H::wrap(value, headers)))
     }
+}
+
+/// Decodes a declaration that has no body, such as every `HEAD` response.
+///
+/// A response to `HEAD` never carries a body, whatever its declaration says,
+/// so the client builds the declared value the way it builds a bodyless one
+/// instead of trying to decode an empty body. The typed headers are still
+/// decoded from the response. Users never implement it by hand.
+#[doc(hidden)]
+pub trait DecodeBodyless {
+    /// Decodes the declaration whose status is `status`, or `None` when no
+    /// declaration matches it.
+    fn decode_bodyless(
+        &self,
+        status: StatusCode,
+        headers: &HeaderMap,
+    ) -> Option<Result<Box<dyn Any + Send>, String>>;
+}
+
+impl DecodeBodyless for () {
+    fn decode_bodyless(
+        &self,
+        _: StatusCode,
+        _: &HeaderMap,
+    ) -> Option<Result<Box<dyn Any + Send>, String>> {
+        None
+    }
+}
+
+impl<S, B, H> DecodeBodyless for Response<S, B, H>
+where
+    Self: Declare,
+    B: DecodeBody,
+    H: DecodeHeaders<B>,
+{
+    fn decode_bodyless(
+        &self,
+        status: StatusCode,
+        headers: &HeaderMap,
+    ) -> Option<Result<Box<dyn Any + Send>, String>> {
+        (self.meta().status() == status).then(|| decode_bodyless::<B, H>(self, headers))
+    }
+}
+
+macro_rules! decode_bodyless_tuples {
+    ($(($($name:ident $index:tt),+);)+) => {$(
+        impl<$($name),+> DecodeBodyless for ($($name,)+)
+        where
+            $($name: Declare + DecodeBodyless),+
+        {
+            fn decode_bodyless(
+                &self,
+                status: StatusCode,
+                headers: &HeaderMap,
+            ) -> Option<Result<Box<dyn Any + Send>, String>> {
+                $(
+                    if self.$index.meta().status() == status {
+                        return self.$index.decode_bodyless(status, headers);
+                    }
+                )+
+                None
+            }
+        }
+    )+};
+}
+
+decode_bodyless_tuples! {
+    (A0 0);
+    (A0 0, A1 1);
+    (A0 0, A1 1, A2 2);
+    (A0 0, A1 1, A2 2, A3 3);
+    (A0 0, A1 1, A2 2, A3 3, A4 4);
+    (A0 0, A1 1, A2 2, A3 3, A4 4, A5 5);
+    (A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6);
+    (A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7);
+    (A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7, A8 8);
+    (A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7, A8 8, A9 9);
+    (A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7, A8 8, A9 9, A10 10);
+    (A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7, A8 8, A9 9, A10 10, A11 11);
+    (A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7, A8 8, A9 9, A10 10, A11 11, A12 12);
+    (A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7, A8 8, A9 9, A10 10, A11 11, A12 12, A13 13);
+    (A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7, A8 8, A9 9, A10 10, A11 11, A12 12, A13 13, A14 14);
+    (A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7, A8 8, A9 9, A10 10, A11 11, A12 12, A13 13, A14 14, A15 15);
 }
 
 impl<S, B, H> DecodeResponses for Response<S, B, H>
@@ -201,17 +325,62 @@ impl DecodeResponses for () {
 }
 
 /// Decodes a response into the endpoint's typed result.
+///
+/// A `HEAD` response is decoded as bodyless. A `400` keeps its bytes so a
+/// declared `400` error that doesn't decode can fall back to the default
+/// [`DecodeError`] and report [`ClientError::DecodeFailed`].
 pub(crate) async fn decode_response<Out, Err>(
     responses: Out,
     errors: Err,
     status: StatusCode,
     headers: &HeaderMap,
     body: Body,
+    head: bool,
 ) -> Result<Responses<Out>, ClientError<Errors<Err>>>
 where
-    Out: ResponseSet + DecodeResponses,
-    Err: ResponseSet + DecodeResponses,
+    Out: ResponseSet + DecodeResponses + DecodeBodyless,
+    Err: ResponseSet + DecodeResponses + DecodeBodyless,
 {
+    if head {
+        if let Some(decoded) = DecodeBodyless::decode_bodyless(&responses, status, headers) {
+            return match decoded {
+                Ok(value) => Ok(Responses::from_boxed(value)),
+                Err(error) => Err(ClientError::Decode(format!(
+                    "the declared {status} response has no body to decode: {error}"
+                ))),
+            };
+        }
+        if let Some(decoded) = DecodeBodyless::decode_bodyless(&errors, status, headers) {
+            return match decoded {
+                Ok(value) => Err(ClientError::Declared(Errors::from_boxed(value))),
+                Err(error) => Err(ClientError::Decode(format!(
+                    "the declared {status} error has no body to decode: {error}"
+                ))),
+            };
+        }
+        // An endpoint with no success declarations answers 204 with no body.
+        if responses.metas().is_empty() && status == StatusCode::NO_CONTENT {
+            return Ok(Responses::from_boxed(Box::new(())));
+        }
+        return Err(ClientError::Unexpected {
+            status,
+            headers: headers.clone(),
+            body: Bytes::new(),
+        });
+    }
+
+    // A 400 can carry the default `DecodeError` even when a declared 400
+    // error doesn't decode, so keep its bytes for the fallback.
+    let (body, buffered) = if status == StatusCode::BAD_REQUEST {
+        let bytes = body
+            .collect()
+            .await
+            .map_err(|error| ClientError::Decode(error.to_string()))?;
+        (Body::from(bytes.clone()), Some(bytes))
+    } else {
+        (body, None)
+    };
+
     let (decoded, body) = responses.decode(status, headers, body).await;
     match decoded {
         Some(Ok(value)) => return Ok(Responses::from_boxed(value)),
@@ -227,6 +396,9 @@ where
     match decoded {
         Some(Ok(value)) => return Err(ClientError::Declared(Errors::from_boxed(value))),
         Some(Err(error)) => {
+            if let Some(error) = decode_error(buffered.as_ref()) {
+                return Err(ClientError::DecodeFailed(error));
+            }
             return Err(ClientError::Decode(format!(
                 "the declared {status} error couldn't be decoded: {error}"
             )));
@@ -239,18 +411,24 @@ where
         return Ok(Responses::from_boxed(Box::new(())));
     }
 
-    let bytes = body
-        .collect()
-        .await
-        .map_err(|error| ClientError::Decode(error.to_string()))?;
-    if status == StatusCode::BAD_REQUEST
-        && let Ok(error) = serde_json::from_slice::<DecodeError>(&bytes)
-    {
+    if let Some(error) = decode_error(buffered.as_ref()) {
         return Err(ClientError::DecodeFailed(error));
     }
+    let bytes = match buffered {
+        Some(bytes) => bytes,
+        None => body
+            .collect()
+            .await
+            .map_err(|error| ClientError::Decode(error.to_string()))?,
+    };
     Err(ClientError::Unexpected {
         status,
         headers: headers.clone(),
         body: bytes,
     })
+}
+
+/// Parses the default `400 DecodeError` body, when it was buffered.
+fn decode_error(buffered: Option<&Bytes>) -> Option<DecodeError> {
+    buffered.and_then(|bytes| serde_json::from_slice(bytes).ok())
 }

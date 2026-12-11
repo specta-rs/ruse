@@ -111,11 +111,28 @@ fn formats_every_same_site_value() {
         (SameSite::None, "None"),
     ] {
         assert_eq!(same_site.to_string(), expected);
+        // `None` adds `Secure`, because browsers reject it without one.
+        let secure = if same_site == SameSite::None {
+            "; Secure"
+        } else {
+            ""
+        };
         assert_eq!(
             Cookie::new("c", "v").same_site(same_site).to_string(),
-            format!("c=v; SameSite={expected}")
+            format!("c=v{secure}; SameSite={expected}")
         );
     }
+}
+
+/// Regression: `Cookie` percent-encodes a value, but reading it back kept the
+/// escapes, so a cookie set with a space never round-tripped.
+#[tokio::test]
+async fn a_cookie_value_round_trips() {
+    let router = Router::new().with(CookieApi::get("cookies", "/cookies").handle(read_cookies));
+    let encoded = Cookie::new("a", "a b").to_header_value();
+    let (status, _, text) = send(&router, &[encoded.to_str().unwrap()]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(text, r#"Some("a b")/None/None"#);
 }
 
 #[test]

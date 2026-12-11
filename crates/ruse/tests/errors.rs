@@ -472,3 +472,45 @@ async fn same(_req: RequestOf<SameApi>) -> ReplyOf<SameApi> {
         location: DecodeLocation::Body,
     }))
 }
+
+/// A `204` replacement, which has no body whatever its serialized value.
+#[derive(Debug, Serialize, Type)]
+struct NoContentError;
+
+impl HttpStatus for NoContentError {
+    const STATUS: StatusCode = StatusCode::NO_CONTENT;
+}
+
+impl From<DecodeError> for NoContentError {
+    fn from(_: DecodeError) -> Self {
+        Self
+    }
+}
+
+// Regression: the replacement was always JSON-encoded with a content type,
+// even when `DecodeErrorResponse::has_body` and the exporters said a `204`
+// has no body.
+type BodylessApi = Endpoint<Json<CreateItem>, response::Ok<Item>>;
+
+const BODYLESS: BodylessApi =
+    Endpoint::post("bodylessDecode", "/bodyless").on_decode_error::<NoContentError>();
+
+async fn bodyless(_req: RequestOf<BodylessApi>) -> ReplyOf<BodylessApi> {
+    Ok(Responses::new(Item { id: 0 }))
+}
+
+#[tokio::test]
+async fn a_bodyless_decode_error_replacement_sends_no_body() {
+    let router = Router::new().with(BODYLESS.handle(bodyless));
+    let reply = send(
+        &router,
+        "POST",
+        "/bodyless",
+        &[("content-type", "application/json")],
+        b"{",
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    assert!(reply.header("content-type").is_none());
+    assert_eq!(reply.body, Vec::<u8>::new());
+}

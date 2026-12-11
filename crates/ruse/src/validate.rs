@@ -57,6 +57,21 @@ pub enum ValidationErrorKind {
     MissingState,
     /// Two fallbacks apply at the same path prefix.
     DuplicateFallback,
+    /// A path pattern doesn't start with `/`, contains `?`, `#`, `{`, `}` or
+    /// an empty segment (`//`).
+    PathPattern,
+    /// A path parameter name appears more than once in the full path.
+    DuplicatePathParam,
+    /// A path struct field is an `Option` or a list, but a path parameter is
+    /// one required segment.
+    PathField,
+    /// A typed header field name has an upper-case letter, but header names are
+    /// matched lowercase.
+    HeaderName,
+    /// A `204` or `304` response declares a body other than `()` without
+    /// being a [`Response::no_content`](crate::Response::no_content)
+    /// declaration.
+    BodylessStatus,
 }
 
 impl fmt::Display for ValidationErrorKind {
@@ -75,6 +90,11 @@ impl fmt::Display for ValidationErrorKind {
             Self::InvalidPrefix => "invalid prefix",
             Self::MissingState => "missing state",
             Self::DuplicateFallback => "duplicate fallback",
+            Self::PathPattern => "invalid path pattern",
+            Self::DuplicatePathParam => "duplicate path parameter",
+            Self::PathField => "invalid path field",
+            Self::HeaderName => "invalid header name",
+            Self::BodylessStatus => "bodyless status declares a body",
         })
     }
 }
@@ -176,10 +196,10 @@ pub(crate) fn validate(
                 ),
             ));
         }
-        if earlier
-            .iter()
-            .any(|other| other.method() == endpoint.method() && other.path() == endpoint.path())
-        {
+        if earlier.iter().any(|other| {
+            other.method() == endpoint.method()
+                && normalized_path(other.path()) == normalized_path(endpoint.path())
+        }) {
             return Err(ValidationError::new(
                 ValidationErrorKind::DuplicateRoute,
                 format!("the route {} is declared more than once", route(endpoint)),
@@ -203,44 +223,15 @@ fn validate_endpoint(
     endpoint: &ErasedEndpoint,
     decode_error: Option<DecodeErrorResponse>,
 ) -> Result<(), ValidationError> {
+    validate_path(endpoint)?;
     let input = endpoint.input();
-
-    let path_fields = match input.path() {
-        Some(body) => flat_struct_fields(body, endpoint, "path")?,
-        None => Vec::new(),
-    };
-    for param in endpoint.path_params() {
-        if !path_fields.iter().any(|field| field == param) {
-            return Err(ValidationError::new(
-                ValidationErrorKind::PathParams,
-                format!(
-                    "{} has the path parameter `:{}` but the path type has no `{}` field",
-                    route(endpoint),
-                    param,
-                    param
-                ),
-            ));
-        }
-    }
-    for field in &path_fields {
-        if !endpoint.path_params().any(|param| param == field) {
-            return Err(ValidationError::new(
-                ValidationErrorKind::PathParams,
-                format!(
-                    "{} has no `:{}` path parameter for the path type's `{}` field",
-                    route(endpoint),
-                    field,
-                    field
-                ),
-            ));
-        }
-    }
 
     if let Some(body) = input.query() {
         flat_struct_fields(body, endpoint, "query")?;
     }
     if let Some(body) = input.headers() {
-        flat_struct_fields(body, endpoint, "headers")?;
+        let fields = flat_struct_fields(body, endpoint, "headers")?;
+        validate_header_names(&fields, endpoint, "headers")?;
     }
 
     if input.payload().is_some() && endpoint.method().is_bodyless() {
@@ -256,10 +247,96 @@ fn validate_endpoint(
 
     validate_bodies(endpoint)?;
     validate_alternatives(endpoint)?;
+    validate_responses(endpoint)?;
+    if let Some(replacement) = decode_error {
+        validate_decode_error(endpoint, replacement)?;
+    }
+    Ok(())
+}
 
+/// Checks the path pattern against the path type's fields.
+fn validate_path(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
+    validate_path_pattern(endpoint)?;
+    let path_fields = match endpoint.input().path() {
+        Some(body) => flat_struct_fields(body, endpoint, "path")?,
+        None => Vec::new(),
+    };
+    for (field, data_type) in &path_fields {
+        if !is_path_scalar(data_type) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::PathField,
+                format!(
+                    "{}'s path type field `{field}` is an `Option` or a list, but a path parameter is one required segment",
+                    route(endpoint)
+                ),
+            ));
+        }
+    }
+    let mut seen_params: Vec<&str> = Vec::new();
+    for param in endpoint.path_params() {
+        if seen_params.contains(&param) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::DuplicatePathParam,
+                format!(
+                    "{} names the path parameter `:{param}` more than once",
+                    route(endpoint)
+                ),
+            ));
+        }
+        seen_params.push(param);
+        if !path_fields.iter().any(|(field, _)| field == param) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::PathParams,
+                format!(
+                    "{} has the path parameter `:{}` but the path type has no `{}` field",
+                    route(endpoint),
+                    param,
+                    param
+                ),
+            ));
+        }
+    }
+    for (field, _) in &path_fields {
+        if !endpoint.path_params().any(|param| param == field) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::PathParams,
+                format!(
+                    "{} has no `:{}` path parameter for the path type's `{}` field",
+                    route(endpoint),
+                    field,
+                    field
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Checks the declared responses' statuses, bodies and typed headers.
+fn validate_responses(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
     let mut statuses: Vec<StatusCode> = Vec::new();
     let mut bodies: Vec<TypeId> = Vec::new();
     for meta in endpoint.responses().iter().chain(endpoint.errors()) {
+        if matches!(
+            meta.status(),
+            StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
+        ) && meta.body().value_type() != TypeId::of::<()>()
+            && !meta.bodyless
+        {
+            return Err(ValidationError::new(
+                ValidationErrorKind::BodylessStatus,
+                format!(
+                    "{} declares a body for the bodyless status {}; use `Response::no_content` or a `()` body",
+                    route(endpoint),
+                    meta.status().as_u16()
+                ),
+            ));
+        }
+        if let Some(headers) = meta.headers() {
+            let fields = flat_struct_fields(headers, endpoint, "response headers")?;
+            validate_header_names(&fields, endpoint, "response headers")?;
+        }
+
         if statuses.contains(&meta.status()) {
             return Err(ValidationError::new(
                 ValidationErrorKind::DuplicateStatus,
@@ -283,30 +360,34 @@ fn validate_endpoint(
         }
         bodies.push(meta.handed_over);
     }
-
-    if let Some(replacement) = decode_error {
-        let replacement_status = replacement.status();
-        let replacement_body = replacement.body().value_type();
-        if let Some(declared) = endpoint
-            .responses()
-            .iter()
-            .chain(endpoint.errors())
-            .find(|meta| {
-                meta.status() == replacement_status && meta.body().value_type() != replacement_body
-            })
-        {
-            return Err(ValidationError::new(
-                ValidationErrorKind::DecodeErrorStatus,
-                format!(
-                    "{} replaces the decode error with status {}, but also declares that status for a different body",
-                    route(endpoint),
-                    declared.status().as_u16()
-                ),
-            ));
-        }
-    }
-
     Ok(())
+}
+
+/// Checks that a decode error replacement doesn't collide with a declaration.
+fn validate_decode_error(
+    endpoint: &ErasedEndpoint,
+    replacement: DecodeErrorResponse,
+) -> Result<(), ValidationError> {
+    let replacement_status = replacement.status();
+    let replacement_body = replacement.body().value_type();
+    let Some(declared) = endpoint
+        .responses()
+        .iter()
+        .chain(endpoint.errors())
+        .find(|meta| {
+            meta.status() == replacement_status && meta.body().value_type() != replacement_body
+        })
+    else {
+        return Ok(());
+    };
+    Err(ValidationError::new(
+        ValidationErrorKind::DecodeErrorStatus,
+        format!(
+            "{} replaces the decode error with status {}, but also declares that status for a different body",
+            route(endpoint),
+            declared.status().as_u16()
+        ),
+    ))
 }
 
 /// Checks where streaming bodies and `WebSocket`s are declared.
@@ -375,13 +456,13 @@ fn validate_alternatives(endpoint: &ErasedEndpoint) -> Result<(), ValidationErro
     Ok(())
 }
 
-/// The field names of a flat struct, checking that every field decodes from a
-/// string.
+/// The fields of a flat struct, checking that every field decodes from a
+/// string. Each entry is the field's serde name and its resolved type.
 fn flat_struct_fields(
     body: Schema,
     endpoint: &ErasedEndpoint,
     part: &str,
-) -> Result<Vec<String>, ValidationError> {
+) -> Result<Vec<(String, DataType)>, ValidationError> {
     let mut types = Types::default();
     let data_type = body.data_type(&mut types);
     // Serde renames only reach the field names once the attributes have been
@@ -402,7 +483,7 @@ fn flat_struct_fields(
         )
     })?;
 
-    let mut names = Vec::with_capacity(fields.len());
+    let mut decoded = Vec::with_capacity(fields.len());
     for (name, field) in fields {
         let Some(field_type) = field.ty else {
             return Err(ValidationError::new(
@@ -413,6 +494,7 @@ fn flat_struct_fields(
                 ),
             ));
         };
+        let field_type = resolve(field_type, &types);
         if !is_string_decodable(&field_type, &types) {
             return Err(ValidationError::new(
                 ValidationErrorKind::PartShape,
@@ -422,9 +504,101 @@ fn flat_struct_fields(
                 ),
             ));
         }
-        names.push(name);
+        decoded.push((name, field_type));
     }
-    Ok(names)
+    Ok(decoded)
+}
+
+/// Follows named references to the type they describe.
+///
+/// `specta` wraps standard types such as `Option<T>` and `Vec<T>` in an
+/// inline named reference, so the `Nullable` or `List` is one level in.
+fn resolve(mut data_type: DataType, types: &Types) -> DataType {
+    loop {
+        let DataType::Reference(Reference::Named(reference)) = data_type else {
+            return data_type;
+        };
+        let Some(inner) = (match &reference.inner {
+            NamedReferenceType::Inline { dt, .. } => Some((**dt).clone()),
+            _ => types.get(&reference).and_then(|named| named.ty.clone()),
+        }) else {
+            return DataType::Reference(Reference::Named(reference));
+        };
+        data_type = inner;
+    }
+}
+
+/// Whether a path field is one required segment.
+///
+/// A path parameter is neither optional nor a list, so validation rejects an
+/// `Option` and a list field before a request could fail to decode it.
+fn is_path_scalar(data_type: &DataType) -> bool {
+    !matches!(data_type, DataType::Nullable(_) | DataType::List(_))
+}
+
+/// Checks that typed header names are lowercase, as `http` matches them.
+fn validate_header_names(
+    fields: &[(String, DataType)],
+    endpoint: &ErasedEndpoint,
+    part: &str,
+) -> Result<(), ValidationError> {
+    for (name, _) in fields {
+        if name.chars().any(|character| character.is_ascii_uppercase()) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::HeaderName,
+                format!(
+                    "{}'s {part} type field `{name}` has an upper-case letter; header names are matched lowercase",
+                    route(endpoint)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Checks the shape of an endpoint's full path pattern.
+///
+/// A pattern starts with `/`, and it can't contain a query, a fragment, an
+/// OpenAPI-style `{param}` or an empty segment: a parameter is one non-empty
+/// `:name` segment.
+fn validate_path_pattern(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
+    let path = endpoint.path();
+    let invalid = |reason: &str| {
+        Err(ValidationError::new(
+            ValidationErrorKind::PathPattern,
+            format!("{} {reason}", route(endpoint)),
+        ))
+    };
+    if !path.starts_with('/') {
+        return invalid("must start with `/`");
+    }
+    if let Some(character) = path
+        .chars()
+        .find(|character| matches!(character, '?' | '#' | '{' | '}'))
+    {
+        return invalid(&format!("must not contain `{character}`"));
+    }
+    if path != "/" && path[1..].split('/').any(str::is_empty) {
+        return invalid("must not contain an empty segment (`//`)");
+    }
+    Ok(())
+}
+
+/// A path with every `:name` segment replaced by a wildcard.
+///
+/// Two routes with the same method and the same normalised path match exactly
+/// the same requests, so the second is unreachable.
+fn normalized_path(path: &str) -> String {
+    path.split('/')
+        .map(|segment| {
+            if segment.starts_with(':') {
+                ":"
+            } else {
+                segment
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn struct_fields(data_type: &DataType, types: &Types) -> Option<Vec<(String, Field)>> {

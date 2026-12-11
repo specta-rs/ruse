@@ -42,8 +42,9 @@
 //! ```
 //!
 //! The default `400` is replaced by the endpoint's `on_decode_error` type when
-//! it declares one. A bodyless declaration (a `204`, a `no_content` response
-//! or a `()` body) has `value` or `error` set to `undefined`.
+//! it declares one. A bodyless declaration (a `204`, a `304`, a `no_content`
+//! response, a `()` body or any `HEAD` response) has `value` or `error` set to
+//! `undefined`.
 //!
 //! Bodies are JSON, `application/x-www-form-urlencoded`, text or bytes, with
 //! the same path, query and header encoding as [`ruse::client`]. A `Text`

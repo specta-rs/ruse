@@ -20,17 +20,38 @@ where
     /// ```
     ///
     /// Path parameters are percent-encoded, and a `Vec` in the query becomes a
-    /// repeated key. For an endpoint without a path or query type, pass `&()`.
+    /// repeated key. `.` and `..` are encoded as `%2E` and `%2E%2E`, so a
+    /// parameter always stays one literal path segment. For an endpoint
+    /// without a path or query type, pass `&()`.
     ///
     /// The path is the endpoint's own, including
     /// [`Endpoint::prefix`](crate::Endpoint::prefix), not a group or `nest`
     /// prefix; the client resolves those with
     /// [`Routes`](crate::client::Routes).
+    ///
+    /// A value that can't be encoded, such as a list in a path type or a
+    /// nested value in the query, makes this return an empty string, because
+    /// the signature has no way to report the error. Use
+    /// [`try_url`](Self::try_url) to get the error instead.
     pub fn url(&self, path: &In::Path, query: &In::Query) -> String {
+        self.try_url(path, query).unwrap_or_default()
+    }
+
+    /// The endpoint's relative URL with `path` and `query` filled in.
+    ///
+    /// This is [`url`](Self::url) with the encoding error reported instead of
+    /// producing an empty URL. A path parameter is one segment, so a list or a
+    /// nested value in a path type is an error here (and a router that
+    /// declares one fails validation).
+    ///
+    /// # Errors
+    ///
+    /// Fails when a path or query value isn't a scalar the URL can encode.
+    pub fn try_url(&self, path: &In::Path, query: &In::Query) -> Result<String, String> {
         let (pattern, _) = self.resolved_path();
-        let path_pairs = path_pairs(path).unwrap_or_default();
-        let query_pairs = query_pairs(query).unwrap_or_default();
-        join(&pattern, &path_pairs, &query_pairs)
+        let path_pairs = path_pairs(path)?;
+        let query_pairs = query_pairs(query)?;
+        Ok(join(&pattern, &path_pairs, &query_pairs))
     }
 }
 
@@ -73,6 +94,15 @@ fn push_query(url: &mut String, pairs: &[(String, String)]) {
 /// Percent-encodes one path segment, keeping only unreserved characters.
 fn encode_path(value: &str, out: &mut String) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    // `.` and `..` are path navigation rather than literal segments, so a
+    // client, proxy or server that resolves them would change the URL. Encode
+    // the dots to keep the value one literal segment.
+    if value == "." || value == ".." {
+        for _ in 0..value.len() {
+            out.push_str("%2E");
+        }
+        return;
+    }
     for byte in value.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {

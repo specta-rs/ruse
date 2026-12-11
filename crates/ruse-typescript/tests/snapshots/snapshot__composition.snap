@@ -79,10 +79,16 @@ export type DecodeError = {
   location: "path" | "query" | "headers" | "body";
 };
 
-const __rusePath = (value: unknown): string =>
-  encodeURIComponent(String(value ?? "")).replace(/[!'()*]/g, (character) =>
+const __rusePath = (value: unknown): string => {
+  const text = String(value ?? "");
+  // A `.` or `..` segment is path navigation, so a client, proxy or server
+  // would resolve it and change the URL. Encode the dots to keep the value a
+  // literal segment.
+  if (text === "." || text === "..") return text.replace(/\./g, "%2E");
+  return encodeURIComponent(text).replace(/[!'()*]/g, (character) =>
     "%" + character.charCodeAt(0).toString(16).toUpperCase(),
   );
+};
 
 const __ruseForm = (value: string): string =>
   encodeURIComponent(value)
@@ -126,7 +132,10 @@ const __ruseTypedHeaders = (value: any): [string, string][] => {
   const out: [string, string][] = [];
   for (const [key, field] of Object.entries(value)) {
     if (field === null || field === undefined) continue;
-    if (Array.isArray(field)) out.push([key, field.map((item) => String(item)).join(", ")]);
+    if (Array.isArray(field)) {
+      // An empty list sends no header, like the Rust client.
+      if (field.length > 0) out.push([key, field.map((item) => String(item)).join(", ")]);
+    }
     else if (typeof field === "object") continue;
     else out.push([key, String(field)]);
   }

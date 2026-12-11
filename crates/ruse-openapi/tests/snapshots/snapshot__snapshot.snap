@@ -1,6 +1,5 @@
 ---
 source: crates/ruse-openapi/tests/snapshot.rs
-assertion_line: 15
 expression: spec()
 ---
 {
@@ -121,7 +120,8 @@ expression: spec()
           }
         },
         "required": [
-          "users"
+          "users",
+          "next_page"
         ],
         "title": "UserPage",
         "type": "object"

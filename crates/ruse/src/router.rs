@@ -298,6 +298,10 @@ impl Router {
     /// A WebSocket response carries a [`ws::OnUpgrade`](crate::ws::OnUpgrade)
     /// extension. The adapter finishes the handshake and runs it.
     ///
+    /// A `HEAD` response keeps its status and headers but loses its body,
+    /// which RFC 9110 §9.3.2 requires. Neither a `Content-Length` nor the
+    /// body is invented for it.
+    ///
     /// [Layers](Self::layer) wrap the matched endpoint, or the `404`, `405`
     /// or fallback response. An
     /// [uninterruptible](crate::Endpoint::uninterruptible) endpoint is run
@@ -343,7 +347,8 @@ impl Router {
                 }
                 None => response,
             };
-            return detach(response, endpoint.is_uninterruptible(), spawner).await;
+            let response = detach(response, endpoint.is_uninterruptible(), spawner).await;
+            return for_head(response, method);
         }
 
         let metadata = (!self.layers.is_empty()).then(|| ServerRequest::new(&parts));
@@ -365,7 +370,7 @@ impl Router {
             Some(metadata) => layer::wrap(&self.layers, None, metadata, response),
             None => response,
         };
-        response.await
+        for_head(response.await, method)
     }
 
     /// Prepends this router's layers to an endpoint it adds or adopts.
@@ -470,13 +475,40 @@ impl fmt::Debug for FallbackEntry {
     }
 }
 
+/// Drops the body of a `HEAD` response, keeping its status and headers.
+///
+/// The headers are the ones the response would carry for a `GET`, including
+/// any `Content-Length` an encoder set. One is never invented from the body.
+fn for_head(mut response: HttpResponse<Body>, method: Option<Method>) -> HttpResponse<Body> {
+    if method == Some(Method::Head) {
+        *response.body_mut() = Body::empty();
+    }
+    response
+}
+
 /// Whether `path` is `prefix` itself or below it.
+///
+/// The prefix is matched segment by segment, so a nested fallback under a
+/// prefix that declares `:params`, such as `/org/:org`, covers
+/// `/org/acme/..` like the routes under it do.
 fn path_under(path: &str, prefix: &str) -> bool {
     if prefix.is_empty() {
         return true;
     }
-    path.strip_prefix(prefix)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    let mut path_segments = path.trim_start_matches('/').split('/');
+    for segment in prefix.trim_start_matches('/').split('/') {
+        let Some(path_segment) = path_segments.next() else {
+            return false;
+        };
+        if segment.strip_prefix(':').is_some() {
+            if path_segment.is_empty() {
+                return false;
+            }
+        } else if segment != path_segment {
+            return false;
+        }
+    }
+    true
 }
 
 fn match_path(pattern: &str, path: &str) -> Option<Vec<(String, String)>> {
@@ -492,6 +524,11 @@ fn match_path(pattern: &str, path: &str) -> Option<Vec<(String, String)>> {
     let mut params = Vec::new();
     for (pattern_segment, path_segment) in pattern_segments.iter().zip(path_segments) {
         if let Some(name) = pattern_segment.strip_prefix(':') {
+            // A path parameter is one non-empty segment: `/users/` doesn't
+            // match `/users/:slug` and `/` doesn't match `/:slug`.
+            if path_segment.is_empty() {
+                return None;
+            }
             params.push((name.to_owned(), codec::path_decode(path_segment)));
         } else if *pattern_segment != path_segment {
             return None;

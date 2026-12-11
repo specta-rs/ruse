@@ -152,3 +152,24 @@ fn a_router_annotation_does_not_describe_its_own_endpoints() {
     let spec = spec(&router);
     assert!(spec["paths"]["/own"]["get"]["summary"].is_null());
 }
+
+// ---------------------------------------------------------------------------
+// Regression: `operation_tags` asked each scope for one `Tags` annotation, so a
+// scope that carried two of them only contributed the first. Every annotation
+// at a scope now merges in order.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn every_tags_annotation_at_a_scope_is_merged() {
+    let router = Router::new().with(
+        Endpoint::<()>::get("ping", "/ping")
+            .annotate(OpenAPI::Tags(&["one"]))
+            .annotate(OpenAPI::Tags(&["two"]))
+            .handle(ok),
+    );
+    let spec = spec(&router);
+    assert_eq!(
+        spec["paths"]["/ping"]["get"]["tags"],
+        serde_json::json!(["one", "two"])
+    );
+}
