@@ -16,5 +16,8 @@ serde = { workspace = true, features = ["derive"] }
 specta = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
+[dev-dependencies]
+ruse-client.workspace = true
+
 [lints]
 workspace = true

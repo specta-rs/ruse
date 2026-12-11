@@ -1,0 +1,91 @@
+error[E0277]: the client can't encode `ruse::Multipart<Upload>` as a request payload
+  --> tests/ui/client_unsupported_payload.rs:33:14
+   |
+33 |     encode::<Multipart<Upload>>(Upload {
+   |              ^^^^^^^^^^^^^^^^^ no client encoder
+   |
+   = help: the trait `ruse::client::ClientPayload` is not implemented for `ruse::Multipart<Upload>`
+   = note: supported payloads are a plain value (JSON), `Json`, `Form`, `Text`, `Bytes`, `Xml`, `Accepts` and `Body`
+   = note: `Multipart`, `MultipartStream` and `OneOf` payloads have no client encoder yet; send them with `Transport` directly
+help: the following other types implement trait `ruse::client::ClientPayload`
+  --> src/client/args.rs
+   |
+   |   impl ClientPayload for NoPayload {
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NoPayload`
+...
+   | / impl<C, T> ClientPayload for Encoded<C, T>
+   | | where
+   | |     C: DecodeSet<T> + EncodeSet<T>,
+   | |     T: Type + Send + 'static,
+   | |_____________________________^ `ruse::Encoded<C, T>`
+...
+   |   impl ClientPayload for Body {
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ruse::Body`
+note: required by a bound in `encode`
+  --> tests/ui/client_unsupported_payload.rs:28:14
+   |
+28 | fn encode<P: ruse::client::ClientPayload>(value: <P as ruse::PayloadPart>::Value) {
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `encode`
+
+error[E0277]: the client can't encode `OneOf<(ruse::Encoded<Json, JsonBody>, ruse::Encoded<Form, FormBody>)>` as a request payload
+  --> tests/ui/client_unsupported_payload.rs:36:14
+   |
+36 |     encode::<OneOf<(Json<JsonBody>, Form<FormBody>)>>(Two::A(JsonBody {
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no client encoder
+   |
+   = help: the trait `ruse::client::ClientPayload` is not implemented for `OneOf<(ruse::Encoded<Json, JsonBody>, ruse::Encoded<Form, FormBody>)>`
+   = note: supported payloads are a plain value (JSON), `Json`, `Form`, `Text`, `Bytes`, `Xml`, `Accepts` and `Body`
+   = note: `Multipart`, `MultipartStream` and `OneOf` payloads have no client encoder yet; send them with `Transport` directly
+help: the following other types implement trait `ruse::client::ClientPayload`
+  --> src/client/args.rs
+   |
+   |   impl ClientPayload for NoPayload {
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NoPayload`
+...
+   | / impl<C, T> ClientPayload for Encoded<C, T>
+   | | where
+   | |     C: DecodeSet<T> + EncodeSet<T>,
+   | |     T: Type + Send + 'static,
+   | |_____________________________^ `ruse::Encoded<C, T>`
+...
+   |   impl ClientPayload for Body {
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ruse::Body`
+note: required by a bound in `encode`
+  --> tests/ui/client_unsupported_payload.rs:28:14
+   |
+28 | fn encode<P: ruse::client::ClientPayload>(value: <P as ruse::PayloadPart>::Value) {
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `encode`
+
+error[E0599]: the method `call` exists for struct `Endpoint<ruse::Multipart<Upload>, Response<ruse::status::Code<200>>>`, but its trait bounds were not satisfied
+  --> tests/ui/client_unsupported_payload.rs:41:20
+   |
+41 |     let _ = UPLOAD.call(
+   |                    ^^^^ method cannot be called due to unsatisfied trait bounds
+   |
+  ::: src/multipart/mod.rs
+   |
+   | pub struct Multipart<T> {
+   | ----------------------- doesn't satisfy `<_ as PayloadPart>::Value = Multipart<Upload>`, `_: ClientPayload` or `ruse::Multipart<Upload>: Serialize`
+   |
+   = note: the following trait bounds were not satisfied:
+           `<ruse::Multipart<Upload> as ruse::PayloadPart>::Value = ruse::Multipart<Upload>`
+           which is required by `ruse::Multipart<Upload>: ruse::client::ClientPayload`
+           `ruse::Multipart<Upload>: Serialize`
+           which is required by `ruse::Multipart<Upload>: ruse::client::ClientPayload`
+
+error[E0599]: the method `call` exists for struct `Endpoint<OneOf<(ruse::Encoded<Json, JsonBody>, ruse::Encoded<Form, FormBody>)>, Response<ruse::status::Code<200>>>`, but its trait bounds were not satisfied
+  --> tests/ui/client_unsupported_payload.rs:45:20
+   |
+45 |     let _ = ONE_OF.call(
+   |                    ^^^^ method cannot be called due to unsatisfied trait bounds
+   |
+  ::: src/one_of.rs
+   |
+   | pub struct OneOf<L> {
+   | ------------------- doesn't satisfy `<_ as PayloadPart>::Value = OneOf<(Encoded<Json, JsonBody>, Encoded<Form, FormBody>)>`, `_: ClientPayload` or `_: Serialize`
+   |
+   = note: the following trait bounds were not satisfied:
+           `<OneOf<(ruse::Encoded<Json, JsonBody>, ruse::Encoded<Form, FormBody>)> as ruse::PayloadPart>::Value = OneOf<(ruse::Encoded<Json, JsonBody>, ruse::Encoded<Form, FormBody>)>`
+           which is required by `OneOf<(ruse::Encoded<Json, JsonBody>, ruse::Encoded<Form, FormBody>)>: ruse::client::ClientPayload`
+           `OneOf<(ruse::Encoded<Json, JsonBody>, ruse::Encoded<Form, FormBody>)>: Serialize`
+           which is required by `OneOf<(ruse::Encoded<Json, JsonBody>, ruse::Encoded<Form, FormBody>)>: ruse::client::ClientPayload`

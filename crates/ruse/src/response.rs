@@ -65,6 +65,7 @@ pub struct Response<S, B = (), H = NoHeaders> {
     headers: StaticHeaders,
     content_type: Option<&'static str>,
     bodyless: bool,
+    bodyless_value: Option<fn() -> Box<dyn Any + Send>>,
     #[allow(clippy::type_complexity)]
     _marker: PhantomData<fn() -> (S, B, H)>,
 }
@@ -77,6 +78,7 @@ impl<S, B, H> Response<S, B, H> {
             headers: StaticHeaders::EMPTY,
             content_type: None,
             bodyless: false,
+            bodyless_value: None,
             _marker: PhantomData,
         }
     }
@@ -129,13 +131,17 @@ impl<S, B, H> Response<S, B, H> {
     /// ```
     ///
     /// Requiring `B: Default` restricts it to bodies a future client could
-    /// recreate from nothing, such as a unit error type.
+    /// recreate from nothing, such as a unit error type. A declaration with
+    /// typed headers needs `H: Default` too, so the client can rebuild
+    /// `WithHeaders(B::default(), H::default())`.
     #[must_use]
     pub const fn no_content(mut self) -> Self
     where
         B: Default,
+        H: BodylessDefault<B>,
     {
         self.bodyless = true;
+        self.bodyless_value = <H as BodylessDefault<B>>::DEFAULT;
         self
     }
 }
@@ -164,6 +170,7 @@ impl<S, B, H> fmt::Debug for Response<S, B, H> {
             .field("static_headers", &self.headers)
             .field("content_type", &self.content_type)
             .field("bodyless", &self.bodyless)
+            .field("bodyless_value", &self.bodyless_value.is_some())
             .finish()
     }
 }
@@ -195,6 +202,33 @@ impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.0.serialize(serializer)
     }
+}
+
+/// Builds the value a [`no_content`](Response::no_content) declaration takes
+/// when a client decodes it.
+///
+/// A bodyless response has no bytes to decode, so the client recreates the
+/// handler-side value from nothing. `no_content` already requires the body to
+/// be `Default`; this trait adds the header type, and keeps `NoHeaders` from
+/// needing a `Default` impl of its own. Users never implement it by hand.
+#[doc(hidden)]
+pub trait BodylessDefault<B> {
+    /// A function that builds the declaration's value, or `None` when it
+    /// can't be recreated.
+    const DEFAULT: Option<fn() -> Box<dyn Any + Send>>;
+}
+
+impl<B: Default + Send + 'static> BodylessDefault<B> for NoHeaders {
+    const DEFAULT: Option<fn() -> Box<dyn Any + Send>> = Some(|| Box::new(B::default()));
+}
+
+impl<B, H> BodylessDefault<B> for H
+where
+    B: Default + Send + 'static,
+    H: Default + Type + Serialize + Send + 'static,
+{
+    const DEFAULT: Option<fn() -> Box<dyn Any + Send>> =
+        Some(|| Box::new(WithHeaders(B::default(), H::default())));
 }
 
 /// How a response body is encoded. Users never build it.
@@ -394,6 +428,7 @@ impl Attach for NoHeaders {
             handed_over: TypeId::of::<B::Value>(),
             encode: encode_plain::<B>,
             bodyless: false,
+            bodyless_value: None,
         }
     }
 }
@@ -412,6 +447,7 @@ where
             handed_over: TypeId::of::<WithHeaders<B::Value, H>>(),
             encode: encode_with_headers::<B, H>,
             bodyless: false,
+            bodyless_value: None,
         }
     }
 }
@@ -448,6 +484,7 @@ where
             annotations: self.annotations,
             static_headers: self.headers,
             bodyless: self.bodyless,
+            bodyless_value: self.bodyless_value,
             ..meta
         }
     }

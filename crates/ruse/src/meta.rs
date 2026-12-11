@@ -3,7 +3,10 @@
 //! An endpoint's types live in its type parameters; this is the type-erased
 //! copy that validation, routing and exporters such as `ruse-openapi` read.
 
-use std::{any::TypeId, fmt};
+use std::{
+    any::{Any, TypeId},
+    fmt,
+};
 
 use http::StatusCode;
 use specta::{Type, Types, datatype::DataType};
@@ -320,6 +323,8 @@ pub struct ResponseMeta {
     /// Set by `Response::no_content`: the status is sent with no body and no
     /// content type.
     pub(crate) bodyless: bool,
+    /// Builds the value for a bodyless declaration, when it can be recreated.
+    pub(crate) bodyless_value: Option<fn() -> Box<dyn Any + Send>>,
 }
 
 impl ResponseMeta {

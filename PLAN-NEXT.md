@@ -191,13 +191,21 @@ be skipped.
   Swagger's own configuration; the CDN assets are pinned and SHA-384 checked.
 
 ## 7. Client and testing
-- [ ] `ruse-client`:
-  - `ENDPOINT.call(&client, req)` returns
-    `Result<Responses<..>, ClientError<Errors<..>>>`;
-  - options for `base_url`, transforming requests and responses, and a response
-    mode (decoded / decoded plus raw / raw only).
-- [ ] `ENDPOINT.url(&path, &query)` builds typed URLs.
-- [ ] `ruse::test::client(router)`: a typed in-memory client.
+- [x] `ruse::client` is platform-agnostic: a `Transport` returns an
+  `http::Response`, and `Client` adds `base_url`, request and response
+  transformations, and `Routes::of(&router)` for group and `nest` prefixes.
+  `ENDPOINT.call(&client, args)` returns
+  `Result<Responses<..>, ClientError<Errors<..>>>`, `call_with_raw` also
+  returns the response parts, and `call_raw` returns the
+  `http::Response<Body>` without decoding. Declared errors, the default
+  `400 DecodeError` and undeclared statuses are the `ClientError` variants.
+- [x] `ruse-client`: `ReqwestTransport` and `client(base_url)`, with buffered
+  request and response bodies on `wasm32` where `fetch` needs them.
+- [x] `ENDPOINT.url(&path, &query)` builds typed relative URLs with the
+  client's path and query encoding.
+- [x] `ruse::test::client(router)`: a typed in-memory client that panics on
+  an invalid router. `Responses` and `Errors` gain
+  `get/take/is::<T, _>()` for their declared types.
 - [ ] A TypeScript client generated through specta.
 
 ## 8. Runtime and platforms

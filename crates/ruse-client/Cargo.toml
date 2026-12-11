@@ -1,0 +1,25 @@
+[package]
+name = "ruse-client"
+description = "Reqwest client for Ruse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+ruse.workspace = true
+http.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+ruse-hyper.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+specta = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+
+[lints]
+workspace = true

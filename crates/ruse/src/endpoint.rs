@@ -234,7 +234,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
     /// ```
     ///
     /// Only the `400` failures are replaced. `413` and `415` are decided
-    /// before decoding and stay as they are. A [`Router::on_decode_error`]
+    /// before decoding and stay as they are. A [`Router::on_decode_error`](crate::Router::on_decode_error)
     /// default applies to every endpoint that doesn't set its own.
     ///
     /// `T` must be a JSON body with an `HttpStatus` impl that converts from
@@ -302,6 +302,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
         ErasedEndpoint::new(
             self.method,
             self.id,
+            path.clone(),
             path,
             invalid_prefix,
             self.annotations,
@@ -356,6 +357,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
         ErasedEndpoint::new(
             self.method,
             self.id,
+            path.clone(),
             path,
             invalid_prefix,
             self.annotations,
@@ -404,6 +406,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
         ErasedEndpoint::new(
             self.method,
             self.id,
+            path.clone(),
             path,
             invalid_prefix,
             self.annotations,
@@ -444,6 +447,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
         ErasedEndpoint::new(
             self.method,
             self.id,
+            path.clone(),
             path,
             invalid_prefix,
             self.annotations,
@@ -458,8 +462,39 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
         )
     }
 
+    /// The endpoint's HTTP method.
+    pub(crate) const fn method(&self) -> Method {
+        self.method
+    }
+
+    /// The endpoint's identifier, before any group namespace.
+    pub(crate) const fn id(&self) -> &'static str {
+        self.id
+    }
+
+    /// The payload options set with [`Endpoint::payload`].
+    pub(crate) const fn payload_options(&self) -> PayloadOptions {
+        self.payload
+    }
+
+    /// The success declarations, with their annotations.
+    pub(crate) fn response_values(&self) -> Out
+    where
+        Out: Copy,
+    {
+        self.responses
+    }
+
+    /// The error declarations, with their annotations.
+    pub(crate) fn error_values(&self) -> Err
+    where
+        Err: Copy,
+    {
+        self.errors
+    }
+
     /// The endpoint's full path, and an invalid prefix if it has one.
-    fn resolved_path(&self) -> (Cow<'static, str>, Option<&'static str>) {
+    pub(crate) fn resolved_path(&self) -> (Cow<'static, str>, Option<&'static str>) {
         match self.prefix {
             Some(prefix) => (
                 Cow::Owned(prefix::join(prefix, self.path)),

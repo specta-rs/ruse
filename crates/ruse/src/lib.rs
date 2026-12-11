@@ -38,6 +38,7 @@
 
 mod annotation;
 mod body;
+pub mod client;
 pub mod codec;
 mod cookie;
 mod decode_error;
@@ -60,6 +61,7 @@ mod router;
 pub mod sse;
 mod state;
 pub mod status;
+pub mod test;
 mod timer;
 mod union;
 mod validate;
@@ -97,7 +99,9 @@ pub use sse::{Event, Sse};
 pub use state::State;
 pub use status::HttpStatus;
 pub use timer::Timer;
-pub use union::{Contains, Declared, Errors, ResponseExt, ResponseSet, Responses};
+pub use union::{
+    Contains, Declared, DecodeOutput, DecodeResponses, Errors, ResponseExt, ResponseSet, Responses,
+};
 pub use validate::{ValidationError, ValidationErrorKind};
 pub use ws::{Socket, WebSocket};
 

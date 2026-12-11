@@ -51,13 +51,16 @@ fn generate() -> String {
     out.push('\n');
 
     let imports = [
+        "use http::{HeaderMap, StatusCode};",
         "use serde::Serialize;",
         "",
         "use crate::{",
+        "    body::Body,",
+        "    client::decode::DecodeDeclaration,",
         "    encoded::Encoded,",
         "    meta::ResponseMeta,",
         "    response::{Declare, Response, WithHeaders},",
-        "    union::{Contains, ResponseSet},",
+        "    union::{Contains, DecodeOutput, DecodeResponses, ResponseSet},",
         "};",
         "",
     ];
@@ -86,6 +89,34 @@ fn generate() -> String {
             out.push_str(&format!("self.{i}.meta()"));
         }
         out.push_str("]\n    }\n}\n\n");
+
+        // The client decodes a response by status. Like `metas` this lives on
+        // the tuple, so the status is compared against each declaration's
+        // metadata without a map.
+        let decodable = (0..n)
+            .map(|i| format!("A{i}: Declare + DecodeDeclaration + Send + Sync"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!(
+            "impl<{decodable}> DecodeResponses for {ty} {{\n"
+        ));
+        out.push_str("    async fn decode(\n");
+        out.push_str("        &self,\n");
+        out.push_str("        status: StatusCode,\n");
+        out.push_str("        headers: &HeaderMap,\n");
+        out.push_str("        body: Body,\n");
+        out.push_str("    ) -> DecodeOutput {\n");
+        for i in 0..n {
+            out.push_str(&format!(
+                "        if self.{i}.meta().status() == status {{\n"
+            ));
+            out.push_str(&format!(
+                "            return (Some(self.{i}.decode(headers, body).await), Body::empty());\n"
+            ));
+            out.push_str("        }\n");
+        }
+        out.push_str("        (None, body)\n");
+        out.push_str("    }\n}\n\n");
 
         for position in 0..n {
             // Match the `Response` at `position` directly rather than through

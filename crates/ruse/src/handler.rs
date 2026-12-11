@@ -119,6 +119,7 @@ pub struct ErasedEndpoint {
     method: Method,
     id: &'static str,
     path: Cow<'static, str>,
+    endpoint_path: Cow<'static, str>,
     invalid_prefix: Option<&'static str>,
     annotations: Annotations,
     group: Option<SharedGroup>,
@@ -148,11 +149,12 @@ impl fmt::Debug for EndpointScope {
 }
 
 impl ErasedEndpoint {
-    #[allow(clippy::large_types_passed_by_value)]
+    #[allow(clippy::large_types_passed_by_value, clippy::too_many_arguments)]
     pub(crate) fn new(
         method: Method,
         id: &'static str,
         path: Cow<'static, str>,
+        endpoint_path: Cow<'static, str>,
         invalid_prefix: Option<&'static str>,
         annotations: Annotations,
         handler: Arc<dyn ErasedHandler>,
@@ -162,6 +164,7 @@ impl ErasedEndpoint {
             method,
             id,
             path,
+            endpoint_path,
             invalid_prefix,
             annotations,
             group: None,
@@ -202,6 +205,15 @@ impl ErasedEndpoint {
     /// It has `:name` path parameters.
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// The endpoint's own path, before group, `nest` or `merge` prefixes.
+    ///
+    /// This is the path written on the endpoint, including its
+    /// [`Endpoint::prefix`](crate::Endpoint::prefix), and it's what the
+    /// client and [`Routes`](crate::client::Routes) identify an endpoint by.
+    pub fn endpoint_path(&self) -> &str {
+        &self.endpoint_path
     }
 
     /// The `:name` path parameters of the full route pattern, in order.
@@ -376,6 +388,7 @@ impl fmt::Debug for ErasedEndpoint {
             .field("id", &self.id)
             .field("operation_id", &self.operation_id())
             .field("path", &self.path)
+            .field("endpoint_path", &self.endpoint_path)
             .field("group", &self.group)
             .field("input", &self.input())
             .field("responses", &self.responses())

@@ -17,12 +17,12 @@ use specta::Type;
 
 // Request and response types ------------------------------------------------
 
-#[derive(Deserialize, Type)]
+#[derive(Deserialize, Serialize, Type)]
 struct UserPath {
     id: u32,
 }
 
-#[derive(Serialize, Type)]
+#[derive(Deserialize, Serialize, Type)]
 struct User {
     id: u32,
     name: String,
@@ -140,6 +140,19 @@ fn legacy() -> Router {
 
 /// Builds the application router. Nothing in the core is async; a platform
 /// adapter can await whatever it needs here.
+///
+/// The same consts drive the server and the client. A test can call the
+/// router in memory with [`ruse::test::client`], and an application can call
+/// the running server with the reqwest client:
+///
+/// ```ignore
+/// let client = ruse_client::client("http://localhost:3000")
+///     .routes(ruse_client::Routes::of(&router));
+/// let responses = GET_USER
+///     .call(&client, ruse::client::Args::new(UserPath { id: 1 }, (), (), ruse::NoPayload))
+///     .await?;
+/// let user = responses.take::<User, 0>()?;
+/// ```
 async fn build() -> Router {
     // A real application might load configuration or connect a database
     // here. Nothing in Ruse itself needs this to be async.
@@ -214,5 +227,25 @@ mod tests {
     async fn the_example_router_is_valid() {
         // `build` generates the document, which validates the router.
         let _ = build().await;
+    }
+
+    #[tokio::test]
+    async fn the_test_client_calls_the_router() {
+        let router = build().await;
+        // The reqwest client shares the same client, routes and encoding as
+        // the in-memory one; it just sends over a socket.
+        let _http =
+            ruse_client::client("http://localhost:3000").routes(ruse_client::Routes::of(&router));
+        let client = ruse::test::client(router);
+        let responses = GET_USER
+            .call(
+                &client,
+                ruse::client::Args::new(UserPath { id: 7 }, (), (), ruse::NoPayload),
+            )
+            .await
+            .expect("the request succeeds");
+        let user = responses.take::<User, 0>().expect("a user");
+        assert_eq!(user.id, 7);
+        assert_eq!(user.name, "hello, user 7");
     }
 }

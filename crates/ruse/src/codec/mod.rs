@@ -265,7 +265,7 @@ impl<T: DeserializeOwned> Decoder<T> for Form {
 }
 
 /// Percent-encodes `value` for a form, with spaces as `+`.
-fn form_encode(value: &str, out: &mut String) {
+pub(crate) fn form_encode(value: &str, out: &mut String) {
     for byte in value.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => {

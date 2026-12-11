@@ -10,13 +10,16 @@
 //! rustfmt --edition 2024 crates/ruse/src/union/tuples.rs
 //! ```
 
+use http::{HeaderMap, StatusCode};
 use serde::Serialize;
 
 use crate::{
+    body::Body,
+    client::decode::DecodeDeclaration,
     encoded::Encoded,
     meta::ResponseMeta,
     response::{Declare, Response, WithHeaders},
-    union::{Contains, ResponseSet},
+    union::{Contains, DecodeOutput, DecodeResponses, ResponseSet},
 };
 
 impl<A0: Declare> ResponseSet for (A0,) {
@@ -24,6 +27,15 @@ impl<A0: Declare> ResponseSet for (A0,) {
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta()]
+    }
+}
+
+impl<A0: Declare + DecodeDeclaration + Send + Sync> DecodeResponses for (A0,) {
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -48,6 +60,20 @@ impl<A0: Declare, A1: Declare> ResponseSet for (A0, A1) {
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta(), self.1.meta()]
+    }
+}
+
+impl<A0: Declare + DecodeDeclaration + Send + Sync, A1: Declare + DecodeDeclaration + Send + Sync>
+    DecodeResponses for (A0, A1)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -88,6 +114,26 @@ impl<A0: Declare, A1: Declare, A2: Declare> ResponseSet for (A0, A1, A2) {
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta(), self.1.meta(), self.2.meta()]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -144,6 +190,30 @@ impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare> ResponseSet for (A0, A1
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta(), self.1.meta(), self.2.meta(), self.3.meta()]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2, A3)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -224,6 +294,34 @@ impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare> ResponseSe
             self.3.meta(),
             self.4.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2, A3, A4)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -328,6 +426,38 @@ impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declar
             self.4.meta(),
             self.5.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+    A5: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2, A3, A4, A5)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        if self.5.meta().status() == status {
+            return (Some(self.5.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -450,6 +580,42 @@ impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declar
             self.5.meta(),
             self.6.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+    A5: Declare + DecodeDeclaration + Send + Sync,
+    A6: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2, A3, A4, A5, A6)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        if self.5.meta().status() == status {
+            return (Some(self.5.decode(headers, body).await), Body::empty());
+        }
+        if self.6.meta().status() == status {
+            return (Some(self.6.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -598,6 +764,46 @@ impl<
             self.6.meta(),
             self.7.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+    A5: Declare + DecodeDeclaration + Send + Sync,
+    A6: Declare + DecodeDeclaration + Send + Sync,
+    A7: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2, A3, A4, A5, A6, A7)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        if self.5.meta().status() == status {
+            return (Some(self.5.decode(headers, body).await), Body::empty());
+        }
+        if self.6.meta().status() == status {
+            return (Some(self.6.decode(headers, body).await), Body::empty());
+        }
+        if self.7.meta().status() == status {
+            return (Some(self.7.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -765,6 +971,50 @@ impl<
             self.7.meta(),
             self.8.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+    A5: Declare + DecodeDeclaration + Send + Sync,
+    A6: Declare + DecodeDeclaration + Send + Sync,
+    A7: Declare + DecodeDeclaration + Send + Sync,
+    A8: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        if self.5.meta().status() == status {
+            return (Some(self.5.decode(headers, body).await), Body::empty());
+        }
+        if self.6.meta().status() == status {
+            return (Some(self.6.decode(headers, body).await), Body::empty());
+        }
+        if self.7.meta().status() == status {
+            return (Some(self.7.decode(headers, body).await), Body::empty());
+        }
+        if self.8.meta().status() == status {
+            return (Some(self.8.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -951,6 +1201,54 @@ impl<
             self.8.meta(),
             self.9.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+    A5: Declare + DecodeDeclaration + Send + Sync,
+    A6: Declare + DecodeDeclaration + Send + Sync,
+    A7: Declare + DecodeDeclaration + Send + Sync,
+    A8: Declare + DecodeDeclaration + Send + Sync,
+    A9: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        if self.5.meta().status() == status {
+            return (Some(self.5.decode(headers, body).await), Body::empty());
+        }
+        if self.6.meta().status() == status {
+            return (Some(self.6.decode(headers, body).await), Body::empty());
+        }
+        if self.7.meta().status() == status {
+            return (Some(self.7.decode(headers, body).await), Body::empty());
+        }
+        if self.8.meta().status() == status {
+            return (Some(self.8.decode(headers, body).await), Body::empty());
+        }
+        if self.9.meta().status() == status {
+            return (Some(self.9.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -1156,6 +1454,58 @@ impl<
             self.9.meta(),
             self.10.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+    A5: Declare + DecodeDeclaration + Send + Sync,
+    A6: Declare + DecodeDeclaration + Send + Sync,
+    A7: Declare + DecodeDeclaration + Send + Sync,
+    A8: Declare + DecodeDeclaration + Send + Sync,
+    A9: Declare + DecodeDeclaration + Send + Sync,
+    A10: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        if self.5.meta().status() == status {
+            return (Some(self.5.decode(headers, body).await), Body::empty());
+        }
+        if self.6.meta().status() == status {
+            return (Some(self.6.decode(headers, body).await), Body::empty());
+        }
+        if self.7.meta().status() == status {
+            return (Some(self.7.decode(headers, body).await), Body::empty());
+        }
+        if self.8.meta().status() == status {
+            return (Some(self.8.decode(headers, body).await), Body::empty());
+        }
+        if self.9.meta().status() == status {
+            return (Some(self.9.decode(headers, body).await), Body::empty());
+        }
+        if self.10.meta().status() == status {
+            return (Some(self.10.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -1380,6 +1730,62 @@ impl<
             self.10.meta(),
             self.11.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+    A5: Declare + DecodeDeclaration + Send + Sync,
+    A6: Declare + DecodeDeclaration + Send + Sync,
+    A7: Declare + DecodeDeclaration + Send + Sync,
+    A8: Declare + DecodeDeclaration + Send + Sync,
+    A9: Declare + DecodeDeclaration + Send + Sync,
+    A10: Declare + DecodeDeclaration + Send + Sync,
+    A11: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        if self.5.meta().status() == status {
+            return (Some(self.5.decode(headers, body).await), Body::empty());
+        }
+        if self.6.meta().status() == status {
+            return (Some(self.6.decode(headers, body).await), Body::empty());
+        }
+        if self.7.meta().status() == status {
+            return (Some(self.7.decode(headers, body).await), Body::empty());
+        }
+        if self.8.meta().status() == status {
+            return (Some(self.8.decode(headers, body).await), Body::empty());
+        }
+        if self.9.meta().status() == status {
+            return (Some(self.9.decode(headers, body).await), Body::empty());
+        }
+        if self.10.meta().status() == status {
+            return (Some(self.10.decode(headers, body).await), Body::empty());
+        }
+        if self.11.meta().status() == status {
+            return (Some(self.11.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -1623,6 +2029,66 @@ impl<
             self.11.meta(),
             self.12.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+    A5: Declare + DecodeDeclaration + Send + Sync,
+    A6: Declare + DecodeDeclaration + Send + Sync,
+    A7: Declare + DecodeDeclaration + Send + Sync,
+    A8: Declare + DecodeDeclaration + Send + Sync,
+    A9: Declare + DecodeDeclaration + Send + Sync,
+    A10: Declare + DecodeDeclaration + Send + Sync,
+    A11: Declare + DecodeDeclaration + Send + Sync,
+    A12: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        if self.5.meta().status() == status {
+            return (Some(self.5.decode(headers, body).await), Body::empty());
+        }
+        if self.6.meta().status() == status {
+            return (Some(self.6.decode(headers, body).await), Body::empty());
+        }
+        if self.7.meta().status() == status {
+            return (Some(self.7.decode(headers, body).await), Body::empty());
+        }
+        if self.8.meta().status() == status {
+            return (Some(self.8.decode(headers, body).await), Body::empty());
+        }
+        if self.9.meta().status() == status {
+            return (Some(self.9.decode(headers, body).await), Body::empty());
+        }
+        if self.10.meta().status() == status {
+            return (Some(self.10.decode(headers, body).await), Body::empty());
+        }
+        if self.11.meta().status() == status {
+            return (Some(self.11.decode(headers, body).await), Body::empty());
+        }
+        if self.12.meta().status() == status {
+            return (Some(self.12.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -1885,6 +2351,70 @@ impl<
             self.12.meta(),
             self.13.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+    A5: Declare + DecodeDeclaration + Send + Sync,
+    A6: Declare + DecodeDeclaration + Send + Sync,
+    A7: Declare + DecodeDeclaration + Send + Sync,
+    A8: Declare + DecodeDeclaration + Send + Sync,
+    A9: Declare + DecodeDeclaration + Send + Sync,
+    A10: Declare + DecodeDeclaration + Send + Sync,
+    A11: Declare + DecodeDeclaration + Send + Sync,
+    A12: Declare + DecodeDeclaration + Send + Sync,
+    A13: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        if self.5.meta().status() == status {
+            return (Some(self.5.decode(headers, body).await), Body::empty());
+        }
+        if self.6.meta().status() == status {
+            return (Some(self.6.decode(headers, body).await), Body::empty());
+        }
+        if self.7.meta().status() == status {
+            return (Some(self.7.decode(headers, body).await), Body::empty());
+        }
+        if self.8.meta().status() == status {
+            return (Some(self.8.decode(headers, body).await), Body::empty());
+        }
+        if self.9.meta().status() == status {
+            return (Some(self.9.decode(headers, body).await), Body::empty());
+        }
+        if self.10.meta().status() == status {
+            return (Some(self.10.decode(headers, body).await), Body::empty());
+        }
+        if self.11.meta().status() == status {
+            return (Some(self.11.decode(headers, body).await), Body::empty());
+        }
+        if self.12.meta().status() == status {
+            return (Some(self.12.decode(headers, body).await), Body::empty());
+        }
+        if self.13.meta().status() == status {
+            return (Some(self.13.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -2183,6 +2713,91 @@ impl<
             self.13.meta(),
             self.14.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+    A5: Declare + DecodeDeclaration + Send + Sync,
+    A6: Declare + DecodeDeclaration + Send + Sync,
+    A7: Declare + DecodeDeclaration + Send + Sync,
+    A8: Declare + DecodeDeclaration + Send + Sync,
+    A9: Declare + DecodeDeclaration + Send + Sync,
+    A10: Declare + DecodeDeclaration + Send + Sync,
+    A11: Declare + DecodeDeclaration + Send + Sync,
+    A12: Declare + DecodeDeclaration + Send + Sync,
+    A13: Declare + DecodeDeclaration + Send + Sync,
+    A14: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses
+    for (
+        A0,
+        A1,
+        A2,
+        A3,
+        A4,
+        A5,
+        A6,
+        A7,
+        A8,
+        A9,
+        A10,
+        A11,
+        A12,
+        A13,
+        A14,
+    )
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        if self.5.meta().status() == status {
+            return (Some(self.5.decode(headers, body).await), Body::empty());
+        }
+        if self.6.meta().status() == status {
+            return (Some(self.6.decode(headers, body).await), Body::empty());
+        }
+        if self.7.meta().status() == status {
+            return (Some(self.7.decode(headers, body).await), Body::empty());
+        }
+        if self.8.meta().status() == status {
+            return (Some(self.8.decode(headers, body).await), Body::empty());
+        }
+        if self.9.meta().status() == status {
+            return (Some(self.9.decode(headers, body).await), Body::empty());
+        }
+        if self.10.meta().status() == status {
+            return (Some(self.10.decode(headers, body).await), Body::empty());
+        }
+        if self.11.meta().status() == status {
+            return (Some(self.11.decode(headers, body).await), Body::empty());
+        }
+        if self.12.meta().status() == status {
+            return (Some(self.12.decode(headers, body).await), Body::empty());
+        }
+        if self.13.meta().status() == status {
+            return (Some(self.13.decode(headers, body).await), Body::empty());
+        }
+        if self.14.meta().status() == status {
+            return (Some(self.14.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 
@@ -2501,6 +3116,96 @@ impl<
             self.14.meta(),
             self.15.meta(),
         ]
+    }
+}
+
+impl<
+    A0: Declare + DecodeDeclaration + Send + Sync,
+    A1: Declare + DecodeDeclaration + Send + Sync,
+    A2: Declare + DecodeDeclaration + Send + Sync,
+    A3: Declare + DecodeDeclaration + Send + Sync,
+    A4: Declare + DecodeDeclaration + Send + Sync,
+    A5: Declare + DecodeDeclaration + Send + Sync,
+    A6: Declare + DecodeDeclaration + Send + Sync,
+    A7: Declare + DecodeDeclaration + Send + Sync,
+    A8: Declare + DecodeDeclaration + Send + Sync,
+    A9: Declare + DecodeDeclaration + Send + Sync,
+    A10: Declare + DecodeDeclaration + Send + Sync,
+    A11: Declare + DecodeDeclaration + Send + Sync,
+    A12: Declare + DecodeDeclaration + Send + Sync,
+    A13: Declare + DecodeDeclaration + Send + Sync,
+    A14: Declare + DecodeDeclaration + Send + Sync,
+    A15: Declare + DecodeDeclaration + Send + Sync,
+> DecodeResponses
+    for (
+        A0,
+        A1,
+        A2,
+        A3,
+        A4,
+        A5,
+        A6,
+        A7,
+        A8,
+        A9,
+        A10,
+        A11,
+        A12,
+        A13,
+        A14,
+        A15,
+    )
+{
+    async fn decode(&self, status: StatusCode, headers: &HeaderMap, body: Body) -> DecodeOutput {
+        if self.0.meta().status() == status {
+            return (Some(self.0.decode(headers, body).await), Body::empty());
+        }
+        if self.1.meta().status() == status {
+            return (Some(self.1.decode(headers, body).await), Body::empty());
+        }
+        if self.2.meta().status() == status {
+            return (Some(self.2.decode(headers, body).await), Body::empty());
+        }
+        if self.3.meta().status() == status {
+            return (Some(self.3.decode(headers, body).await), Body::empty());
+        }
+        if self.4.meta().status() == status {
+            return (Some(self.4.decode(headers, body).await), Body::empty());
+        }
+        if self.5.meta().status() == status {
+            return (Some(self.5.decode(headers, body).await), Body::empty());
+        }
+        if self.6.meta().status() == status {
+            return (Some(self.6.decode(headers, body).await), Body::empty());
+        }
+        if self.7.meta().status() == status {
+            return (Some(self.7.decode(headers, body).await), Body::empty());
+        }
+        if self.8.meta().status() == status {
+            return (Some(self.8.decode(headers, body).await), Body::empty());
+        }
+        if self.9.meta().status() == status {
+            return (Some(self.9.decode(headers, body).await), Body::empty());
+        }
+        if self.10.meta().status() == status {
+            return (Some(self.10.decode(headers, body).await), Body::empty());
+        }
+        if self.11.meta().status() == status {
+            return (Some(self.11.decode(headers, body).await), Body::empty());
+        }
+        if self.12.meta().status() == status {
+            return (Some(self.12.decode(headers, body).await), Body::empty());
+        }
+        if self.13.meta().status() == status {
+            return (Some(self.13.decode(headers, body).await), Body::empty());
+        }
+        if self.14.meta().status() == status {
+            return (Some(self.14.decode(headers, body).await), Body::empty());
+        }
+        if self.15.meta().status() == status {
+            return (Some(self.15.decode(headers, body).await), Body::empty());
+        }
+        (None, body)
     }
 }
 

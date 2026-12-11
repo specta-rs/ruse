@@ -10,9 +10,9 @@
 
 mod tuples;
 
-use std::{any::Any, fmt, marker::PhantomData};
+use std::{any::Any, fmt, future::Future, marker::PhantomData};
 
-use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, header};
+use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
 use serde::Serialize;
 
 use crate::{
@@ -90,6 +90,40 @@ impl<S, C, B> Contains<B, 0> for Response<S, Encoded<C, B>> {}
 
 #[diagnostic::do_not_recommend]
 impl<S, C, B, H: Serialize> Contains<WithHeaders<B, H>, 0> for Response<S, Encoded<C, B>, H> {}
+
+/// What [`DecodeResponses::decode`] returns: the declared value, or the body
+/// back when no declaration matched.
+#[doc(hidden)]
+pub type DecodeOutput = (Option<Result<Box<dyn Any + Send>, String>>, Body);
+
+/// Decodes a response into the value one of its declarations takes.
+///
+/// The client uses it to turn an HTTP response back into
+/// [`Responses`] or [`Errors`]. Only declarations whose bodies can be
+/// decoded implement it; a streaming or WebSocket body fails to compile
+/// here, and raw responses are read with
+/// [`Endpoint::call_raw`](crate::Endpoint::call_raw).
+///
+/// Implemented for a single [`Response`] and for each tuple length in the
+/// generated `tuples.rs`. Users never implement it by hand.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the client can't decode the endpoint's responses",
+    label = "not decodable",
+    note = "streams, `Sse` and `WebSocket` responses are read with `Endpoint::call_raw`"
+)]
+pub trait DecodeResponses {
+    /// Decodes the response with `status` into a boxed declaration value.
+    ///
+    /// `None` means no declaration has that status, and `body` is returned
+    /// undecoded so the caller can try another union or report it.
+    fn decode(
+        &self,
+        status: StatusCode,
+        headers: &HeaderMap,
+        body: Body,
+    ) -> impl Future<Output = DecodeOutput> + Send;
+}
 
 /// A raw `http::Response` returned by a handler.
 ///
@@ -180,6 +214,58 @@ impl<L> Responses<L> {
     pub(crate) fn into_parts(self) -> ResponseParts {
         self.parts
     }
+
+    /// Wraps a value that was already boxed by a client decode.
+    pub(crate) fn from_boxed(value: Box<dyn Any + Send>) -> Self {
+        Self {
+            parts: ResponseParts {
+                value,
+                headers: ExtraHeaders::empty(),
+            },
+            _marker: PhantomData,
+        }
+    }
+
+    /// Reads the declaration value of type `T`.
+    ///
+    /// Exactly one declaration in `L` must take `T`, so asking for a type
+    /// that isn't declared fails to compile. The value is `None` when this
+    /// response is one of the other declarations.
+    pub fn get<T: 'static, const I: usize>(&self) -> Option<&T>
+    where
+        L: Contains<T, I>,
+    {
+        self.parts.value.downcast_ref::<T>()
+    }
+
+    /// Whether this response is the declaration value of type `T`.
+    ///
+    /// Exactly one declaration in `L` must take `T`.
+    pub fn is<T: 'static, const I: usize>(&self) -> bool
+    where
+        L: Contains<T, I>,
+    {
+        self.parts.value.is::<T>()
+    }
+
+    /// Takes the declaration value of type `T`.
+    ///
+    /// Exactly one declaration in `L` must take `T`. The response itself
+    /// comes back in the error when it is one of the other declarations, so it
+    /// can still be read or returned.
+    pub fn take<T: 'static, const I: usize>(self) -> Result<T, Self>
+    where
+        L: Contains<T, I>,
+    {
+        let ResponseParts { value, headers } = self.parts;
+        match value.downcast::<T>() {
+            Ok(value) => Ok(*value),
+            Err(value) => Err(Self {
+                parts: ResponseParts { value, headers },
+                _marker: PhantomData,
+            }),
+        }
+    }
 }
 
 impl Responses<()> {
@@ -246,6 +332,58 @@ impl<L> Errors<L> {
     /// The boxed value and extra headers.
     pub(crate) fn into_parts(self) -> ResponseParts {
         self.parts
+    }
+
+    /// Wraps a value that was already boxed by a client decode.
+    pub(crate) fn from_boxed(value: Box<dyn Any + Send>) -> Self {
+        Self {
+            parts: ResponseParts {
+                value,
+                headers: ExtraHeaders::empty(),
+            },
+            _marker: PhantomData,
+        }
+    }
+
+    /// Reads the declared error value of type `T`.
+    ///
+    /// Exactly one declaration in `L` must take `T`, so asking for a type
+    /// that isn't declared fails to compile. The value is `None` when this
+    /// error is one of the other declarations.
+    pub fn get<T: 'static, const I: usize>(&self) -> Option<&T>
+    where
+        L: Contains<T, I>,
+    {
+        self.parts.value.downcast_ref::<T>()
+    }
+
+    /// Whether this error is the declared value of type `T`.
+    ///
+    /// Exactly one declaration in `L` must take `T`.
+    pub fn is<T: 'static, const I: usize>(&self) -> bool
+    where
+        L: Contains<T, I>,
+    {
+        self.parts.value.is::<T>()
+    }
+
+    /// Takes the declared error value of type `T`.
+    ///
+    /// Exactly one declaration in `L` must take `T`. The error itself comes
+    /// back in the error when it is one of the other declarations, so it can
+    /// still be read or returned.
+    pub fn take<T: 'static, const I: usize>(self) -> Result<T, Self>
+    where
+        L: Contains<T, I>,
+    {
+        let ResponseParts { value, headers } = self.parts;
+        match value.downcast::<T>() {
+            Ok(value) => Ok(*value),
+            Err(value) => Err(Self {
+                parts: ResponseParts { value, headers },
+                _marker: PhantomData,
+            }),
+        }
     }
 }
 

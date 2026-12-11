@@ -18,3 +18,26 @@ help: consider annotating `Body` with `#[derive(Default)]`
  8 + #[derive(Default)]
  9 | struct Body {
    |
+
+error[E0277]: the trait bound `NoHeaders: ruse::response::BodylessDefault<Body>` is not satisfied
+  --> tests/ui/no_content_not_default.rs:12:54
+   |
+12 | const RESPONSE: response::Ok<Body> = Response::new().no_content();
+   |                                                      ^^^^^^^^^^ the trait `ruse::response::BodylessDefault<Body>` is not implemented for `NoHeaders`
+   |
+help: the trait `ruse::response::BodylessDefault<B>` is conditionally implemented for `NoHeaders`
+  --> src/response.rs
+   |
+   | impl<B: Default + Send + 'static> BodylessDefault<B> for NoHeaders {
+   | ^^^^^^^^-------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |         |
+   |         unsatisfied requirement introduced here: `Body: Default`
+note: required by a bound in `Response::<S, B, H>::no_content`
+  --> src/response.rs
+   |
+   | impl<S, B, H> Response<S, B, H> {
+...
+   |     pub const fn no_content(mut self) -> Self
+...
+   |         H: BodylessDefault<B>,
+   |            ^^^^^^^^^^^^^^^^^^ required by this bound in `Response::<S, B, H>::no_content`
