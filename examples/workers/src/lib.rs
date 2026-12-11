@@ -9,6 +9,8 @@ use std::sync::{
     atomic::{AtomicU32, Ordering},
 };
 
+mod encodings;
+
 use ruse::{
     Declared, Endpoint, Errors, HttpStatus, Input, Payload, Reply, ReplyOf, Request, RequestOf,
     Response, Responses, Router, StatusCode, WithHeaders, response,
@@ -181,7 +183,8 @@ fn router() -> Router {
                     },
                 )))
             }
-        }));
+        }))
+        .merge(encodings::router());
 
     let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0"))
         .expect("the router is valid");

@@ -23,6 +23,28 @@ Wrangler runs the build command in `wrangler.toml`, which installs
 `worker-build@0.9` if needed and builds the Worker for
 `wasm32-unknown-unknown`.
 
+## Encodings, streams and WebSockets
+
+`src/encodings.rs` adds the endpoints from `examples/encodings`, served by the
+Workers runtime:
+
+```sh
+# A form in, a form back (negotiated by Accept)
+curl -X POST localhost:8787/signup -H 'accept: application/x-www-form-urlencoded' \
+  --data 'email=f%40x.io&interests=a&interests=b'
+# Buffered and streamed multipart uploads
+curl -F username=ferris -F image=@photo.png localhost:8787/avatar
+curl -F username=ferris -F image=@video.mp4 localhost:8787/videos
+# A streamed upload and a streamed download with a Content-Length
+curl --data-binary @large.bin localhost:8787/count
+curl -o download.zip localhost:8787/download
+# Server-sent events with keep-alive comments and a final failure event
+curl -N localhost:8787/ticks
+```
+
+`/chat` is a WebSocket that speaks `chat.v2` or `chat.v1` and echoes
+`{"type":"say","text":".."}` messages in upper case. Keep-alive timers use
+the Workers `Delay`, and the upgrade is answered with a `WebSocketPair`.
 ## Deploy
 
 ```sh

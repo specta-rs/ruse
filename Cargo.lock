@@ -1117,6 +1117,7 @@ dependencies = [
 name = "ruse-example-workers"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "ruse",
  "ruse-openapi",
  "ruse-workers",
