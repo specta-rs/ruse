@@ -1,0 +1,232 @@
+//! A router that exercises every shape the generated client supports.
+
+use ruse::{
+    Bytes as BytesBody, DecodeError, Endpoint, Form, Group, Headers, HttpStatus, Json, Path, Query,
+    ReplyOf, RequestOf, Responses, Router, StatusCode, bytes::Bytes, errors, response,
+};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+/// A path with one parameter.
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct UserPath {
+    pub(crate) id: u32,
+}
+
+/// Query parameters, including an optional one and a repeated one.
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct ListQuery {
+    pub(crate) limit: Option<u32>,
+    pub(crate) tag: Vec<String>,
+}
+
+/// A typed request header.
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct ApiHeaders {
+    pub(crate) authorization: String,
+    #[serde(rename = "x-trace-id")]
+    pub(crate) trace_id: Option<String>,
+}
+
+/// A typed response header.
+#[derive(Serialize, Type)]
+pub(crate) struct LocationHeader {
+    pub(crate) location: String,
+}
+
+/// Typed response headers with a number, an optional value and a list.
+#[derive(Serialize, Type)]
+pub(crate) struct ListHeaders {
+    #[serde(rename = "x-total")]
+    pub(crate) total: u32,
+    #[serde(rename = "x-next")]
+    pub(crate) next: Option<String>,
+    #[serde(rename = "x-tag")]
+    pub(crate) tags: Vec<String>,
+}
+
+/// A user.
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct User {
+    pub(crate) id: u32,
+    pub(crate) name: String,
+    pub(crate) created_at: String,
+}
+
+/// A page of values.
+#[derive(Serialize, Type)]
+pub(crate) struct Page<T> {
+    pub(crate) items: Vec<T>,
+    pub(crate) total: u32,
+}
+
+/// The body of `POST /users`.
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct CreateUser {
+    pub(crate) name: String,
+    pub(crate) age: Option<u32>,
+}
+
+/// The body of `POST /login`.
+#[derive(Deserialize, Serialize, Type)]
+pub(crate) struct Login {
+    pub(crate) username: String,
+    pub(crate) password: String,
+}
+
+/// A liveness response.
+#[derive(Serialize, Type)]
+pub(crate) struct Health {
+    pub(crate) status: String,
+}
+
+/// A validation error that replaces the default `400 DecodeError`.
+#[derive(Debug, Serialize, Type)]
+pub(crate) struct ValidationError {
+    pub(crate) message: String,
+}
+
+impl HttpStatus for ValidationError {
+    const STATUS: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
+}
+
+impl From<DecodeError> for ValidationError {
+    fn from(error: DecodeError) -> Self {
+        Self {
+            message: error.message,
+        }
+    }
+}
+
+type ListUsersApi = Endpoint<Query<ListQuery>, response::Ok<Page<User>, ListHeaders>>;
+type GetUserApi = Endpoint<
+    (Path<UserPath>, Headers<ApiHeaders>),
+    response::Ok<User>,
+    response::Of<errors::NotFound>,
+>;
+type CreateUserApi = Endpoint<
+    Json<CreateUser>,
+    response::Created<User, LocationHeader>,
+    response::Of<errors::Conflict>,
+>;
+type DeleteUserApi = Endpoint<Path<UserPath>, response::NoContent>;
+type LoginApi = Endpoint<Form<Login>, response::Ok>;
+type RawApi = Endpoint<(), response::Ok<BytesBody>>;
+type FormApi = Endpoint<(), response::Ok<Form<Login>>>;
+type StatsApi = Endpoint<(), response::Ok<Health>>;
+type HealthApi = Endpoint<(), response::Ok<Health>>;
+type VersionApi = Endpoint<(), response::Ok<Health>>;
+type PingApi = Endpoint<()>;
+
+const LIST_USERS: ListUsersApi = Endpoint::get("list", "/");
+const GET_USER: GetUserApi = Endpoint::get("get", "/:id");
+const CREATE_USER: CreateUserApi = Endpoint::post("create", "/");
+const DELETE_USER: DeleteUserApi = Endpoint::delete("delete", "/:id");
+const LOGIN: LoginApi = Endpoint::post("login", "/login");
+const RAW: RawApi = Endpoint::get("raw", "/raw");
+const FORM: FormApi = Endpoint::get("form", "/form");
+const STATS: StatsApi = Endpoint::get("stats", "/stats");
+const HEALTH: HealthApi = Endpoint::get("health", "/health");
+const VERSION: VersionApi = Endpoint::get("version", "/version");
+const PING: PingApi = Endpoint::get("ping", "/ping");
+
+async fn list_users(_: RequestOf<ListUsersApi>) -> ReplyOf<ListUsersApi> {
+    Ok(Responses::new(ruse::WithHeaders(
+        Page {
+            items: Vec::new(),
+            total: 0,
+        },
+        ListHeaders {
+            total: 0,
+            next: None,
+            tags: Vec::new(),
+        },
+    )))
+}
+
+async fn get_user(_: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
+    Err(ruse::Errors::new(errors::NotFound))
+}
+
+async fn create_user(_: RequestOf<CreateUserApi>) -> ReplyOf<CreateUserApi> {
+    Ok(Responses::new(ruse::WithHeaders(
+        User {
+            id: 1,
+            name: "Ada".into(),
+            created_at: "2026-01-01".into(),
+        },
+        LocationHeader {
+            location: "/users/1".into(),
+        },
+    )))
+}
+
+async fn delete_user(_: RequestOf<DeleteUserApi>) -> ReplyOf<DeleteUserApi> {
+    Ok(Responses::new(()))
+}
+
+async fn login(_: RequestOf<LoginApi>) -> ReplyOf<LoginApi> {
+    Ok(Responses::new(()))
+}
+
+async fn raw(_: RequestOf<RawApi>) -> ReplyOf<RawApi> {
+    Ok(Responses::new(Bytes::from_static(b"raw")))
+}
+
+async fn form(_: RequestOf<FormApi>) -> ReplyOf<FormApi> {
+    Ok(Responses::new(Login {
+        username: "ada".into(),
+        password: "secret".into(),
+    }))
+}
+
+async fn stats(_: RequestOf<StatsApi>) -> ReplyOf<StatsApi> {
+    Ok(Responses::new(Health {
+        status: "ok".into(),
+    }))
+}
+
+async fn health(_: RequestOf<HealthApi>) -> ReplyOf<HealthApi> {
+    Ok(Responses::new(Health {
+        status: "ok".into(),
+    }))
+}
+
+async fn version(_: RequestOf<VersionApi>) -> ReplyOf<VersionApi> {
+    Ok(Responses::new(Health {
+        status: "ok".into(),
+    }))
+}
+
+async fn ping(_: RequestOf<PingApi>) -> ReplyOf<PingApi> {
+    Ok(Responses::empty())
+}
+
+/// Builds the router every generated-client test uses.
+pub(crate) fn router() -> Router {
+    let users = Group::new("users")
+        .prefix("/users")
+        .on_decode_error::<ValidationError>()
+        .with(LIST_USERS.handle(list_users))
+        .with(GET_USER.handle(get_user))
+        .with(CREATE_USER.handle(create_user))
+        .with(DELETE_USER.handle(delete_user))
+        .with(FORM.handle(form))
+        .with(LOGIN.handle(login));
+
+    let admin = Group::new("admin")
+        .prefix("/admin")
+        .with(STATS.handle(stats));
+
+    let health = Group::new("health")
+        .top_level(true)
+        .with(HEALTH.handle(health));
+
+    Router::new()
+        .group(users)
+        .group(admin)
+        .group(health)
+        .with(RAW.handle(raw))
+        .with(VERSION.handle(version))
+        .with(PING.handle(ping))
+}
