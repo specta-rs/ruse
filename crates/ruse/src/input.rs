@@ -114,6 +114,9 @@ where
 )]
 pub trait DeclaredPayload {}
 
+// `do_not_recommend` reports a missing payload as `NoPayload: DeclaredPayload`,
+// with the message above, rather than as each bound `NoPayload` lacks.
+#[diagnostic::do_not_recommend]
 impl<T: DeserializeOwned + Type> DeclaredPayload for T {}
 
 /// `T`'s metadata, or `None` when `T` is `()` and the part isn't declared.

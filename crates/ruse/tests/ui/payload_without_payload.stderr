@@ -4,50 +4,8 @@ error[E0277]: this endpoint has no payload to annotate
 12 |     Endpoint::get("getUser", "/users").payload(Payload::new());
    |                                        ^^^^^^^ the endpoint's payload is `NoPayload`
    |
-   = help: the trait `specta::Type` is not implemented for `NoPayload`
+   = help: the trait `ruse::DeclaredPayload` is not implemented for `NoPayload`
    = note: declare the payload in the endpoint's `Input`, for example `Input<(), (), (), CreateUser>`
-   = help: the following other types implement trait `specta::Type`:
-             !
-             &T
-             ()
-             (T10, T11, T12, T13)
-             (T11, T12, T13)
-             (T12, T13)
-             (T13,)
-             (T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13)
-           and $N others
-   = note: required for `NoPayload` to implement `ruse::DeclaredPayload`
-note: required by a bound in `Endpoint::<Input<P, Q, H, B>, Out, Err>::payload`
-  --> src/endpoint.rs
-   |
-   | impl<P, Q, H, B, Out, Err> Endpoint<Input<P, Q, H, B>, Out, Err>
-   | where
-   |     B: DeclaredPayload,
-   |        ^^^^^^^^^^^^^^^ required by this bound in `Endpoint::<Input<P, Q, H, B>, Out, Err>::payload`
-...
-   |     pub const fn payload(mut self, payload: Payload<B>) -> Self {
-   |
-
-error[E0277]: this endpoint has no payload to annotate
-  --> tests/ui/payload_without_payload.rs:12:40
-   |
-12 |     Endpoint::get("getUser", "/users").payload(Payload::new());
-   |                                        ^^^^^^^ the endpoint's payload is `NoPayload`
-   |
-   = help: the trait `for<'de> Deserialize<'de>` is not implemented for `NoPayload`
-   = note: declare the payload in the endpoint's `Input`, for example `Input<(), (), (), CreateUser>`
-   = help: the following other types implement trait `Deserialize<'de>`:
-             &'a [u8]
-             &'a std::path::Path
-             &'a str
-             ()
-             (T,)
-             (T0, T1)
-             (T0, T1, T2)
-             (T0, T1, T2, T3)
-           and $N others
-   = note: required for `NoPayload` to implement `DeserializeOwned`
-   = note: required for `NoPayload` to implement `ruse::DeclaredPayload`
 note: required by a bound in `Endpoint::<Input<P, Q, H, B>, Out, Err>::payload`
   --> src/endpoint.rs
    |
