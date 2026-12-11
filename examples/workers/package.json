@@ -1,0 +1,14 @@
+{
+  "name": "ruse-example-workers",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy"
+  },
+  "devDependencies": {
+    "cf": "latest",
+    "wrangler": "latest"
+  }
+}

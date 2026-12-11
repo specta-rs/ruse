@@ -1,0 +1,11 @@
+{
+  // Served at ruse-example-workers.<account>.workers.dev
+  "name": "ruse-example-workers",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-11",
+  "workers_dev": true,
+  "build": {
+    // worker-build installs on first run, then compiles the crate for wasm32-unknown-unknown
+    "command": "cargo install -q \"worker-build@^0.9\" && worker-build --release"
+  }
+}

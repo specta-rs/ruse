@@ -16,12 +16,15 @@ Cloudflare Worker using [`worker`](https://crates.io/crates/worker)
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install worker-build
-npx wrangler dev
+npm install
+cf dev
 ```
 
-Wrangler runs the build command in `wrangler.toml`, which installs
+`cloudflare.config.ts` names the Worker and sets its compatibility date.
+`wrangler.config.ts` holds the build command, which installs
 `worker-build@0.9` if needed and builds the Worker for
-`wasm32-unknown-unknown`.
+`wasm32-unknown-unknown`. `wrangler.jsonc` carries the same settings for
+`wrangler dev` and `wrangler deploy`.
 
 ## Encodings, streams and WebSockets
 
@@ -48,8 +51,13 @@ the Workers `Delay`, and the upgrade is answered with a `WebSocketPair`.
 ## Deploy
 
 ```sh
-npx wrangler deploy
+cf deploy
 ```
+
+The Worker is served at
+`https://ruse-example-workers.<account>.workers.dev`. `cf` builds through the
+Wrangler bundler, so the same `worker-build` command produces
+`build/index.js`. `wrangler deploy` works too after `wrangler login`.
 
 ## Tokio event loop
 
