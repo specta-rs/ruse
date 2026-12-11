@@ -32,7 +32,7 @@ pub(crate) use pairs::Strings;
 pub(crate) use pairs::{from_pairs, header_pairs, parse_query, path_decode};
 
 /// Where a request part failed to decode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum DecodeLocation {
     /// The path parameters.

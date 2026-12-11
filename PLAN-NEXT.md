@@ -82,27 +82,25 @@ be skipped.
   security, which stays in the deferred security section (§5).
 
 ## 2. Errors
-- [ ] The `ruse::errors` module:
-  - `BadRequest`
-  - `Unauthorized`
-  - `Forbidden`
-  - `NotFound`
-  - `MethodNotAllowed`
-  - `NotAcceptable`
-  - `RequestTimeout`
-  - `Conflict`
-  - `Gone`
-  - `UnprocessableEntity`
-  - `InternalServerError`
-  - `NotImplemented`
-  - `ServiceUnavailable`
+- [x] The `ruse::errors` module: each type is an Effect-style tagged body
+  `{"_tag":"NotFound"}` with its status, `HttpStatus`, `Default` and
+  serde/specta support:
+  - `BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`,
+    `MethodNotAllowed`, `NotAcceptable`, `RequestTimeout`, `Conflict`,
+    `Gone`, `UnprocessableEntity`, `InternalServerError`,
+    `NotImplemented`, `ServiceUnavailable`.
 
-  Each one also has a `::no_content()` variant.
-- [ ] `.on_decode_error(fn)` replaces the default `400` at endpoint, group or
-  router scope, for example with a `422 ValidationError`. OpenAPI shows the
-  replacement.
+  Each one has a `::no_content()` declaration, and `Response::no_content()`
+  marks any `B: Default` body bodyless. The response is just the status, with
+  no body or content type, and OpenAPI omits `content`.
+- [x] `.on_decode_error::<T>()` replaces the default `400 DecodeError` at
+  endpoint or router scope (group scope comes with §3), for example with a
+  `422 ValidationError`. A router default also reaches endpoints added
+  before it; an endpoint's own takes precedence. OpenAPI documents the
+  replacement, and validation rejects a replacement status that is also
+  declared with a different body type. `413` and `415` are unchanged.
 - [ ] Middleware errors are added to each endpoint's `Err` tuple, so
-  `Errors::new` and `.declared()` accept them.
+  `Errors::new` and `.declared()` accept them. (Deferred with §4.)
 
 ## 3. Composition
 - [ ] `Group::new(id)`:

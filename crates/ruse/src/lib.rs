@@ -40,8 +40,10 @@ mod annotation;
 mod body;
 pub mod codec;
 mod cookie;
+mod decode_error;
 mod encoded;
 mod endpoint;
+pub mod errors;
 mod handler;
 mod input;
 mod meta;
@@ -65,6 +67,7 @@ pub use body::{Body, BoxError};
 pub use bytes;
 pub use codec::{DecodeError, DecodeLocation};
 pub use cookie::{Cookie, SameSite};
+pub use decode_error::DecodeErrorResponse;
 #[cfg(feature = "xml")]
 pub use encoded::Xml;
 pub use encoded::{Accepts, Bytes, Encoded, Form, Json, Text};

@@ -1,12 +1,16 @@
 use std::{fmt, future::Future, marker::PhantomData, sync::Arc};
 
+use serde::Serialize;
+
 use crate::{
     Reply,
     annotation::{Annotation, Annotations},
+    decode_error::DecodeErrorResponse,
     handler::{Decoded, ErasedEndpoint, HandlerAdapter, RawRequest, Request, Undecoded},
     input::{DeclaredPayload, InputType},
     method::Method,
     payload::{Payload, PayloadOptions},
+    status::HttpStatus,
     union::ResponseSet,
 };
 
@@ -68,6 +72,7 @@ pub struct Endpoint<In = (), Out = (), Err = ()> {
     payload: PayloadOptions,
     responses: Out,
     errors: Err,
+    decode_error: Option<DecodeErrorResponse>,
     _marker: PhantomData<fn() -> In>,
 }
 
@@ -127,6 +132,7 @@ where
             payload: PayloadOptions::EMPTY,
             responses: Out::EMPTY,
             errors: Err::EMPTY,
+            decode_error: None,
             _marker: PhantomData,
         }
     }
@@ -193,6 +199,35 @@ where
 }
 
 impl<In, Out, Err> Endpoint<In, Out, Err> {
+    /// Replaces the default `400 DecodeError` response for this endpoint.
+    ///
+    /// When the path, query, headers or body fail to decode, `T` is built
+    /// from the [`DecodeError`](crate::DecodeError) and sent as JSON with
+    /// `T`'s [`HttpStatus`] status, for example a `422` validation error:
+    ///
+    /// ```ignore
+    /// const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
+    ///     .on_decode_error::<ValidationError>();
+    /// ```
+    ///
+    /// Only the `400` failures are replaced. `413` and `415` are decided
+    /// before decoding and stay as they are. A [`Router::on_decode_error`]
+    /// default applies to every endpoint that doesn't set its own.
+    ///
+    /// `T` must be a JSON body with an `HttpStatus` impl that converts from
+    /// [`DecodeError`](crate::DecodeError), such as a `ValidationError`
+    /// struct. A predefined error like
+    /// [`errors::UnprocessableEntity`](crate::errors::UnprocessableEntity)
+    /// also works, but drops the message.
+    #[must_use]
+    pub const fn on_decode_error<T>(mut self) -> Self
+    where
+        T: From<crate::DecodeError> + Serialize + specta::Type + HttpStatus + Send + 'static,
+    {
+        self.decode_error = Some(DecodeErrorResponse::new::<T>());
+        self
+    }
+
     /// Attaches a handler and erases the endpoint's types.
     ///
     /// The handler must be
@@ -252,6 +287,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
                 errors: self.errors.metas(),
                 _marker: PhantomData,
             }),
+            self.decode_error,
         )
     }
 
@@ -297,6 +333,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
                 errors: self.errors.metas(),
                 _marker: PhantomData,
             }),
+            self.decode_error,
         )
     }
 }
@@ -317,6 +354,7 @@ impl<In, Out, Err> fmt::Debug for Endpoint<In, Out, Err> {
             .field("path", &self.path)
             .field("annotations", &self.annotations)
             .field("payload", &self.payload)
+            .field("decode_error", &self.decode_error)
             .finish_non_exhaustive()
     }
 }

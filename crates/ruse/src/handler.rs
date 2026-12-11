@@ -7,6 +7,7 @@ use crate::{
     body::Body,
     codec::{self, DecodeError, DecodeLocation},
     cookie,
+    decode_error::{DecodeErrorResponse, DecodeErrors},
     input::{DecodeCx, InputMeta, InputType, PayloadError, PayloadPart, match_media},
     meta::{BodyKind, PayloadMeta, ResponseMeta},
     method::Method,
@@ -117,6 +118,7 @@ pub struct ErasedEndpoint {
     path: &'static str,
     annotations: Annotations,
     handler: Arc<dyn ErasedHandler>,
+    decode_error: Option<DecodeErrorResponse>,
 }
 
 impl ErasedEndpoint {
@@ -127,6 +129,7 @@ impl ErasedEndpoint {
         path: &'static str,
         annotations: Annotations,
         handler: Arc<dyn ErasedHandler>,
+        decode_error: Option<DecodeErrorResponse>,
     ) -> Self {
         Self {
             method,
@@ -134,6 +137,7 @@ impl ErasedEndpoint {
             path,
             annotations,
             handler,
+            decode_error,
         }
     }
 
@@ -181,9 +185,23 @@ impl ErasedEndpoint {
         self.annotations
     }
 
+    /// The decode failure response declared on this endpoint, if any.
+    ///
+    /// A [`Router::on_decode_error`](crate::Router::on_decode_error) default
+    /// is separate: use
+    /// [`Router::on_decode_error_for`](crate::Router::on_decode_error_for) to
+    /// resolve the one that applies.
+    pub fn on_decode_error(&self) -> Option<DecodeErrorResponse> {
+        self.decode_error
+    }
+
     /// Decodes a request, calls the handler and encodes the result.
-    pub(crate) fn call(&self, request: Incoming) -> BoxFuture<HttpResponse<Body>> {
-        self.handler.clone().call(request)
+    pub(crate) fn call(
+        &self,
+        request: Incoming,
+        decode_errors: DecodeErrors,
+    ) -> BoxFuture<HttpResponse<Body>> {
+        self.handler.clone().call(request, decode_errors)
     }
 }
 
@@ -197,6 +215,7 @@ impl fmt::Debug for ErasedEndpoint {
             .field("responses", &self.responses())
             .field("errors", &self.errors())
             .field("annotations", &self.annotations)
+            .field("decode_error", &self.decode_error)
             .finish_non_exhaustive()
     }
 }
@@ -219,22 +238,9 @@ pub(crate) fn status_response(status: StatusCode) -> HttpResponse<Body> {
     response
 }
 
-fn decode_error(error: &DecodeError) -> HttpResponse<Body> {
-    let mut response = HttpResponse::new(Body::from(codec::to_json(error).unwrap_or_default()));
-    *response.status_mut() = StatusCode::BAD_REQUEST;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    response
-}
-
-/// Turns a part's decode failure into the `400` response.
-fn decode_part<T>(
-    result: Result<T, String>,
-    location: DecodeLocation,
-) -> Result<T, HttpResponse<Body>> {
-    result.map_err(|message| decode_error(&DecodeError::new(location, message)))
+/// Turns a part's decode failure into a [`DecodeError`].
+fn decode_part<T>(result: Result<T, String>, location: DecodeLocation) -> Result<T, DecodeError> {
+    result.map_err(|message| DecodeError::new(location, message))
 }
 
 /// The request's headers as name/value pairs, for typed headers.
@@ -265,7 +271,7 @@ fn decode_parts<In: InputType>(
     input: &InputMeta,
     path_params: Vec<(String, String)>,
     parts: &http::request::Parts,
-) -> Result<DecodedParts<In>, HttpResponse<Body>> {
+) -> Result<DecodedParts<In>, DecodeError> {
     let path = decode_part(
         codec::from_pairs::<In::Path>(path_params),
         DecodeLocation::Path,
@@ -297,6 +303,7 @@ fn decode_parts<In: InputType>(
 async fn decode_request<In: InputType>(
     input: &InputMeta,
     incoming: Incoming,
+    decode_errors: DecodeErrors,
 ) -> Result<Request<In>, HttpResponse<Body>> {
     let Incoming {
         path_params,
@@ -310,7 +317,8 @@ async fn decode_request<In: InputType>(
         None => (0, 0),
     };
 
-    let (path, query, headers) = decode_parts::<In>(input, path_params, &parts)?;
+    let (path, query, headers) = decode_parts::<In>(input, path_params, &parts)
+        .map_err(|error| decode_errors.response(&error))?;
 
     let cx = DecodeCx {
         alternative,
@@ -322,16 +330,12 @@ async fn decode_request<In: InputType>(
         Ok(payload) => payload,
         Err(PayloadError::TooLarge) => return Err(status_response(StatusCode::PAYLOAD_TOO_LARGE)),
         Err(PayloadError::Decode(message)) => {
-            return Err(decode_error(&DecodeError::new(
-                DecodeLocation::Body,
-                message,
-            )));
+            return Err(decode_errors.response(&DecodeError::new(DecodeLocation::Body, message)));
         }
         Err(PayloadError::Read(error)) => {
-            return Err(decode_error(&DecodeError::new(
-                DecodeLocation::Body,
-                error.to_string(),
-            )));
+            return Err(
+                decode_errors.response(&DecodeError::new(DecodeLocation::Body, error.to_string()))
+            );
         }
     };
 
@@ -348,13 +352,15 @@ async fn decode_request<In: InputType>(
 fn decode_raw<In: InputType>(
     input: &InputMeta,
     incoming: Incoming,
+    decode_errors: DecodeErrors,
 ) -> impl Future<Output = Result<RawRequest<In>, HttpResponse<Body>>> + Send {
     let Incoming {
         path_params,
         parts,
         body,
     } = incoming;
-    let decoded = decode_parts::<In>(input, path_params, &parts);
+    let decoded = decode_parts::<In>(input, path_params, &parts)
+        .map_err(|error| decode_errors.response(&error));
     std::future::ready(decoded.map(|(path, query, headers)| RawRequest {
         path,
         query,
@@ -373,6 +379,7 @@ pub(crate) trait HandlerMode<In: InputType>: Send + Sync + 'static {
     fn decode(
         input: &InputMeta,
         incoming: Incoming,
+        decode_errors: DecodeErrors,
     ) -> impl Future<Output = Result<Self::Request, HttpResponse<Body>>> + Send;
 }
 
@@ -388,8 +395,9 @@ impl<In: InputType + 'static> HandlerMode<In> for Decoded {
     fn decode(
         input: &InputMeta,
         incoming: Incoming,
+        decode_errors: DecodeErrors,
     ) -> impl Future<Output = Result<Self::Request, HttpResponse<Body>>> + Send {
-        decode_request::<In>(input, incoming)
+        decode_request::<In>(input, incoming, decode_errors)
     }
 }
 
@@ -399,8 +407,9 @@ impl<In: InputType + 'static> HandlerMode<In> for Undecoded {
     fn decode(
         input: &InputMeta,
         incoming: Incoming,
+        decode_errors: DecodeErrors,
     ) -> impl Future<Output = Result<Self::Request, HttpResponse<Body>>> + Send {
-        decode_raw::<In>(input, incoming)
+        decode_raw::<In>(input, incoming, decode_errors)
     }
 }
 
@@ -513,7 +522,11 @@ pub(crate) trait ErasedHandler: Send + Sync + 'static {
 
     fn errors(&self) -> &[ResponseMeta];
 
-    fn call(self: Arc<Self>, request: Incoming) -> BoxFuture<HttpResponse<Body>>;
+    fn call(
+        self: Arc<Self>,
+        request: Incoming,
+        decode_errors: DecodeErrors,
+    ) -> BoxFuture<HttpResponse<Body>>;
 }
 
 #[allow(clippy::large_types_passed_by_value)]
@@ -547,10 +560,14 @@ where
         &self.errors
     }
 
-    fn call(self: Arc<Self>, request: Incoming) -> BoxFuture<HttpResponse<Body>> {
+    fn call(
+        self: Arc<Self>,
+        request: Incoming,
+        decode_errors: DecodeErrors,
+    ) -> BoxFuture<HttpResponse<Body>> {
         Box::pin(async move {
             let negotiation = Negotiation::of(&request);
-            let request = match M::decode(&self.input, request).await {
+            let request = match M::decode(&self.input, request, decode_errors).await {
                 Ok(request) => request,
                 Err(response) => return response,
             };

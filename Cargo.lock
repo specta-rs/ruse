@@ -1115,6 +1115,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruse-example-errors"
+version = "0.1.0"
+dependencies = [
+ "ruse",
+ "ruse-hyper",
+ "ruse-openapi",
+ "serde",
+ "specta",
+ "tokio",
+]
+
+[[package]]
 name = "ruse-example-workers"
 version = "0.1.0"
 dependencies = [

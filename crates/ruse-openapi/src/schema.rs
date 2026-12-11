@@ -160,9 +160,7 @@ pub(crate) fn schema_for(dt: &DataType, types: &Types) -> Result<Value, Error> {
         DataType::Reference(Reference::Opaque(_)) => {
             Err(unsupported("an opaque exporter type cannot be documented"))
         }
-        DataType::Enum(_) => Err(unsupported(
-            "an inline enum cannot be documented; give the type a name",
-        )),
+        DataType::Enum(enm) => inline_enum(enm),
         DataType::Intersection(_) => Err(unsupported(
             "an inline intersection cannot be documented; give the type a name",
         )),
@@ -170,6 +168,29 @@ pub(crate) fn schema_for(dt: &DataType, types: &Types) -> Result<Value, Error> {
             "the generic parameter `{}` is unbound",
             generic.name()
         ))),
+    }
+}
+
+/// Renders an inline enum: one unit variant is a `const`, several are an
+/// `enum`.
+///
+/// A named enum would become a component. The predefined error tags are the
+/// common inline case: `{"_tag": "NotFound"}`.
+fn inline_enum(enm: &specta::datatype::Enum) -> Result<Value, Error> {
+    let mut values = Vec::new();
+    for (name, variant) in &enm.variants {
+        if variant.skip {
+            continue;
+        }
+        if !matches!(variant.fields, Fields::Unit) {
+            return Err(unsupported("an inline enum must only have unit variants"));
+        }
+        values.push(name.to_string());
+    }
+    match values.as_slice() {
+        [] => Ok(Value::Bool(false)),
+        [value] => Ok(json!({"const": value})),
+        _ => Ok(json!({"enum": values})),
     }
 }
 

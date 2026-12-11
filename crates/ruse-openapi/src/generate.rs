@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ruse::{
-    Annotation, Annotations, BodyKind, BodyMeta, ErasedEndpoint, Format, Method, PayloadMeta,
-    ResponseMeta, Router, Schema, StatusCode, sse::FAILURE_EVENT,
+    Annotation, Annotations, BodyKind, BodyMeta, DecodeErrorResponse, ErasedEndpoint, Format,
+    Method, PayloadMeta, ResponseMeta, Router, Schema, StatusCode, sse::FAILURE_EVENT,
 };
 use serde_json::{Map, Value, json};
 use specta::Types;
@@ -67,7 +67,7 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
 
     let mut types = Types::default();
     for endpoint in router.endpoints() {
-        register_types(endpoint, &mut types);
+        register_types(endpoint, &mut types, router.on_decode_error_for(endpoint));
     }
 
     // Serde renames (`#[serde(rename)]`, `rename_all`, `skip`, ...) only reach
@@ -88,7 +88,7 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
         if is_excluded(endpoint) {
             continue;
         }
-        let operation = operation(endpoint, &types)?;
+        let operation = operation(endpoint, router.on_decode_error_for(endpoint), &types)?;
         paths
             .entry(openapi_path(endpoint.path()))
             .or_default()
@@ -109,7 +109,17 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
 }
 
 /// Registers every type the endpoint mentions in `types`.
-fn register_types(endpoint: &ErasedEndpoint, types: &mut Types) {
+fn register_types(
+    endpoint: &ErasedEndpoint,
+    types: &mut Types,
+    decode_error: Option<DecodeErrorResponse>,
+) {
+    if let Some(replacement) = decode_error {
+        for schema in body_schemas(replacement.body()) {
+            schema.register(types);
+        }
+    }
+
     let input = endpoint.input();
     let payload = input.payload().into_iter().flat_map(PayloadMeta::bodies);
     let bodies = endpoint
@@ -322,7 +332,11 @@ fn description(annotations: &Annotations) -> Option<&'static str> {
         .and_then(Annotation::as_str)
 }
 
-fn operation(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
+fn operation(
+    endpoint: &ErasedEndpoint,
+    decode_error: Option<DecodeErrorResponse>,
+    types: &Types,
+) -> Result<Value, Error> {
     let annotations = endpoint.annotations();
     let mut operation = Map::new();
     operation.insert(
@@ -368,7 +382,10 @@ fn operation(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
         operation.insert("requestBody".into(), request_body(&payload, types)?);
     }
 
-    operation.insert("responses".into(), responses(endpoint, types)?);
+    operation.insert(
+        "responses".into(),
+        responses(endpoint, decode_error, types)?,
+    );
     Ok(Value::Object(operation))
 }
 
@@ -466,7 +483,11 @@ fn request_body(part: &PayloadMeta, types: &Types) -> Result<Value, Error> {
     Ok(Value::Object(request_body))
 }
 
-fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
+fn responses(
+    endpoint: &ErasedEndpoint,
+    decode_error: Option<DecodeErrorResponse>,
+    types: &Types,
+) -> Result<Value, Error> {
     let payload = endpoint.input().payload();
     let has_payload = payload.is_some();
     let websocket = endpoint
@@ -476,7 +497,7 @@ fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
     let mut responses: BTreeMap<String, Value> = BTreeMap::new();
     for meta in endpoint.responses().iter().chain(endpoint.errors()) {
         let reserved = match meta.status() {
-            StatusCode::BAD_REQUEST => {
+            StatusCode::BAD_REQUEST if decode_error.is_none() => {
                 Some("400 is always the DecodeError response, so it cannot also be declared")
             }
             StatusCode::UNSUPPORTED_MEDIA_TYPE if has_payload => Some(
@@ -510,17 +531,29 @@ fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
             .or_insert_with(|| json!({"description": "Success"}));
     }
 
-    // Every operation can fail to decode its request.
-    responses.entry("400".into()).or_insert_with(|| {
-        json!({
-            "description": "The request could not be decoded.",
-            "content": {
-                "application/json": {
-                    "schema": {"$ref": format!("{REF_PREFIX}{DECODE_ERROR_COMPONENT}")},
-                },
-            },
-        })
-    });
+    // Every operation can fail to decode its request, unless a replacement
+    // says otherwise. A declared response with the replacement's status is
+    // kept; validation has already checked that its body type agrees.
+    match decode_error {
+        Some(replacement) => {
+            let key = status_key(replacement.status());
+            if let std::collections::btree_map::Entry::Vacant(entry) = responses.entry(key) {
+                entry.insert(decode_error_response(replacement, types)?);
+            }
+        }
+        None => {
+            responses.entry("400".into()).or_insert_with(|| {
+                json!({
+                    "description": "The request could not be decoded.",
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": format!("{REF_PREFIX}{DECODE_ERROR_COMPONENT}")},
+                        },
+                    },
+                })
+            });
+        }
+    }
 
     if let Some(payload) = payload {
         let accepted = payload
@@ -544,6 +577,19 @@ fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
     }
 
     Ok(Value::Object(responses.into_iter().collect()))
+}
+
+/// The operation's replacement for the default `400 DecodeError`.
+fn decode_error_response(replacement: DecodeErrorResponse, types: &Types) -> Result<Value, Error> {
+    let mut response = Map::new();
+    response.insert(
+        "description".into(),
+        Value::String("The request could not be decoded.".into()),
+    );
+    if replacement.has_body() {
+        response.insert("content".into(), content(replacement.body(), types)?);
+    }
+    Ok(Value::Object(response))
 }
 
 fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {

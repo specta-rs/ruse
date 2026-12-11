@@ -317,6 +317,9 @@ pub struct ResponseMeta {
     /// `WithHeaders<value, H>`.
     pub(crate) handed_over: TypeId,
     pub(crate) encode: ResponseEncoder,
+    /// Set by `Response::no_content`: the status is sent with no body and no
+    /// content type.
+    pub(crate) bodyless: bool,
 }
 
 impl ResponseMeta {
@@ -347,10 +350,12 @@ impl ResponseMeta {
 
     /// Whether the response carries a body.
     ///
-    /// `204` and `304` responses never do, and neither does a `()` body or a
-    /// WebSocket upgrade.
+    /// `204` and `304` responses never do, and neither does a `()` body, a
+    /// WebSocket upgrade or a declaration built with
+    /// [`Response::no_content`](crate::Response::no_content).
     pub fn has_body(self) -> bool {
-        self.status != StatusCode::NO_CONTENT
+        !self.bodyless
+            && self.status != StatusCode::NO_CONTENT
             && self.status != StatusCode::NOT_MODIFIED
             && self.body.value_type() != TypeId::of::<()>()
             && !matches!(self.body.kind(), BodyKind::WebSocket { .. })

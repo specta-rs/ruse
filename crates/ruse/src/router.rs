@@ -2,12 +2,15 @@ use bytes::Bytes;
 use http::{
     HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode, header::ALLOW,
 };
+use serde::Serialize;
 
 use crate::{
     body::{Body, BoxError},
-    codec,
+    codec::{self, DecodeError},
+    decode_error::{DecodeErrorResponse, DecodeErrors},
     handler::{ErasedEndpoint, Incoming, status_response},
     method::Method,
+    status::HttpStatus,
     validate::{self, ValidationError},
 };
 
@@ -23,6 +26,7 @@ use crate::{
 #[derive(Debug, Default)]
 pub struct Router {
     endpoints: Vec<ErasedEndpoint>,
+    decode_error: Option<DecodeErrorResponse>,
 }
 
 impl Router {
@@ -43,10 +47,50 @@ impl Router {
     /// Validation still runs across the whole result, so duplicate identifiers
     /// and routes are rejected just as if they had been added with
     /// [`with`](Self::with).
+    ///
+    /// If this router has no [`on_decode_error`](Self::on_decode_error)
+    /// default, `other`'s is adopted; otherwise this router's stays.
     #[must_use]
     pub fn merge(mut self, other: Self) -> Self {
         self.endpoints.extend(other.endpoints);
+        self.decode_error = self.decode_error.or(other.decode_error);
         self
+    }
+
+    /// Replaces the default `400 DecodeError` response for every endpoint
+    /// that doesn't set its own.
+    ///
+    /// `T` is built from the [`DecodeError`] and sent as JSON with `T`'s
+    /// [`HttpStatus`] status, for example a `422` validation error:
+    ///
+    /// ```ignore
+    /// let router = Router::new()
+    ///     .with(CREATE_USER.handle(create_user))
+    ///     .on_decode_error::<ValidationError>();
+    /// ```
+    ///
+    /// The default is resolved when the router handles a request, so it also
+    /// applies to endpoints added before this call. An endpoint's own
+    /// [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error) takes
+    /// precedence. `413` and `415` are unaffected.
+    #[must_use]
+    pub fn on_decode_error<T>(self) -> Self
+    where
+        T: From<DecodeError> + Serialize + specta::Type + HttpStatus + Send + 'static,
+    {
+        Self {
+            decode_error: Some(DecodeErrorResponse::new::<T>()),
+            ..self
+        }
+    }
+
+    /// The decode failure replacement that applies to `endpoint`.
+    ///
+    /// This is the endpoint's own declaration, otherwise this router's
+    /// default. Use it to document a router the way
+    /// [`handle`](Self::handle) serves it.
+    pub fn on_decode_error_for(&self, endpoint: &ErasedEndpoint) -> Option<DecodeErrorResponse> {
+        endpoint.on_decode_error().or(self.decode_error)
     }
 
     /// The endpoints in the order they were added.
@@ -63,7 +107,7 @@ impl Router {
     /// `ruse-hyper::serve` and
     /// `ruse_openapi::generate` call this too.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        validate::validate(&self.endpoints)
+        validate::validate(&self.endpoints, self.decode_error)
     }
 
     /// Routes a request and returns its response.
@@ -108,7 +152,8 @@ impl Router {
                 parts,
                 body: Body::new(body),
             };
-            return endpoint.call(raw).await;
+            let decode_errors = DecodeErrors::new(endpoint.on_decode_error().or(self.decode_error));
+            return endpoint.call(raw, decode_errors).await;
         }
 
         if allowed.is_empty() {

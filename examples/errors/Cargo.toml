@@ -1,0 +1,19 @@
+[package]
+name = "ruse-example-errors"
+description = "Ruse predefined errors and decode error replacement"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ruse.workspace = true
+ruse-hyper.workspace = true
+ruse-openapi = { workspace = true, features = ["scalar-bundled"] }
+serde = { workspace = true, features = ["derive"] }
+specta = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

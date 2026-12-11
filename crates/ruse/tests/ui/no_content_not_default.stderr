@@ -1,0 +1,20 @@
+error[E0277]: the trait bound `Body: Default` is not satisfied
+  --> tests/ui/no_content_not_default.rs:12:54
+   |
+12 | const RESPONSE: response::Ok<Body> = Response::new().no_content();
+   |                                                      ^^^^^^^^^^ the trait `Default` is not implemented for `Body`
+   |
+note: required by a bound in `Response::<S, B, H>::no_content`
+  --> src/response.rs
+   |
+   | impl<S, B, H> Response<S, B, H> {
+...
+   |     pub const fn no_content(mut self) -> Self
+   |     where
+   |         B: Default,
+   |            ^^^^^^^ required by this bound in `Response::<S, B, H>::no_content`
+help: consider annotating `Body` with `#[derive(Default)]`
+   |
+ 8 + #[derive(Default)]
+ 9 | struct Body {
+   |

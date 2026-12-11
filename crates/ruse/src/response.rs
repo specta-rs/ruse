@@ -64,6 +64,7 @@ pub struct Response<S, B = (), H = NoHeaders> {
     annotations: Annotations,
     headers: StaticHeaders,
     content_type: Option<&'static str>,
+    bodyless: bool,
     #[allow(clippy::type_complexity)]
     _marker: PhantomData<fn() -> (S, B, H)>,
 }
@@ -75,6 +76,7 @@ impl<S, B, H> Response<S, B, H> {
             annotations: Annotations::EMPTY,
             headers: StaticHeaders::EMPTY,
             content_type: None,
+            bodyless: false,
             _marker: PhantomData,
         }
     }
@@ -112,6 +114,30 @@ impl<S, B, H> Response<S, B, H> {
             ..self
         }
     }
+
+    /// Marks the declaration as bodyless: the status is sent with an empty
+    /// body and no content type.
+    ///
+    /// The declaration still takes a value from the handler, which is what
+    /// makes the status reachable through a union. The value is not encoded.
+    /// Use it for an error that carries no information a client needs, such as
+    /// [`errors::NotFound::no_content()`](crate::errors::NotFound::no_content):
+    ///
+    /// ```ignore
+    /// Endpoint::<Path<UserPath>, (), response::Of<errors::NotFound>>::get(..)
+    ///     .errors(errors::NotFound::no_content())
+    /// ```
+    ///
+    /// Requiring `B: Default` restricts it to bodies a future client could
+    /// recreate from nothing, such as a unit error type.
+    #[must_use]
+    pub const fn no_content(mut self) -> Self
+    where
+        B: Default,
+    {
+        self.bodyless = true;
+        self
+    }
 }
 
 impl<S, B, H> Default for Response<S, B, H> {
@@ -137,6 +163,7 @@ impl<S, B, H> fmt::Debug for Response<S, B, H> {
             .field("annotations", &self.annotations)
             .field("static_headers", &self.headers)
             .field("content_type", &self.content_type)
+            .field("bodyless", &self.bodyless)
             .finish()
     }
 }
@@ -366,6 +393,7 @@ impl Attach for NoHeaders {
             annotations: Annotations::EMPTY,
             handed_over: TypeId::of::<B::Value>(),
             encode: encode_plain::<B>,
+            bodyless: false,
         }
     }
 }
@@ -383,6 +411,7 @@ where
             annotations: Annotations::EMPTY,
             handed_over: TypeId::of::<WithHeaders<B::Value, H>>(),
             encode: encode_with_headers::<B, H>,
+            bodyless: false,
         }
     }
 }
@@ -418,6 +447,7 @@ where
         ResponseMeta {
             annotations: self.annotations,
             static_headers: self.headers,
+            bodyless: self.bodyless,
             ..meta
         }
     }

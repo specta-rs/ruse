@@ -1,0 +1,135 @@
+//! Replacing the default `400 DecodeError` response.
+//!
+//! A request that fails to decode is answered with
+//! [`DecodeError`](crate::DecodeError) and status `400`. An endpoint or
+//! router can replace that response with its own type through
+//! [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error) and
+//! [`Router::on_decode_error`](crate::Router::on_decode_error), usually with
+//! a `422` validation error.
+//!
+//! Only the `400` decode failures are replaced. `413` (payload too large)
+//! and `415` (unsupported media type) are decided before the request is
+//! decoded and stay as they are.
+
+use http::{HeaderValue, Response as HttpResponse, StatusCode, header};
+use serde::Serialize;
+use specta::Type;
+
+use crate::{
+    codec::{self, Codec, DecodeError, Json},
+    meta::{BodyKind, BodyMeta, Schema},
+    status::HttpStatus,
+};
+
+/// A decode failure response that replaces the default `400 DecodeError`.
+///
+/// Build one with [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error)
+/// or [`Router::on_decode_error`](crate::Router::on_decode_error). The type
+/// `T` is converted from the [`DecodeError`] and encoded as JSON with its
+/// own [`HttpStatus`] status.
+///
+/// The metadata is available for exporters such as `ruse-openapi` through
+/// [`DecodeErrorResponse::status`], [`DecodeErrorResponse::body`] and
+/// [`DecodeErrorResponse::has_body`].
+#[derive(Clone, Copy, Debug)]
+pub struct DecodeErrorResponse {
+    status: StatusCode,
+    body: BodyMeta,
+    encode: fn(&DecodeError) -> HttpResponse<crate::Body>,
+}
+
+impl DecodeErrorResponse {
+    /// Creates the replacement for the type `T`.
+    ///
+    /// This stays `const` so an endpoint's `on_decode_error` is usable in a
+    /// `const` endpoint definition. The metadata is built from `T`'s type
+    /// parameters without calling any runtime trait method.
+    pub(crate) const fn new<T>() -> Self
+    where
+        T: From<DecodeError> + Serialize + Type + HttpStatus + Send + 'static,
+    {
+        Self {
+            status: T::STATUS,
+            body: BodyMeta::new::<T>(
+                Some(Schema::of::<T>()),
+                &[Json::MEDIA_TYPE],
+                BodyKind::Encoded,
+            ),
+            encode: encode_value::<T>,
+        }
+    }
+
+    /// The status the replacement is sent with.
+    pub const fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    /// The replacement's body, which is always JSON.
+    pub const fn body(&self) -> BodyMeta {
+        self.body
+    }
+
+    /// Whether the replacement carries a body.
+    ///
+    /// `204` and `304` responses never do, whatever the type.
+    pub const fn has_body(&self) -> bool {
+        self.status.as_u16() != 204 && self.status.as_u16() != 304
+    }
+
+    /// The response for `error`.
+    pub(crate) fn response(&self, error: &DecodeError) -> HttpResponse<crate::Body> {
+        (self.encode)(error)
+    }
+}
+
+/// Encodes a replacement value as JSON.
+fn encode_value<T>(error: &DecodeError) -> HttpResponse<crate::Body>
+where
+    T: From<DecodeError> + Serialize + HttpStatus + 'static,
+{
+    let value = T::from(error.clone());
+    if let Ok(body) = codec::to_json(&value) {
+        let mut response = HttpResponse::new(crate::Body::from(body));
+        *response.status_mut() = T::STATUS;
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        response
+    } else {
+        let mut response = HttpResponse::new(crate::Body::empty());
+        *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+        response
+    }
+}
+
+/// The replacement that applies while decoding one request.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct DecodeErrors(Option<DecodeErrorResponse>);
+
+impl DecodeErrors {
+    /// No replacement, or the one that applies.
+    pub(crate) const fn new(replacement: Option<DecodeErrorResponse>) -> Self {
+        Self(replacement)
+    }
+
+    /// The response for a decode failure.
+    pub(crate) fn response(&self, error: &DecodeError) -> HttpResponse<crate::Body> {
+        match &self.0 {
+            Some(replacement) => replacement.response(error),
+            None => default_response(error),
+        }
+    }
+}
+
+/// The `400` response used when nothing replaces it.
+fn default_response(error: &DecodeError) -> HttpResponse<crate::Body> {
+    let mut response =
+        HttpResponse::new(crate::Body::from(codec::to_json(error).unwrap_or_default()));
+    *response.status_mut() = StatusCode::BAD_REQUEST;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    response
+}

@@ -15,6 +15,7 @@ use specta::{
 };
 
 use crate::{
+    DecodeErrorResponse,
     handler::ErasedEndpoint,
     meta::{BodyKind, Schema},
     method::Method,
@@ -44,6 +45,10 @@ pub enum ValidationErrorKind {
     /// Two alternatives of a `OneOf` payload accept the same content type,
     /// so a request can't pick between them.
     AmbiguousPayload,
+    /// An `on_decode_error` replacement has the same status as a declared
+    /// response or error with a different body type, so the status would
+    /// document two shapes.
+    DecodeErrorStatus,
 }
 
 impl fmt::Display for ValidationErrorKind {
@@ -58,6 +63,7 @@ impl fmt::Display for ValidationErrorKind {
             Self::DuplicateIdentifier => "duplicate identifier",
             Self::UnsupportedBody => "unsupported body",
             Self::AmbiguousPayload => "ambiguous payload",
+            Self::DecodeErrorStatus => "decode error response conflicts with a declared response",
         })
     }
 }
@@ -102,9 +108,12 @@ fn route(endpoint: &ErasedEndpoint) -> String {
 }
 
 /// Validates every endpoint and the relationships between them.
-pub(crate) fn validate(endpoints: &[ErasedEndpoint]) -> Result<(), ValidationError> {
+pub(crate) fn validate(
+    endpoints: &[ErasedEndpoint],
+    decode_error: Option<DecodeErrorResponse>,
+) -> Result<(), ValidationError> {
     for (index, endpoint) in endpoints.iter().enumerate() {
-        validate_endpoint(endpoint)?;
+        validate_endpoint(endpoint, endpoint.on_decode_error().or(decode_error))?;
 
         let earlier = &endpoints[..index];
         if earlier.iter().any(|other| other.id() == endpoint.id()) {
@@ -130,7 +139,10 @@ pub(crate) fn validate(endpoints: &[ErasedEndpoint]) -> Result<(), ValidationErr
     Ok(())
 }
 
-fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
+fn validate_endpoint(
+    endpoint: &ErasedEndpoint,
+    decode_error: Option<DecodeErrorResponse>,
+) -> Result<(), ValidationError> {
     let input = endpoint.input();
 
     let path_fields = match input.path() {
@@ -210,6 +222,28 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
             ));
         }
         bodies.push(meta.handed_over);
+    }
+
+    if let Some(replacement) = decode_error {
+        let replacement_status = replacement.status();
+        let replacement_body = replacement.body().value_type();
+        if let Some(declared) = endpoint
+            .responses()
+            .iter()
+            .chain(endpoint.errors())
+            .find(|meta| {
+                meta.status() == replacement_status && meta.body().value_type() != replacement_body
+            })
+        {
+            return Err(ValidationError::new(
+                ValidationErrorKind::DecodeErrorStatus,
+                format!(
+                    "{} replaces the decode error with status {}, but also declares that status for a different body",
+                    route(endpoint),
+                    declared.status().as_u16()
+                ),
+            ));
+        }
     }
 
     Ok(())
