@@ -2,7 +2,7 @@
 //!
 //! [`Responses<L>`] and [`Errors<L>`] only accept values that one of the
 //! declarations in the tuple `L` takes. The check is the [`Contains`] trait,
-//! implemented once per tuple position in the generated `tuples.rs` file.
+//! implemented for each tuple position in the generated `tuples.rs` file.
 
 mod tuples;
 
@@ -10,19 +10,8 @@ use std::{any::Any, fmt, marker::PhantomData};
 
 use crate::{Result, body::ResponseMeta};
 
-/// Marks position `0` in a declared tuple.
-#[derive(Clone, Copy, Debug)]
-pub struct Here;
-
-/// Marks a position after another marker.
-///
-/// `There<Here>` is position `1`, `There<There<Here>>` is position `2`, and
-/// so on.
-#[derive(Clone, Copy, Debug)]
-pub struct There<I>(PhantomData<I>);
-
-/// The declaration at the position marked by `I` in the tuple `Self` takes
-/// values of type `T`.
+/// The declaration at position `I` in the tuple `Self` takes values of type
+/// `T`.
 ///
 /// `Response<S, B>` takes `B`, so `response::Ok<User>` takes `User`.
 /// `Response<S, B, H>` with headers takes `WithHeaders<B, H>`.
@@ -37,7 +26,7 @@ pub struct There<I>(PhantomData<I>);
     label = "not declared",
     note = "a response declared with headers takes `WithHeaders(body, headers)`"
 )]
-pub trait Contains<T, I> {}
+pub trait Contains<T, const I: usize> {}
 
 /// A tuple of `Response` declarations.
 ///
@@ -82,7 +71,7 @@ impl<L> Responses<L> {
     ///
     /// Exactly one declaration in `L` must take `T`. A type that isn't
     /// declared, or is declared twice, fails to compile.
-    pub fn new<T, I>(value: T) -> Self
+    pub fn new<T, const I: usize>(value: T) -> Self
     where
         T: Send + 'static,
         L: Contains<T, I>,
@@ -119,7 +108,7 @@ impl<L> Errors<L> {
     ///
     /// Exactly one declaration in `L` must take `T`. A type that isn't
     /// declared, or is declared twice, fails to compile.
-    pub fn new<T, I>(value: T) -> Self
+    pub fn new<T, const I: usize>(value: T) -> Self
     where
         T: Send + 'static,
         L: Contains<T, I>,
@@ -151,7 +140,7 @@ pub trait Declared {
     type Error: Send + 'static;
 
     /// Converts the error into the endpoint's declared error union.
-    fn declared<L, I>(self) -> Result<Self::Output, Errors<L>>
+    fn declared<L, const I: usize>(self) -> Result<Self::Output, Errors<L>>
     where
         L: Contains<Self::Error, I>;
 }
@@ -163,7 +152,7 @@ where
     type Output = T;
     type Error = E;
 
-    fn declared<L, I>(self) -> Result<T, Errors<L>>
+    fn declared<L, const I: usize>(self) -> Result<T, Errors<L>>
     where
         L: Contains<E, I>,
     {
