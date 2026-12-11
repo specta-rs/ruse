@@ -1,16 +1,6 @@
-//! Validation at the Worker boundary and lazy router construction.
+//! Validation at the Worker boundary and the lazy builder's public signature.
 
-use std::{
-    future::Future,
-    pin::pin,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    task::{Context, Poll, Waker},
-};
-
-use ruse::{Endpoint, Request, Responses, Result, Router, ValidationErrorKind};
+use ruse::{Endpoint, Request, Responses, Result, Router};
 
 async fn ok(_request: Request<()>) -> Result<Responses<()>> {
     Ok(Responses::empty())
@@ -34,43 +24,29 @@ fn rejects_an_invalid_router_before_serving() {
     assert!(ruse_workers::App::new(router).is_err());
 }
 
-/// Polls a future that is ready immediately, which every router build here
-/// is.
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    let waker = Waker::noop();
-    let mut cx = Context::from_waker(waker);
-    match future.as_mut().poll(&mut cx) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("the router build is ready without a runtime"),
-    }
-}
-
-static BUILDS: AtomicUsize = AtomicUsize::new(0);
-
-#[test]
-fn lazy_builds_the_router_once_and_shares_it() {
-    let app = ruse_workers::App::lazy(|| async {
-        BUILDS.fetch_add(1, Ordering::Relaxed);
+/// Compiles [`ruse_workers::App::lazy`] with a `!Send` build future.
+///
+/// A native test can't construct a `worker::Env`, so the build itself is
+/// exercised by the crate's unit tests; this pins the public signature,
+/// including the absence of a `Send` bound that would reject a builder using
+/// Worker bindings.
+#[allow(dead_code)]
+fn lazy_signature() -> ruse_workers::App {
+    ruse_workers::App::lazy(|_env: worker::Env| async move {
+        // The `Rc` is alive across the await, which makes the future `!Send`.
+        let marker = std::rc::Rc::new(());
+        std::future::ready(()).await;
+        drop(marker);
         Router::new().with(ping("ping", "/ping"))
-    });
-
-    let first = block_on(app.router()).unwrap();
-    let second = block_on(app.router()).unwrap();
-    assert!(Arc::ptr_eq(&first, &second));
-    assert_eq!(BUILDS.load(Ordering::Relaxed), 1);
+    })
 }
 
-#[test]
-fn lazy_reports_an_invalid_router_once() {
-    let app = ruse_workers::App::lazy(|| async {
-        Router::new()
-            .with(ping("first", "/same"))
-            .with(ping("second", "/same"))
-    });
-
-    let error = block_on(app.router()).unwrap_err();
-    assert_eq!(error.kind(), ValidationErrorKind::DuplicateRoute);
-    // The invalid build is remembered rather than retried.
-    assert!(block_on(app.router()).is_err());
+/// Compiles [`ruse_workers::App::handle`] handing each request its `Env`.
+#[allow(dead_code)]
+async fn handle_signature(
+    app: &ruse_workers::App,
+    request: worker::HttpRequest,
+    env: &worker::Env,
+) -> worker::Result<ruse_workers::HttpResponse> {
+    app.handle(request, env).await
 }

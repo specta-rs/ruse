@@ -13,7 +13,7 @@ mod encodings;
 
 use ruse::{
     Declared, Endpoint, Errors, Headers, HttpStatus, Json, Path, Payload, Query, Reply, ReplyOf,
-    Request, RequestOf, Response, Responses, Router, StatusCode, WithHeaders, response,
+    Request, RequestOf, Response, Responses, Router, State, StatusCode, WithHeaders, response,
 };
 use ruse_openapi::{OpenAPI, scalar};
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,18 @@ impl HttpStatus for ValidationError {
 #[derive(Serialize, Type)]
 struct Unauthorized;
 
+#[derive(Serialize, Type)]
+struct Hello {
+    message: String,
+}
+
+/// Values read from the Worker's `Env` when the router is built, shared with
+/// handlers through [`Router::state`].
+#[derive(Clone)]
+struct Bindings {
+    greeting: String,
+}
+
 // Endpoints -----------------------------------------------------------------
 
 type GetUserApi = Endpoint<
@@ -124,6 +136,14 @@ const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
 const DELETE_USER: Endpoint<Path<UserPath>> =
     Endpoint::delete("deleteUser", "/users/:id").annotate(OpenAPI::Exclude(true));
 
+type HelloApi = Endpoint<(), response::Ok<Hello>>;
+
+const HELLO: HelloApi = Endpoint::get("hello", "/hello")
+    .annotate(OpenAPI::Summary(
+        "Greet the caller using a var from the Worker's Env",
+    ))
+    .annotate(OpenAPI::Tags(&["greeting"]));
+
 // Handlers ------------------------------------------------------------------
 
 async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
@@ -155,12 +175,21 @@ async fn delete_user(_req: Request<Path<UserPath>>) -> Reply {
     Ok(Responses::empty())
 }
 
+async fn hello(state: State<Bindings>, _req: RequestOf<HelloApi>) -> ReplyOf<HelloApi> {
+    Ok(Responses::new(Hello {
+        message: format!("{}, Ferris!", state.greeting),
+    }))
+}
+
 // Application ---------------------------------------------------------------
 
-fn router() -> Router {
+/// The application, built from the Worker's `GREETING` var.
+fn router(greeting: String) -> Router {
     let next_id = Arc::new(AtomicU32::new(1));
 
     let router = Router::new()
+        .state(Bindings { greeting })
+        .with(HELLO.handle_state(hello))
         .with(GET_USER.handle(get_user))
         .with(LIST_USERS.handle(list_users))
         .with(DELETE_USER.handle(delete_user))
@@ -198,9 +227,20 @@ fn router() -> Router {
 static APP: OnceLock<ruse_workers::App> = OnceLock::new();
 
 fn app() -> &'static ruse_workers::App {
-    // The async builder runs once for the isolate; every request reuses the
-    // validated router.
-    APP.get_or_init(|| ruse_workers::App::lazy(|| async { router() }))
+    // The async builder runs once for the isolate and reads the `Env` binding
+    // (`GREETING` in wrangler.jsonc, falling back when it isn't set). Every
+    // request reuses the validated router.
+    APP.get_or_init(|| {
+        ruse_workers::App::lazy(|env| async move {
+            // A `Var` is `!Send`. `App::lazy` accepts a builder future that
+            // isn't `Send` (Workers run an isolate on one thread), so
+            // bindings like this can be read directly.
+            let greeting = env
+                .var("GREETING")
+                .map_or_else(|_| "Hello".to_owned(), |value| value.to_string());
+            router(greeting)
+        })
+    })
 }
 
 /// The Workers fetch entry point.
@@ -210,16 +250,20 @@ fn app() -> &'static ruse_workers::App {
 #[worker::event(fetch)]
 async fn fetch(
     request: worker::HttpRequest,
-    _env: worker::Env,
+    env: worker::Env,
     _ctx: worker::Context,
 ) -> worker::Result<ruse_workers::HttpResponse> {
-    app().handle(request).await
+    app().handle(request, &env).await
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn builds_a_valid_router() {
-        let _ = super::app();
+        // The lazy builder needs a `worker::Env`, so this builds the router
+        // from a greeting directly and checks the state wiring validates.
+        super::router("Hello".to_owned())
+            .validate()
+            .expect("the router is valid");
     }
 }

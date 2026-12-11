@@ -10,14 +10,22 @@
 //! # let _ = app;
 //! ```
 //!
-//! An async builder is run at most once per isolate with [`App::lazy`], and
-//! every request reuses the validated router:
+//! A router can also be built on first use, from the request's
+//! [`worker::Env`], with [`App::lazy`]. That builder is the way to reach
+//! bindings such as KV, D1 and secrets:
 //!
 //! ```no_run
-//! # async fn build() -> ruse::Router { ruse::Router::new() }
-//! let app = ruse_workers::App::lazy(build);
+//! let app = ruse_workers::App::lazy(|env| async move {
+//!     // `env` is the request's `worker::Env`. The build future doesn't need
+//!     // to be `Send`, so `!Send` bindings can be used directly.
+//!     let greeting = env.var("GREETING").map(|value| value.to_string());
+//!     ruse::Router::new().state(greeting.unwrap_or_else(|_| "Hello".to_owned()))
+//! });
 //! # let _ = app;
 //! ```
+//!
+//! The builder runs at most once per isolate and every request reuses the
+//! validated router.
 //!
 //! The fetch handler can then hand each request to [`App::handle`]. See
 //! `examples/workers` for a complete `#[worker::event(fetch)]` entry point.
@@ -29,18 +37,15 @@
 //! [fetch]: https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/
 #![forbid(unsafe_code)]
 
+mod lazy;
 mod timer;
 mod ws;
 
-use std::{
-    fmt,
-    future::Future,
-    sync::{Arc, OnceLock},
-};
+use std::{future::Future, sync::Arc};
 
-use futures_util::future::{BoxFuture, FutureExt, Shared};
+use lazy::RouterCell;
 use ruse::{Router, ValidationError};
-use worker::{HttpRequest, Result};
+use worker::{Env, HttpRequest, Result};
 
 /// The response type [`App::handle`] returns.
 ///
@@ -48,18 +53,11 @@ use worker::{HttpRequest, Result};
 /// can convert it into a `web_sys::Response` without collecting it first.
 pub type HttpResponse = http::Response<ruse::Body>;
 
-/// The build future shared by every request for a lazy [`App`].
-type BuildFuture = Shared<BoxFuture<'static, std::result::Result<Arc<Router>, ValidationError>>>;
-
-/// The async builder stored by [`App::lazy`].
-type Builder =
-    Box<dyn Fn() -> BoxFuture<'static, std::result::Result<Router, ValidationError>> + Send + Sync>;
-
 /// A validated Ruse router ready to serve Cloudflare Workers requests.
+#[derive(Debug)]
 pub struct App {
-    ready: OnceLock<Arc<Router>>,
-    build: Option<Builder>,
-    shared: OnceLock<BuildFuture>,
+    /// The router, or the builder that produces it on first use.
+    cell: RouterCell,
 }
 
 impl App {
@@ -68,98 +66,63 @@ impl App {
     /// An invalid router fails here, before the first request is served.
     pub fn new(router: Router) -> std::result::Result<Self, ValidationError> {
         router.validate()?;
-        let ready = OnceLock::new();
-        let _ = ready.set(Arc::new(router));
         Ok(Self {
-            ready,
-            build: None,
-            shared: OnceLock::new(),
+            cell: RouterCell::ready(router),
         })
     }
 
-    /// Wraps an async router builder.
+    /// Wraps an async router builder that reads the request's [`Env`].
     ///
     /// The builder runs at most once per [`App`], which is one isolate in the
     /// Workers runtime. The first request that needs it runs it and validates
-    /// the result; every later request clones the shared router. A validation
-    /// failure is returned from [`App::handle`] and remembered, so the
-    /// builder isn't retried.
+    /// the result; every later request clones the shared router. A request
+    /// arriving while the build is pending awaits the same build, and a
+    /// validation failure is returned from [`App::handle`] and remembered, so
+    /// the builder isn't retried.
+    ///
+    /// The future the builder returns doesn't have to be `Send`: Workers run
+    /// each isolate on one thread, so bindings and their futures may be used
+    /// directly.
     ///
     /// ```no_run
-    /// # async fn build() -> ruse::Router { ruse::Router::new() }
-    /// let app = ruse_workers::App::lazy(build);
+    /// use ruse::Router;
+    ///
+    /// let app = ruse_workers::App::lazy(|env| async move {
+    ///     let greeting = env.var("GREETING").map(|value| value.to_string());
+    ///     Router::new().state(greeting.unwrap_or_else(|_| "Hello".to_owned()))
+    /// });
     /// ```
     pub fn lazy<F, Fut>(build: F) -> Self
     where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Router> + Send + 'static,
+        F: Fn(Env) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Router> + 'static,
     {
         Self {
-            ready: OnceLock::new(),
-            build: Some(Box::new(move || {
-                let future = build();
-                Box::pin(async move { Ok(future.await) })
-            })),
-            shared: OnceLock::new(),
+            cell: RouterCell::lazy(build),
         }
     }
 
     /// The shared router, building and validating it on first use.
     ///
-    /// For an [`App::new`] router this is the router it was built from. Call
-    /// it to force a lazy build before the first request, for example in a
-    /// test.
-    pub async fn router(&self) -> std::result::Result<Arc<Router>, ValidationError> {
-        if let Some(router) = self.ready.get() {
-            return Ok(Arc::clone(router));
-        }
-
-        let shared = if let Some(shared) = self.shared.get() {
-            shared.clone()
-        } else {
-            let build = self
-                .build
-                .as_ref()
-                .expect("an unready App always has a builder");
-            let future = build();
-            self.shared
-                .get_or_init(|| {
-                    async move {
-                        let router = future.await?;
-                        router.validate()?;
-                        Ok(Arc::new(router))
-                    }
-                    .boxed()
-                    .shared()
-                })
-                .clone()
-        };
-
-        let result = shared.await;
-        if let Ok(router) = &result {
-            let _ = self.ready.set(Arc::clone(router));
-        }
-        result
+    /// An [`App::new`] router ignores `env`. Call this to force a lazy build
+    /// before the first request, for example in a test.
+    pub async fn router(&self, env: &Env) -> std::result::Result<Arc<Router>, ValidationError> {
+        self.cell.get(env).await
     }
 
     /// Handles a Workers fetch request.
-    pub async fn handle(&self, mut request: HttpRequest) -> Result<HttpResponse> {
+    ///
+    /// `env` is handed to the [`App::lazy`] builder on the first request; an
+    /// [`App::new`] router ignores it.
+    pub async fn handle(&self, mut request: HttpRequest, env: &Env) -> Result<HttpResponse> {
         let router = self
-            .router()
+            .cell
+            .get(env)
             .await
             .map_err(|error| worker::Error::RustError(error.to_string()))?;
         request.extensions_mut().insert(timer::timer());
         let mut response = router.handle(request).await;
         ws::finish(&mut response)?;
         Ok(response)
-    }
-}
-
-impl fmt::Debug for App {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("App")
-            .field("ready", &self.ready.get().is_some())
-            .field("lazy", &self.build.is_some())
-            .finish_non_exhaustive()
     }
 }

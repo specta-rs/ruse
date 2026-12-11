@@ -3,6 +3,10 @@
   "name": "ruse-example-workers",
   "main": "build/index.js",
   "compatibility_date": "2026-12-11",
+  // Read once per isolate by App::lazy and shared with handlers through Router::state
+  "vars": {
+    "GREETING": "Hello"
+  },
   "workers_dev": true,
   "build": {
     // worker-build installs on first run, then compiles the crate for wasm32-unknown-unknown
