@@ -41,6 +41,7 @@ use crate::{
     encoded::Encoded,
     meta::{BodyKind, BodyMeta, MediaType, ResponseMeta, Schema, StaticHeaders},
     status::{self, StatusFor},
+    timer::Timer,
     ws::OnUpgrade,
 };
 
@@ -176,6 +177,9 @@ pub struct EncodeCx<'a> {
     pub(crate) accept: Option<&'a HeaderValue>,
     pub(crate) body: BodyMeta,
     pub(crate) upgrade: bool,
+    /// The request's `Sec-WebSocket-Protocol` offer.
+    pub(crate) protocols: Option<&'a HeaderValue>,
+    pub(crate) timer: Option<&'a Timer>,
 }
 
 /// An encoded response body. Users never build it.

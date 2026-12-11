@@ -8,6 +8,7 @@ use crate::{
     codec,
     handler::{ErasedEndpoint, RawRequest, status_response},
     method::Method,
+    timer::Timer,
     validate::{self, ValidationError},
 };
 
@@ -107,6 +108,7 @@ impl Router {
                 path_params: params,
                 query: parts.uri.query().map(str::to_owned),
                 headers: parts.headers,
+                timer: parts.extensions.get::<Timer>().cloned(),
                 body: Body::new(body),
             };
             return endpoint.call(raw).await;

@@ -204,10 +204,9 @@ struct RoomPath {
     room: String,
 }
 
-type ChatApi = Endpoint<
-    Input<RoomPath>,
-    (response::SwitchingProtocols<WebSocket<ClientMessage, ServerMessage>>,),
->;
+type Chat = WebSocket<ClientMessage, ServerMessage>;
+
+type ChatApi = Endpoint<Input<RoomPath>, (response::SwitchingProtocols<Chat>,)>;
 
 async fn chat(req: RequestOf<ChatApi>) -> ReplyOf<ChatApi> {
     let room = req.path.room;
@@ -333,4 +332,92 @@ fn streams_are_rejected_where_they_cant_work() {
         error_stream.validate().unwrap_err().kind(),
         ValidationErrorKind::UnsupportedBody
     );
+}
+
+type ProtocolsApi = Endpoint<Input<RoomPath>, (response::SwitchingProtocols<Chat>,)>;
+
+#[tokio::test]
+async fn a_websocket_picks_the_servers_preferred_protocol() {
+    let router = Router::new().with(
+        ProtocolsApi::get("protocols", "/p/:room").handle(|_| async {
+            Ok(Responses::new(
+                Chat::on_upgrade(|socket| async move {
+                    assert_eq!(socket.protocol(), Some("chat.v2"));
+                })
+                .protocols(&["chat.v2", "chat.v1"]),
+            ))
+        }),
+    );
+    let mut headers = HANDSHAKE.to_vec();
+    headers.push(("sec-websocket-protocol", "chat.v1, chat.v2"));
+    let mut response = router
+        .handle(request("GET", "/p/x", &headers, Body::empty()))
+        .await;
+    assert_eq!(response.headers()["sec-websocket-protocol"], "chat.v2");
+    let upgrade = response.extensions_mut().remove::<OnUpgrade>().unwrap();
+    assert_eq!(upgrade.protocol(), Some("chat.v2"));
+    upgrade
+        .run(Memory {
+            incoming: VecDeque::new(),
+            sent: Arc::default(),
+        })
+        .await;
+
+    let mut response = router
+        .handle(request("GET", "/p/x", HANDSHAKE, Body::empty()))
+        .await;
+    assert!(response.headers().get("sec-websocket-protocol").is_none());
+    assert_eq!(
+        response
+            .extensions_mut()
+            .remove::<OnUpgrade>()
+            .unwrap()
+            .protocol(),
+        None
+    );
+}
+
+type QuietApi = Endpoint<Input, (response::Ok<Sse<Tick>>,)>;
+
+#[tokio::test(start_paused = true)]
+async fn sse_keep_alive_fills_quiet_gaps() {
+    let router = Router::new().with(QuietApi::get("quiet", "/quiet").handle(|_| async {
+        let ticks = stream::unfold(0, |n| async move {
+            tokio::time::sleep(Duration::from_secs(25)).await;
+            (n < 1).then_some((Tick { n }, n + 1))
+        });
+        Ok(Responses::new(
+            Sse::new(ticks).keep_alive(Duration::from_secs(10)),
+        ))
+    }));
+    let mut request = request("GET", "/quiet", &[], Body::empty());
+    request
+        .extensions_mut()
+        .insert(ruse::Timer::new(tokio::time::sleep));
+    let body = router
+        .handle(request)
+        .await
+        .into_body()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(body, ":\n\n:\n\ndata: {\"n\":0}\n\n:\n\n:\n\n");
+}
+
+#[tokio::test]
+async fn sse_keep_alive_needs_a_timer() {
+    let router = Router::new().with(QuietApi::get("quiet", "/quiet").handle(|_| async {
+        let ticks = stream::iter([Tick { n: 0 }]);
+        Ok(Responses::new(
+            Sse::new(ticks).keep_alive(Duration::from_millis(1)),
+        ))
+    }));
+    let body = router
+        .handle(request("GET", "/quiet", &[], Body::empty()))
+        .await
+        .into_body()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(body, "data: {\"n\":0}\n\n");
 }

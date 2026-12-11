@@ -88,7 +88,27 @@ async fn start() -> SocketAddr {
             let ticks = futures_util::stream::iter((1..=3).map(|n| Tick { n }));
             Ok(Responses::new(Sse::new(ticks)))
         }))
-        .with(ChatApi::get("chat", "/rooms/:room").handle(chat));
+        .with(ChatApi::get("chat", "/rooms/:room").handle(chat))
+        .with(TicksApi::get("quiet", "/quiet").handle(|_| async {
+            let ticks = futures_util::stream::unfold(0, |n| async move {
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                (n < 1).then_some((Tick { n }, n + 1))
+            });
+            Ok(Responses::new(
+                Sse::new(ticks).keep_alive(std::time::Duration::from_millis(50)),
+            ))
+        }))
+        .with(
+            ChatApi::get("versioned", "/versioned/:room").handle(|_| async {
+                Ok(Responses::new(
+                    Chat::on_upgrade(|mut socket| async move {
+                        let text = socket.protocol().unwrap_or("none").to_owned();
+                        let _ = socket.send(Echo { text }).await;
+                    })
+                    .protocols(&["chat.v2", "chat.v1"]),
+                ))
+            }),
+        );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(ruse_hyper::serve(listener, router));
@@ -178,4 +198,32 @@ async fn a_websocket_endpoint_can_refuse_before_upgrading() {
         panic!("expected an HTTP error, got {error}");
     };
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn sse_keep_alive_uses_tokios_timer() {
+    let address = start().await;
+    let response = raw(
+        address,
+        b"GET /quiet HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    let body = &response[response.find("\r\n\r\n").unwrap()..];
+    assert!(body.matches(":\n\n").count() >= 2, "{response}");
+    assert!(body.contains("data: {\"n\":0}"), "{response}");
+}
+
+#[tokio::test]
+async fn negotiates_a_subprotocol() {
+    let address = start().await;
+    let mut request = format!("ws://{address}/versioned/x")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "chat.v1".parse().unwrap());
+    let (mut socket, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert_eq!(response.headers()["sec-websocket-protocol"], "chat.v1");
+    let reply = socket.next().await.unwrap().unwrap();
+    assert_eq!(reply, Message::text(r#"{"text":"chat.v1"}"#));
 }

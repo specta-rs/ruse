@@ -20,6 +20,7 @@
 //! [fetch]: https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/
 #![forbid(unsafe_code)]
 
+mod timer;
 mod ws;
 
 use ruse::{Router, ValidationError};
@@ -47,7 +48,8 @@ impl App {
     }
 
     /// Handles a Workers fetch request.
-    pub async fn handle(&self, request: HttpRequest) -> Result<HttpResponse> {
+    pub async fn handle(&self, mut request: HttpRequest) -> Result<HttpResponse> {
+        request.extensions_mut().insert(timer::timer());
         let mut response = self.router.handle(request).await;
         ws::finish(&mut response)?;
         Ok(response)

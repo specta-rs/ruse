@@ -11,7 +11,7 @@ categories.workspace = true
 
 [dependencies]
 ruse.workspace = true
-tokio = { workspace = true, features = ["rt", "net"] }
+tokio = { workspace = true, features = ["net", "rt", "time"] }
 hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util.workspace = true
 futures-core.workspace = true

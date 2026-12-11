@@ -22,6 +22,7 @@
 use std::{
     borrow::Cow,
     fmt,
+    future::Future,
     pin::Pin,
     task::{Context, Poll},
     time::Duration,
@@ -37,6 +38,7 @@ use crate::{
     body::{Body, BoxError},
     meta::{BodyKind, BodyMeta, Format, MediaType, Schema},
     response::{EncodeCx, EncodeError, Encoding, ResponseBody, content_type},
+    timer::Timer,
 };
 
 /// The event name a typed failure is sent with.
@@ -49,6 +51,7 @@ const MEDIA: &[MediaType] = &[MediaType::new("text/event-stream", Format::Struct
 /// failure `E`.
 pub struct Sse<T, E = NoFailure> {
     items: Pin<Box<dyn DynItems<T, E>>>,
+    keep_alive: Option<Duration>,
 }
 
 impl<T, E> Sse<T, E> {
@@ -63,7 +66,21 @@ impl<T, E> Sse<T, E> {
     {
         Self {
             items: Box::pin(stream),
+            keep_alive: None,
         }
+    }
+
+    /// Sends a `:` comment whenever no event has been sent for `interval`.
+    ///
+    /// Proxies and load balancers close connections that stay quiet, so a
+    /// stream with long gaps between events should set this. Clients ignore
+    /// comments. It needs the adapter's [`Timer`]; without one, for example
+    /// when calling [`Router::handle`](crate::Router::handle) directly with no
+    /// timer in the request's extensions, no comments are sent.
+    #[must_use]
+    pub const fn keep_alive(mut self, interval: Duration) -> Self {
+        self.keep_alive = Some(interval);
+        self
     }
 }
 
@@ -210,7 +227,19 @@ where
 struct Frames<T, E> {
     items: Pin<Box<dyn DynItems<T, E>>>,
     done: bool,
+    keep_alive: Option<KeepAlive>,
 }
+
+/// The timer behind [`Sse::keep_alive`].
+struct KeepAlive {
+    timer: Timer,
+    interval: Duration,
+    /// The sleep since the last event, started lazily.
+    sleep: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+}
+
+/// A comment line, which clients ignore.
+const KEEP_ALIVE: &[u8] = b":\n\n";
 
 impl<T: Serialize, E: Serialize> Stream for Frames<T, E> {
     type Item = Result<Bytes, BoxError>;
@@ -220,7 +249,26 @@ impl<T: Serialize, E: Serialize> Stream for Frames<T, E> {
         if this.done {
             return Poll::Ready(None);
         }
-        Poll::Ready(match std::task::ready!(this.items.as_mut().poll_item(cx)) {
+        let item = match this.items.as_mut().poll_item(cx) {
+            Poll::Ready(item) => {
+                if let Some(keep_alive) = &mut this.keep_alive {
+                    keep_alive.sleep = None;
+                }
+                item
+            }
+            Poll::Pending => {
+                let Some(keep_alive) = &mut this.keep_alive else {
+                    return Poll::Pending;
+                };
+                let sleep = keep_alive
+                    .sleep
+                    .get_or_insert_with(|| keep_alive.timer.sleep(keep_alive.interval));
+                std::task::ready!(sleep.as_mut().poll(cx));
+                keep_alive.sleep = None;
+                return Poll::Ready(Some(Ok(Bytes::from_static(KEEP_ALIVE))));
+            }
+        };
+        Poll::Ready(match item {
             Some(Item::Event(event)) => Some(encode_event(&event)),
             Some(Item::Failure(error)) => {
                 this.done = true;
@@ -292,9 +340,18 @@ where
     }
 
     fn encode(value: Self, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError> {
+        let keep_alive = value
+            .keep_alive
+            .zip(cx.timer)
+            .map(|(interval, timer)| KeepAlive {
+                timer: timer.clone(),
+                interval,
+                sleep: None,
+            });
         let frames = Frames {
             items: value.items,
             done: false,
+            keep_alive,
         };
         let mut encoding = Encoding::new(content_type(cx, 0), Body::from_stream(frames));
         encoding

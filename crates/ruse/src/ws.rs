@@ -137,7 +137,8 @@ impl<T> Transport for T where
 {
 }
 
-type Callback = Box<dyn FnOnce(Pin<Box<dyn Transport>>) -> BoxFuture<()> + Send>;
+type Callback =
+    Box<dyn FnOnce(Pin<Box<dyn Transport>>, Option<&'static str>) -> BoxFuture<()> + Send>;
 
 /// The response extension that asks the adapter to upgrade.
 ///
@@ -146,21 +147,38 @@ type Callback = Box<dyn FnOnce(Pin<Box<dyn Transport>>) -> BoxFuture<()> + Send>
 /// handshake headers, upgrades the connection, and passes it to
 /// [`OnUpgrade::run`].
 #[derive(Clone)]
-pub struct OnUpgrade(Arc<Mutex<Option<Callback>>>);
+pub struct OnUpgrade {
+    callback: Arc<Mutex<Option<Callback>>>,
+    protocol: Option<&'static str>,
+}
 
 impl OnUpgrade {
-    fn new(callback: Callback) -> Self {
-        Self(Arc::new(Mutex::new(Some(callback))))
+    fn new(callback: Callback, protocol: Option<&'static str>) -> Self {
+        Self {
+            callback: Arc::new(Mutex::new(Some(callback))),
+            protocol,
+        }
+    }
+
+    /// The subprotocol the server picked, which the response already names
+    /// in `Sec-WebSocket-Protocol`.
+    pub fn protocol(&self) -> Option<&'static str> {
+        self.protocol
     }
 
     /// Runs the socket handler on the upgraded connection.
     ///
     /// The handler runs once; running a clone again does nothing.
     pub fn run<T: Transport>(self, transport: T) -> impl Future<Output = ()> + Send + 'static {
-        let callback = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let callback = self
+            .callback
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let protocol = self.protocol;
         async move {
             if let Some(callback) = callback {
-                callback(Box::pin(transport)).await;
+                callback(Box::pin(transport), protocol).await;
             }
         }
     }
@@ -179,6 +197,7 @@ impl fmt::Debug for OnUpgrade {
 /// [`Codec`] both are encoded with.
 pub struct WebSocket<In, Out, C = codec::Json> {
     callback: Callback,
+    protocols: &'static [&'static str],
     #[allow(clippy::type_complexity)]
     _marker: PhantomData<fn() -> (In, Out, C)>,
 }
@@ -200,9 +219,25 @@ where
         Fut: Future<Output = ()> + Send + 'static,
     {
         Self {
-            callback: Box::new(move |transport| Box::pin(handler(Socket::new(transport)))),
+            callback: Box::new(move |transport, protocol| {
+                Box::pin(handler(Socket::new(transport, protocol)))
+            }),
+            protocols: &[],
             _marker: PhantomData,
         }
+    }
+
+    /// The subprotocols the server speaks, most preferred first.
+    ///
+    /// The first one the client also offers in `Sec-WebSocket-Protocol` is
+    /// picked, sent back in the response, and available as
+    /// [`Socket::protocol`]. When the client offers none of them the
+    /// response names no protocol, and the handler can check
+    /// `socket.protocol()` and close.
+    #[must_use]
+    pub const fn protocols(mut self, protocols: &'static [&'static str]) -> Self {
+        self.protocols = protocols;
+        self
     }
 }
 
@@ -234,16 +269,36 @@ where
         if !cx.upgrade {
             return Err(EncodeError::UpgradeRequired);
         }
+        let protocol = select_protocol(value.protocols, cx.protocols);
+        let mut headers = vec![
+            (header::CONNECTION, HeaderValue::from_static("upgrade")),
+            (header::UPGRADE, HeaderValue::from_static("websocket")),
+        ];
+        if let Some(protocol) = protocol
+            && let Ok(value) = HeaderValue::from_str(protocol)
+        {
+            headers.push((header::SEC_WEBSOCKET_PROTOCOL, value));
+        }
         Ok(Encoding {
             content_type: None,
-            headers: vec![
-                (header::CONNECTION, HeaderValue::from_static("upgrade")),
-                (header::UPGRADE, HeaderValue::from_static("websocket")),
-            ],
+            headers,
             body: Body::empty(),
-            upgrade: Some(OnUpgrade::new(value.callback)),
+            upgrade: Some(OnUpgrade::new(value.callback, protocol)),
         })
     }
+}
+
+/// The first of the server's protocols the client offered.
+fn select_protocol(
+    supported: &'static [&'static str],
+    offered: Option<&HeaderValue>,
+) -> Option<&'static str> {
+    let offered = offered?.to_str().ok()?;
+    supported.iter().copied().find(|protocol| {
+        offered
+            .split(',')
+            .any(|offer| offer.trim().eq_ignore_ascii_case(protocol))
+    })
 }
 
 /// Whether the request is a WebSocket opening handshake.
@@ -345,16 +400,23 @@ impl Shared {
 /// [`send`](Self::send), or [`split`](Self::split) it to do both at once.
 pub struct Socket<In, Out, C = codec::Json> {
     shared: Shared,
+    protocol: Option<&'static str>,
     #[allow(clippy::type_complexity)]
     _marker: PhantomData<fn() -> (In, Out, C)>,
 }
 
 impl<In, Out, C> Socket<In, Out, C> {
-    fn new(transport: Pin<Box<dyn Transport>>) -> Self {
+    fn new(transport: Pin<Box<dyn Transport>>, protocol: Option<&'static str>) -> Self {
         Self {
             shared: Shared(Arc::new(Mutex::new(transport))),
+            protocol,
             _marker: PhantomData,
         }
+    }
+
+    /// The subprotocol picked from [`WebSocket::protocols`], if any.
+    pub fn protocol(&self) -> Option<&'static str> {
+        self.protocol
     }
 
     /// The next message, decoded. `None` once the client closes.

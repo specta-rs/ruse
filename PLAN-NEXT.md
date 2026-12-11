@@ -59,10 +59,15 @@ be skipped.
 - [x] OpenAPI: one content entry per media type, binary schemas for bytes and
   files, `x-ruse-stream` for SSE and byte streams, `x-ruse-websocket` on `101`,
   and documented `413`/`415`/`426`.
-- [ ] Several *different* payload types per endpoint (a handler-side enum).
-  `Accepts` covers one type in several encodings.
-- [ ] Keep-alive comments for SSE (needs a timer from the adapter).
-- [ ] WebSocket subprotocol negotiation (`Sec-WebSocket-Protocol`).- [ ] Escape hatches:
+- [x] `OneOf<(A, B, ..)>`: payloads of different types and encodings in one
+  endpoint. The content type picks one and the handler gets a positional
+  enum (`one_of::Two`, `Three`, `Four`). Alternatives can't share a content
+  type; a binary or streamed alternative is the fallback.
+- [x] `Sse::keep_alive(interval)` sends `:` comments through the adapter's
+  `ruse::Timer` (Tokio in `ruse-hyper`, `Delay` in `ruse-workers`).
+- [x] WebSocket subprotocols: `WebSocket::on_upgrade(..).protocols(&[..])`
+  picks the server's first protocol the client offered;
+  `Socket::protocol()` reads it.- [ ] Escape hatches:
   - `req.raw()`;
   - `.handle_raw(f)`, which skips body decoding;
   - `Response::raw(http::Response)` for redirects;

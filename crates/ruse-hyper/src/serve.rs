@@ -1,10 +1,13 @@
 //! The Hyper server.
 
-use std::{fmt, io, sync::Arc};
+use std::{
+    fmt, io,
+    sync::{Arc, OnceLock},
+};
 
 use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use ruse::{Router, ValidationError};
+use ruse::{Router, Timer, ValidationError};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::{IntoListener, ws};
@@ -96,7 +99,13 @@ async fn serve_connection(stream: TcpStream, router: Arc<Router>) -> Result<(), 
 /// Both bodies stream: the request body is handed to the router as Hyper's
 /// `Incoming`, read only as far as the endpoint needs, and the response body
 /// is sent as the router produces it.
+/// Tokio's timer is handed to the router for features such as
+/// [`Sse::keep_alive`](ruse::Sse::keep_alive).
 async fn handle(router: &Router, mut request: Request<Incoming>) -> Response<ruse::Body> {
+    static TIMER: OnceLock<Timer> = OnceLock::new();
+    request
+        .extensions_mut()
+        .insert(TIMER.get_or_init(|| Timer::new(tokio::time::sleep)).clone());
     let pending = ws::prepare(&mut request);
     let mut response = router.handle(request).await;
     ws::finish(&mut response, pending);

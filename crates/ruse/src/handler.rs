@@ -10,6 +10,7 @@ use crate::{
     meta::{BodyKind, PayloadMeta, ResponseMeta},
     method::Method,
     response::{EncodeCx, EncodeError, Encoding},
+    timer::Timer,
     union::{Errors, Responses},
     ws,
 };
@@ -147,6 +148,7 @@ pub(crate) struct RawRequest {
     /// The raw query string, if the request had one.
     pub(crate) query: Option<String>,
     pub(crate) headers: HeaderMap,
+    pub(crate) timer: Option<Timer>,
     pub(crate) body: Body,
 }
 
@@ -201,6 +203,7 @@ async fn decode_request<In: InputType>(
         query,
         headers,
         body,
+        ..
     } = request;
 
     let (alternative, index) = match input.payload() {
@@ -266,13 +269,18 @@ async fn decode_request<In: InputType>(
 struct Negotiation {
     accept: Option<HeaderValue>,
     upgrade: bool,
+    protocols: Option<HeaderValue>,
+    timer: Option<Timer>,
 }
 
 impl Negotiation {
-    fn of(headers: &HeaderMap) -> Self {
+    fn of(request: &RawRequest) -> Self {
+        let headers = &request.headers;
         Self {
             accept: headers.get(header::ACCEPT).cloned(),
             upgrade: ws::is_handshake(headers),
+            protocols: headers.get(header::SEC_WEBSOCKET_PROTOCOL).cloned(),
+            timer: request.timer.clone(),
         }
     }
 }
@@ -292,6 +300,8 @@ fn encode_selected(
         accept: negotiation.accept.as_ref(),
         body: meta.body,
         upgrade: negotiation.upgrade,
+        protocols: negotiation.protocols.as_ref(),
+        timer: negotiation.timer.as_ref(),
     };
     // A WebSocket has no body, but encoding it is what hands over the upgrade.
     let encode_body = meta.has_body() || matches!(meta.body.kind(), BodyKind::WebSocket { .. });
@@ -377,7 +387,7 @@ where
 
     fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<HttpResponse<Body>> {
         Box::pin(async move {
-            let negotiation = Negotiation::of(&request.headers);
+            let negotiation = Negotiation::of(&request);
             let request = match decode_request::<In>(&self.input, request).await {
                 Ok(request) => request,
                 Err(response) => return response,
