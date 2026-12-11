@@ -49,7 +49,11 @@ pub const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
     `Query<T>`, `Headers<T>` and a payload type such as `Json<T>`. One part
     stands alone, several go in a tuple (up to four), and `()` takes nothing.
     Each part maps the four slots to `Unset` or `Set<T>` and a tuple merges
-    them slot by slot, so a part declared twice fails to compile. A missing
+    them slot by slot, so a part declared twice fails to compile, naming the
+    part. Tuples nest, so shared parts can live in an alias:
+    `(Common, Json<T>)`. A filled slot is declared even when its type is
+    `()`, so `Path<()>` fails validation instead of vanishing. The part
+    traits are sealed, so a new part kind can be added later. A missing
     payload is `NoPayload`, so `.payload(..)` fails to compile when there's
     nothing to annotate. A bare `T` isn't a part, because a blanket impl
     would overlap `()` and the tuples; it's written `Json<T>`.

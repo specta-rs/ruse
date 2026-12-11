@@ -691,6 +691,27 @@ async fn parts_decode_in_any_order_with_single_declarations() {
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
 }
 
+/// Parts shared through an alias nest inside another tuple.
+type Common = (Path<UserPath>, Headers<CountHeaders>);
+
+#[tokio::test]
+async fn nested_parts_flatten() {
+    let router = Router::new().with(
+        Endpoint::<(Common, Json<CreateUser>), response::Ok<User>>::post("nested", "/nested/:id")
+            .handle(|req| async move {
+                Ok(Responses::new(User {
+                    id: req.path.id + req.headers.count,
+                    name: req.payload.name,
+                }))
+            }),
+    );
+    let headers = [("content-type", "application/json"), ("x-count", "3")];
+    let reply = send(&router, "POST", "/nested/7", &headers, br#"{"name":"n"}"#).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let user = json::<User>(&reply);
+    assert_eq!((user.id, user.name.as_str()), (10, "n"));
+}
+
 #[tokio::test]
 async fn unit_input_takes_nothing() {
     let router = Router::new().with(

@@ -126,6 +126,32 @@ fn path_params_use_serde_renames() {
     router.validate().unwrap();
 }
 
+/// A declared part is declared even when its type is `()`, so it fails like
+/// any other non-struct part instead of silently disappearing.
+#[test]
+fn unit_parts_are_declared_and_rejected() {
+    let path = Router::new().with(
+        Endpoint::<Path<()>>::get("unitPath", "/x").handle(|_req| async { Ok(Responses::empty()) }),
+    );
+    assert_eq!(
+        path.validate().unwrap_err().kind(),
+        ValidationErrorKind::PartShape
+    );
+
+    let query = Router::new().with(
+        Endpoint::<Query<()>>::get("unitQuery", "/x")
+            .handle(|_req| async { Ok(Responses::empty()) }),
+    );
+    assert_eq!(
+        query.validate().unwrap_err().kind(),
+        ValidationErrorKind::PartShape
+    );
+
+    let endpoint = Endpoint::<Headers<()>>::get("unitHeaders", "/x")
+        .handle(|_req| async { Ok(Responses::empty()) });
+    assert!(endpoint.input().headers().is_some());
+}
+
 #[test]
 fn request_parts_must_be_flat_string_structs() {
     let query = Router::new()

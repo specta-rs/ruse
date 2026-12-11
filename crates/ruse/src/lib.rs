@@ -69,7 +69,10 @@ pub use method::Method;
 #[cfg(feature = "multipart")]
 pub use multipart::{File, Multipart, MultipartStream};
 pub use one_of::OneOf;
-pub use parts::{Headers, InputParts, Merge, Path, Query, Set, Slot, Unset};
+pub use parts::{
+    Headers, InputParts, MergeHeaders, MergePath, MergePayload, MergeQuery, Path, Query, Set, Slot,
+    Unset,
+};
 pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
 pub use response::{NoHeaders, Response, WithHeaders};
 pub use router::Router;

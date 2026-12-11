@@ -277,11 +277,6 @@ impl<C, T> DeclaredPayload for Encoded<C, T> {}
 #[diagnostic::do_not_recommend]
 impl DeclaredPayload for Body {}
 
-/// `T`'s schema, or `None` when `T` is `()` and the part isn't declared.
-pub(crate) fn declared<T: Type + 'static>() -> Option<Schema> {
-    (std::any::TypeId::of::<T>() != std::any::TypeId::of::<()>()).then(Schema::of::<T>)
-}
-
 /// Exposes an input's part types and runtime metadata.
 ///
 /// This is how [`Request`](crate::Request) names the decoded values. Users
