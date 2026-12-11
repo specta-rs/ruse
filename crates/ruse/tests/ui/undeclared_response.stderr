@@ -1,11 +1,13 @@
-error[E0271]: type mismatch resolving `<Response<Code<200>, User> as Declare>::Value == Other`
+error[E0277]: `Other` is not a declared response or error of this endpoint
   --> tests/ui/undeclared_response.rs:22:23
    |
 22 |     Ok(Responses::new(Other))
-   |        -------------- ^^^^^ expected `Other`, found `User`
+   |        -------------- ^^^^^ not declared
    |        |
    |        required by a bound introduced by this call
    |
+   = help: the trait `Contains<Other, _>` is not implemented for `(Response<ruse::status::Code<200>, User>,)`
+   = note: a response declared with headers takes `WithHeaders(body, headers)`
 note: required by a bound in `Responses::<L>::new`
   --> src/union/mod.rs
    |

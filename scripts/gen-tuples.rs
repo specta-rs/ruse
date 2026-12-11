@@ -60,9 +60,11 @@ fn generate() -> String {
     out.push('\n');
 
     let imports = [
+        "use serde::Serialize;",
+        "",
         "use crate::{",
         "    body::ResponseMeta,",
-        "    response::Declare,",
+        "    response::{Declare, Response, WithHeaders},",
         "    union::{Contains, Here, ResponseSet, There},",
         "};",
         "",
@@ -107,11 +109,47 @@ fn generate() -> String {
         out.push_str("]\n    }\n}\n\n");
 
         for position in 0..n {
+            // Match the `Response` at `position` directly rather than through
+            // an associated type, so selecting an impl never normalizes a
+            // projection and a position whose body isn't `T` fails to unify
+            // at once. `H: Serialize` keeps `NoHeaders` out of the impl for
+            // headers, and `do_not_recommend` keeps all 272 impls out of
+            // error messages.
+            let others = (0..n).filter(|&i| i != position).map(|i| format!("A{i}"));
+            let with = |element: &str| {
+                tuple(
+                    &(0..n)
+                        .map(|i| {
+                            if i == position {
+                                element.to_owned()
+                            } else {
+                                format!("A{i}")
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            };
+            let params = |extra: &[&str]| {
+                extra
+                    .iter()
+                    .map(|p| (*p).to_owned())
+                    .chain(others.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             // One line each: rustfmt would expand the nested position markers
             // and the tuple over several lines.
             out.push_str(&format!(
-                "#[rustfmt::skip]\nimpl<{bounded}> Contains<A{position}::Value, {}> for {ty} {{}}\n\n",
-                marker(position)
+                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<B, {}> for {} {{}}\n\n",
+                params(&["S", "B"]),
+                marker(position),
+                with("Response<S, B>"),
+            ));
+            out.push_str(&format!(
+                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<WithHeaders<B, H>, {}> for {} {{}}\n\n",
+                params(&["S", "B", "H: Serialize"]),
+                marker(position),
+                with("Response<S, B, H>"),
             ));
         }
     }

@@ -5,10 +5,8 @@ error[E0283]: type annotations needed
    |                                      ^^^^^^^^^^^^^^ cannot infer type of the type parameter `I` declared on the associated function `new`
    |
    = note: multiple `impl`s satisfying `(Response<ruse::status::Code<200>, User>, Response<ruse::status::Code<201>, User>): Contains<User, _>` found in the `ruse` crate:
-           - impl<A0, A1> Contains<<A0 as ruse::response::Declare>::Value, Here> for (A0, A1)
-             where A0: ruse::response::Declare, A1: ruse::response::Declare;
-           - impl<A0, A1> Contains<<A1 as ruse::response::Declare>::Value, There<Here>> for (A0, A1)
-             where A0: ruse::response::Declare, A1: ruse::response::Declare;
+           - impl<S, B, A0> Contains<B, There<Here>> for (A0, Response<S, B>);
+           - impl<S, B, A1> Contains<B, Here> for (Response<S, B>, A1);
 note: required by a bound in `Responses::<L>::new`
   --> src/union/mod.rs
    |

@@ -24,16 +24,17 @@ pub struct There<I>(PhantomData<I>);
 /// The declaration at the position marked by `I` in the tuple `Self` takes
 /// values of type `T`.
 ///
-/// For `response::Ok<User>` that's `User`, and for
-/// `response::Created<User, Location>` it's `WithHeaders<User, Location>`.
+/// `Response<S, B>` takes `B`, so `response::Ok<User>` takes `User`.
+/// `Response<S, B, H>` with headers takes `WithHeaders<B, H>`.
 ///
-/// The implementations live in the generated `tuples.rs` file, one per
-/// position for tuples up to 16 elements. `I` exists to make a type declared
-/// twice ambiguous, not to identify the position at runtime.
+/// The implementations live in the generated `tuples.rs` file, two per
+/// position (without and with headers) for tuples up to 16 elements. Each
+/// matches the `Response` at its position directly, so checking a value
+/// never has to resolve an associated type. `I` exists to make a type
+/// declared twice ambiguous, not to identify the position at runtime.
 #[diagnostic::on_unimplemented(
     message = "`{T}` is not a declared response or error of this endpoint",
     label = "not declared",
-    note = "the declarations are `{Self}`",
     note = "a response declared with headers takes `WithHeaders(body, headers)`"
 )]
 pub trait Contains<T, I> {}
