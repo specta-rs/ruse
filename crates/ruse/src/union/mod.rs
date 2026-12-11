@@ -50,21 +50,10 @@ impl ResponseSet for () {
     }
 }
 
-/// The type-erased storage shared by [`Responses`] and [`Errors`].
-struct Union {
-    value: Box<dyn Any + Send>,
-}
-
-impl Union {
-    fn new(value: Box<dyn Any + Send>) -> Self {
-        Self { value }
-    }
-}
-
 /// A successful response whose value one of the endpoint's declarations takes.
 ///
 /// A value is stored boxed; the encoder finds its declaration by `TypeId`.
-pub struct Responses<L>(Union, PhantomData<fn() -> L>);
+pub struct Responses<L>(Box<dyn Any + Send>, PhantomData<fn() -> L>);
 
 impl<L> Responses<L> {
     /// Wraps a declared response value.
@@ -76,19 +65,19 @@ impl<L> Responses<L> {
         T: Send + 'static,
         L: Contains<T, I>,
     {
-        Self(Union::new(Box::new(value)), PhantomData)
+        Self(Box::new(value), PhantomData)
     }
 
     /// The boxed value.
     pub(crate) fn into_parts(self) -> Box<dyn Any + Send> {
-        self.0.value
+        self.0
     }
 }
 
 impl Responses<()> {
     /// An empty response for an endpoint with no declared success bodies.
     pub fn empty() -> Self {
-        Self(Union::new(Box::new(())), PhantomData)
+        Self(Box::new(()), PhantomData)
     }
 }
 
@@ -101,7 +90,7 @@ impl<L> fmt::Debug for Responses<L> {
 /// An error response whose value one of the endpoint's error declarations takes.
 ///
 /// A value is stored boxed; the encoder finds its declaration by `TypeId`.
-pub struct Errors<L>(Union, PhantomData<fn() -> L>);
+pub struct Errors<L>(Box<dyn Any + Send>, PhantomData<fn() -> L>);
 
 impl<L> Errors<L> {
     /// Wraps a declared error value.
@@ -113,12 +102,12 @@ impl<L> Errors<L> {
         T: Send + 'static,
         L: Contains<T, I>,
     {
-        Self(Union::new(Box::new(value)), PhantomData)
+        Self(Box::new(value), PhantomData)
     }
 
     /// The boxed value.
     pub(crate) fn into_parts(self) -> Box<dyn Any + Send> {
-        self.0.value
+        self.0
     }
 }
 
