@@ -28,6 +28,7 @@ specta-jsonschema.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+futures-util.workspace = true
 http.workspace = true
 insta.workspace = true
 jsonschema.workspace = true

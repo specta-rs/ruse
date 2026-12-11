@@ -13,19 +13,23 @@
 //! The fetch handler can then hand each request to [`App::handle`]. See
 //! `examples/workers` for a complete `#[worker::event(fetch)]` entry point.
 //!
+//! Request and response bodies stream: the request body is read only as far as
+//! the endpoint needs, and a streamed response body is piped to the client as
+//! it's produced. WebSocket endpoints are answered with a `WebSocketPair`.
+//!
 //! [fetch]: https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/
 #![forbid(unsafe_code)]
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+mod ws;
+
 use ruse::{Router, ValidationError};
 use worker::{HttpRequest, Result};
 
-/// The response body type [`App::handle`] returns.
+/// The response type [`App::handle`] returns.
 ///
-/// It implements `http_body::Body`, so the Workers `fetch`
-/// event can convert it into a `web_sys::Response`.
-pub type HttpResponse = http::Response<Full<Bytes>>;
+/// [`ruse::Body`] implements `http_body::Body`, so the Workers `fetch` event
+/// can convert it into a `web_sys::Response` without collecting it first.
+pub type HttpResponse = http::Response<ruse::Body>;
 
 /// A validated Ruse router ready to serve Cloudflare Workers requests.
 #[derive(Debug)]
@@ -43,21 +47,9 @@ impl App {
     }
 
     /// Handles a Workers fetch request.
-    ///
-    /// The request body is collected before routing, matching
-    /// [`Router::handle`]'s `Vec<u8>` body. The returned response streams its
-    /// body from the bytes the router produced.
     pub async fn handle(&self, request: HttpRequest) -> Result<HttpResponse> {
-        let (parts, body) = request.into_parts();
-        let body = body.collect().await?.to_bytes();
-        let response = self
-            .router
-            .handle(http::Request::from_parts(parts, body.to_vec()))
-            .await;
-        let (parts, body) = response.into_parts();
-        Ok(http::Response::from_parts(
-            parts,
-            Full::new(Bytes::from(body)),
-        ))
+        let mut response = self.router.handle(request).await;
+        ws::finish(&mut response)?;
+        Ok(response)
     }
 }

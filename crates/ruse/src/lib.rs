@@ -1,8 +1,8 @@
 //! A modern typesafe web framework.
 //!
 //! This crate is the platform-agnostic core of Ruse: endpoint definitions, request
-//! and response types, routing and validation live here. Runtime integrations are
-//! provided by adapter crates such as
+//! and response types, encodings, routing and validation live here. Runtime
+//! integrations are provided by adapter crates such as
 //! [`ruse-hyper`](https://crates.io/crates/ruse-hyper) and
 //! [`ruse-workers`](https://crates.io/crates/ruse-workers).
 //!
@@ -17,6 +17,12 @@
 //! >;
 //! ```
 //!
+//! A body type picks its encoding too. Plain types are JSON; [`Form`],
+//! [`Text`], [`Bytes`], `Xml` and [`Accepts`] pick another codec without
+//! changing what the handler sees. [`Body`] streams raw bytes,
+//! [`multipart`] reads forms and uploads, [`sse`] sends server-sent events,
+//! and [`ws`] upgrades to a WebSocket.
+//!
 //! Endpoint values are built with `const fn` methods that only attach
 //! metadata, so the same type works as a `const` or as a turbofish on an
 //! inline definition. Handlers are ordinary async functions or closures whose
@@ -26,32 +32,51 @@
 
 mod annotation;
 mod body;
-mod codec;
+pub mod codec;
+mod encoded;
 mod endpoint;
 mod handler;
 mod input;
+mod meta;
 mod method;
+#[cfg(feature = "multipart")]
+pub mod multipart;
+pub mod one_of;
 mod payload;
 pub mod response;
 mod router;
+pub mod sse;
 pub mod status;
 mod union;
 mod validate;
+pub mod ws;
 
 pub use annotation::{Annotation, Annotations};
-pub use body::{BodyMeta, PayloadMeta, ResponseMeta};
+pub use body::{Body, BoxError};
+pub use bytes;
 pub use codec::{DecodeError, DecodeLocation};
+#[cfg(feature = "xml")]
+pub use encoded::Xml;
+pub use encoded::{Accepts, Bytes, Encoded, Form, Json, Text};
 pub use endpoint::{Endpoint, EndpointTypes, NotInferred, ReplyOf, RequestOf, Specifies};
 pub use handler::{ErasedEndpoint, Request};
 pub use http::StatusCode;
-pub use input::{DeclaredPayload, Input, InputMeta, InputType, NoPayload, PayloadPart};
+pub use input::{
+    Alternative, DeclaredPayload, Input, InputMeta, InputType, NoPayload, PayloadPart,
+};
+pub use meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, ResponseMeta, Schema};
 pub use method::Method;
-pub use payload::Payload;
-pub use response::{Bytes, NoHeaders, Response, WithHeaders};
+#[cfg(feature = "multipart")]
+pub use multipart::{File, Multipart, MultipartStream};
+pub use one_of::OneOf;
+pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
+pub use response::{NoHeaders, Response, WithHeaders};
 pub use router::Router;
+pub use sse::{Event, Sse};
 pub use status::HttpStatus;
 pub use union::{Contains, Declared, Errors, ResponseSet, Responses};
 pub use validate::{ValidationError, ValidationErrorKind};
+pub use ws::{Socket, WebSocket};
 
 /// A result whose error defaults to "no declared errors".
 ///

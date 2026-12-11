@@ -9,17 +9,34 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = ["multipart"]
+# `multipart/form-data` payloads, buffered (`Multipart<T>`) or streamed
+# (`MultipartStream<T>`).
+multipart = ["dep:multer"]
+# `application/xml` bodies through `Xml<T>`.
+xml = ["dep:quick-xml"]
+
 [dependencies]
+bytes.workspace = true
+futures-core.workspace = true
+futures-sink.workspace = true
 http.workspace = true
+http-body.workspace = true
+multer = { workspace = true, optional = true }
+quick-xml = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-specta.workspace = true
+specta = { workspace = true, features = ["bytes1", "derive"] }
 specta-serde.workspace = true
 
 [dev-dependencies]
+futures-core.workspace = true
+futures-sink.workspace = true
+futures-util.workspace = true
 serde = { workspace = true, features = ["derive"] }
 specta = { workspace = true, features = ["derive"] }
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 trybuild.workspace = true
 
 [lints]

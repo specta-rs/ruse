@@ -1,0 +1,103 @@
+//! Answering a Ruse WebSocket endpoint with a `WebSocketPair`.
+
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+use futures_channel::mpsc::{UnboundedReceiver, unbounded};
+use futures_core::Stream;
+use futures_sink::Sink;
+use futures_util::StreamExt;
+use ruse::ws::{CloseFrame, Message, OnUpgrade, SocketError};
+use worker::{WebSocket, WebSocketPair, WebsocketEvent, wasm_bindgen_futures::spawn_local};
+
+/// Runs the endpoint's socket handler if the router answered with an upgrade.
+///
+/// The client end of the pair goes back in the response, which the runtime
+/// turns into the `101`; the server end is accepted and driven here.
+pub(crate) fn finish(response: &mut http::Response<ruse::Body>) -> worker::Result<()> {
+    let Some(on_upgrade) = response.extensions_mut().remove::<OnUpgrade>() else {
+        return Ok(());
+    };
+    let WebSocketPair { client, server } = WebSocketPair::new()?;
+    server.accept()?;
+
+    let (sender, incoming) = unbounded();
+    let events = server.clone();
+    spawn_local(async move {
+        let Ok(mut events) = events.events() else {
+            return;
+        };
+        while let Some(event) = events.next().await {
+            let message = match event {
+                Ok(WebsocketEvent::Message(message)) => match (message.text(), message.bytes()) {
+                    (Some(text), _) => Ok(Message::Text(text)),
+                    (None, Some(bytes)) => Ok(Message::Binary(bytes.into())),
+                    (None, None) => continue,
+                },
+                Ok(WebsocketEvent::Close(close)) => Ok(Message::Close(Some(CloseFrame {
+                    code: close.code(),
+                    reason: close.reason(),
+                }))),
+                Err(error) => Err(SocketError::new(error.to_string())),
+            };
+            if sender.unbounded_send(message).is_err() {
+                break;
+            }
+        }
+    });
+    spawn_local(on_upgrade.run(Transport {
+        socket: server,
+        incoming,
+    }));
+
+    response.extensions_mut().insert(client);
+    Ok(())
+}
+
+/// The server end of a pair, speaking Ruse's [`Message`]s.
+struct Transport {
+    socket: WebSocket,
+    incoming: UnboundedReceiver<Result<Message, SocketError>>,
+}
+
+impl Stream for Transport {
+    type Item = Result<Message, SocketError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.get_mut().incoming).poll_next(cx)
+    }
+}
+
+/// Sends go straight to the runtime, which buffers them, so the sink is always
+/// ready. Pings and pongs are the runtime's job and are dropped.
+impl Sink<Message> for Transport {
+    type Error = SocketError;
+
+    fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), SocketError>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), SocketError> {
+        let socket = &self.socket;
+        match message {
+            Message::Text(text) => socket.send_with_str(text),
+            Message::Binary(bytes) => socket.send_with_bytes(bytes),
+            Message::Close(frame) => match frame {
+                Some(frame) => socket.close(Some(frame.code), Some(frame.reason)),
+                None => socket.close(None, None::<&str>),
+            },
+            Message::Ping(_) | Message::Pong(_) => Ok(()),
+        }
+        .map_err(|error| SocketError::new(error.to_string()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), SocketError>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), SocketError>> {
+        Poll::Ready(Ok(()))
+    }
+}

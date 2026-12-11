@@ -14,7 +14,11 @@ use specta::{
     datatype::{DataType, Field, Fields, NamedReferenceType, Reference},
 };
 
-use crate::{body::BodyMeta, handler::ErasedEndpoint};
+use crate::{
+    handler::ErasedEndpoint,
+    meta::{BodyKind, Schema},
+    method::Method,
+};
 
 /// What kind of validation rule a router broke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +38,12 @@ pub enum ValidationErrorKind {
     DuplicateRoute,
     /// Two endpoints share an identifier.
     DuplicateIdentifier,
+    /// A body is declared where it can't be used: a stream as an error or on
+    /// `HEAD`, or a WebSocket on anything but a `GET`'s `101` response.
+    UnsupportedBody,
+    /// Two alternatives of a `OneOf` payload accept the same content type,
+    /// so a request can't pick between them.
+    AmbiguousPayload,
 }
 
 impl fmt::Display for ValidationErrorKind {
@@ -46,6 +56,8 @@ impl fmt::Display for ValidationErrorKind {
             Self::DuplicateBody => "duplicate body type",
             Self::DuplicateRoute => "duplicate route",
             Self::DuplicateIdentifier => "duplicate identifier",
+            Self::UnsupportedBody => "unsupported body",
+            Self::AmbiguousPayload => "ambiguous payload",
         })
     }
 }
@@ -170,6 +182,9 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
         ));
     }
 
+    validate_bodies(endpoint)?;
+    validate_alternatives(endpoint)?;
+
     let mut statuses: Vec<StatusCode> = Vec::new();
     let mut bodies: Vec<TypeId> = Vec::new();
     for meta in endpoint.responses().iter().chain(endpoint.errors()) {
@@ -185,7 +200,7 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
         }
         statuses.push(meta.status());
 
-        if bodies.contains(&meta.body().type_id()) {
+        if bodies.contains(&meta.handed_over) {
             return Err(ValidationError::new(
                 ValidationErrorKind::DuplicateBody,
                 format!(
@@ -194,16 +209,82 @@ fn validate_endpoint(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
                 ),
             ));
         }
-        bodies.push(meta.body().type_id());
+        bodies.push(meta.handed_over);
     }
 
+    Ok(())
+}
+
+/// Checks where streaming bodies and `WebSocket`s are declared.
+///
+/// Like Effect's `HttpApi`, streams are success responses only: an error is
+/// a single value. `HEAD` responses have no body to stream, and a WebSocket
+/// is a `GET` upgraded with `101`, the only use of that status.
+fn validate_bodies(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
+    let unsupported = |message: String| {
+        Err(ValidationError::new(
+            ValidationErrorKind::UnsupportedBody,
+            format!("{} {message}", route(endpoint)),
+        ))
+    };
+    for meta in endpoint.errors() {
+        if meta.body().kind().is_streaming() {
+            return unsupported(format!(
+                "declares a streaming error body for status {}; errors must be single values",
+                meta.status().as_u16()
+            ));
+        }
+    }
+    for meta in endpoint.responses() {
+        let kind = meta.body().kind();
+        let websocket = matches!(kind, BodyKind::WebSocket { .. });
+        if websocket && endpoint.method() != Method::Get {
+            return unsupported("declares a WebSocket, which needs a GET endpoint".into());
+        }
+        if websocket != (meta.status() == StatusCode::SWITCHING_PROTOCOLS) {
+            return unsupported(
+                "must declare a WebSocket as `response::SwitchingProtocols`, and nothing else with status 101"
+                    .into(),
+            );
+        }
+        if kind.is_streaming() && endpoint.method() == Method::Head {
+            return unsupported(
+                "declares a streaming response, which a HEAD response can't carry".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Checks that a `OneOf` payload's alternatives accept different content
+/// types.
+fn validate_alternatives(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
+    let Some(payload) = endpoint.input().payload() else {
+        return Ok(());
+    };
+    let mut seen: Vec<&str> = Vec::new();
+    for body in payload.bodies() {
+        for media in body.media() {
+            let essence = crate::codec::essence(media.content_type());
+            if seen.iter().any(|other| other.eq_ignore_ascii_case(essence)) {
+                return Err(ValidationError::new(
+                    ValidationErrorKind::AmbiguousPayload,
+                    format!(
+                        "{} accepts `{essence}` in more than one payload alternative",
+                        route(endpoint)
+                    ),
+                ));
+            }
+            seen.push(essence);
+        }
+    }
     Ok(())
 }
 
 /// The field names of a flat struct, checking that every field decodes from a
 /// string.
 fn flat_struct_fields(
-    body: BodyMeta,
+    body: Schema,
     endpoint: &ErasedEndpoint,
     part: &str,
 ) -> Result<Vec<String>, ValidationError> {

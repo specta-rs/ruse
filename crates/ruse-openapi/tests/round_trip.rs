@@ -23,7 +23,11 @@ async fn call(
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    router.handle(request.body(body.to_vec()).unwrap()).await
+    let response = router
+        .handle(request.body(ruse::Body::from(body.to_vec())).unwrap())
+        .await;
+    let (parts, body) = response.into_parts();
+    Response::from_parts(parts, body.collect().await.unwrap().to_vec())
 }
 
 /// Rewrites `#/components/schemas/..` to `#/$defs/..` so a schema can be

@@ -6,7 +6,7 @@ use crate::{
     handler::{ErasedEndpoint, HandlerAdapter, Request},
     input::{DeclaredPayload, Input, InputType},
     method::Method,
-    payload::Payload,
+    payload::{Payload, PayloadOptions},
     union::ResponseSet,
 };
 
@@ -48,7 +48,7 @@ pub struct Endpoint<In = Input, Out = (), Err = ()> {
     id: &'static str,
     path: &'static str,
     annotations: Annotations,
-    payload: Annotations,
+    payload: PayloadOptions,
     responses: Out,
     errors: Err,
     _marker: PhantomData<fn() -> In>,
@@ -106,7 +106,7 @@ where
             id,
             path,
             annotations: Annotations::EMPTY,
-            payload: Annotations::EMPTY,
+            payload: PayloadOptions::EMPTY,
             responses: Out::EMPTY,
             errors: Err::EMPTY,
             _marker: PhantomData,
@@ -154,7 +154,7 @@ impl<P, Q, H, B, Out, Err> Endpoint<Input<P, Q, H, B>, Out, Err>
 where
     B: DeclaredPayload,
 {
-    /// Attaches the payload's annotations.
+    /// Sets the payload's annotations, content type and limits.
     ///
     /// The payload type comes from the endpoint's [`Input`], so
     /// `Payload::new()` needs no type parameter. An endpoint without a
@@ -165,10 +165,10 @@ where
     /// when the router is validated, because the method is runtime metadata
     /// rather than part of the type.
     ///
-    /// Calling it again replaces the earlier annotations.
+    /// Calling it again replaces the earlier options.
     #[must_use]
     pub const fn payload(mut self, payload: Payload<B>) -> Self {
-        self.payload = payload.annotations();
+        self.payload = payload.options();
         self
     }
 }

@@ -1,28 +1,47 @@
 //! Response declarations.
 //!
 //! A response is declared by its type, `Response<S, B, H>`: the status `S`
-//! (see [`crate::status`]), the body `B` and the typed headers `H`. A body is
-//! JSON unless it's [`Bytes<A>`], which is sent as-is.
+//! (see [`crate::status`]), the body `B` and the typed headers `H`. The body
+//! picks the encoding too:
+//!
+//! | Body                         | The handler returns           |
+//! |------------------------------|-------------------------------|
+//! | `T` or `Json<T>`             | `T`, as JSON                  |
+//! | `Form<T>`, `Xml<T>`, `Text`  | `T` / a `String`              |
+//! | `Bytes<T>`                   | anything `Into<bytes::Bytes>` |
+//! | `Accepts<T, (Json, Xml)>`    | `T`, negotiated by `Accept`   |
+//! | [`Body`]                     | a streamed body               |
+//! | [`Sse<T, E>`](crate::sse::Sse) | a stream of events          |
+//! | [`WebSocket<In, Out>`](crate::ws::WebSocket) | an upgrade    |
+//!
 //! The aliases in this module name the common statuses, so
 //! `response::Created<User, Location>` is `Response<status::Code<201>, User, Location>`.
 //!
 //! Endpoints list their declarations in the `Out` and `Err` tuples of
 //! [`Endpoint`](crate::Endpoint). A `Response` value carries metadata that
-//! doesn't change the handler's types (annotations, fixed headers and a byte
-//! body's content type), passed to the endpoint with
+//! doesn't change the handler's types (annotations, fixed headers and the
+//! content type), passed to the endpoint with
 //! [`Endpoint::responses`](crate::Endpoint::responses) and
 //! [`Endpoint::errors`](crate::Endpoint::errors).
 
-use std::{any::Any, fmt, marker::PhantomData};
+use std::{
+    any::{Any, TypeId},
+    fmt,
+    marker::PhantomData,
+};
 
-use http::StatusCode;
+use http::{HeaderName, HeaderValue, StatusCode, header};
 use serde::{Serialize, Serializer};
 use specta::{Type, Types, datatype::DataType};
 
 use crate::{
     annotation::{Annotation, Annotations},
-    body::{BodyMeta, ResponseMeta, StaticHeaders},
+    body::{Body, BoxError},
+    codec::{self, Codec, EncodeSet},
+    encoded::Encoded,
+    meta::{BodyKind, BodyMeta, MediaType, ResponseMeta, Schema, StaticHeaders},
     status::{self, StatusFor},
+    ws::OnUpgrade,
 };
 
 /// A response declaration.
@@ -30,8 +49,8 @@ use crate::{
 /// `S` is the status, `B` the body and `H` the typed headers. With headers,
 /// the handler supplies the body as [`WithHeaders<B, H>`].
 ///
-/// The type is the declaration. A value carries annotations and fixed
-/// headers, and its type is usually inferred from the endpoint:
+/// The type is the declaration. A value carries annotations, fixed headers
+/// and the content type, and its type is usually inferred from the endpoint:
 ///
 /// ```ignore
 /// pub const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
@@ -79,12 +98,12 @@ impl<S, B, H> Response<S, B, H> {
             ..self
         }
     }
-}
 
-impl<S, A, H> Response<S, Bytes<A>, H> {
-    /// Sets the `Content-Type` a byte body is served with.
+    /// Sets the `Content-Type` the body is sent with, such as `text/csv` for
+    /// a [`Text`](crate::Text) body or `application/problem+json` for JSON.
     ///
-    /// Without it, a [`Bytes`] body is served as `application/octet-stream`.
+    /// The body is still encoded by its codec. On an
+    /// [`Accepts`](crate::Accepts) body this replaces negotiation.
     #[must_use]
     pub const fn content_type(self, content_type: &'static str) -> Self {
         Self {
@@ -128,8 +147,8 @@ pub struct NoHeaders;
 /// A body together with the typed headers that go with it.
 ///
 /// A response declared with headers, such as `response::Created<User,
-/// Location>`, takes this as its value. Encoders send the body as usual and
-/// take the headers from the second field.
+/// Location>`, takes this as its value. The body is encoded as usual and the
+/// headers come from the second field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WithHeaders<T, H>(
     /// The response body.
@@ -150,76 +169,177 @@ impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
     }
 }
 
-/// A body sent as raw bytes instead of JSON.
-///
-/// Declare it as the body type, `response::Ok<Bytes<String>>`, and return
-/// `Bytes(value)` from the handler. The value is sent exactly as
-/// `AsRef<[u8]>` returns it, as `application/octet-stream` unless the
-/// declaration sets [`Response::content_type`]. `A` only needs
-/// `AsRef<[u8]>` and `specta::Type`, not `Serialize`.
-///
-/// Typed headers aren't supported together with a byte body.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Bytes<A>(
-    /// The body.
-    pub A,
-);
-
-impl<A: Type> Type for Bytes<A> {
-    fn definition(types: &mut Types) -> DataType {
-        A::definition(types)
-    }
-}
-
-impl<A: AsRef<[u8]>> AsRef<[u8]> for Bytes<A> {
-    fn as_ref(&self) -> &[u8] {
-        self.0.as_ref()
-    }
-}
-
-/// The content type of a [`Bytes`] body that doesn't set one.
-const BYTES_CONTENT_TYPE: &str = "application/octet-stream";
-
-fn no_headers(_: &(dyn Any + Send)) -> Vec<(String, String)> {
-    Vec::new()
-}
-
-fn encode_headers<B, H>(value: &(dyn Any + Send)) -> Vec<(String, String)>
-where
-    B: 'static,
-    H: Serialize + 'static,
-{
-    match value.downcast_ref::<WithHeaders<B, H>>() {
-        Some(WithHeaders(_, headers)) => crate::codec::header_pairs(headers),
-        None => Vec::new(),
-    }
-}
-
-/// A response body: JSON for any serializable type, raw for [`Bytes`].
-///
-/// Users never implement it by hand.
+/// How a response body is encoded. Users never build it.
 #[doc(hidden)]
-pub trait Body: Send + 'static {
-    /// The body's runtime metadata and encoder.
-    fn meta() -> BodyMeta;
+#[derive(Debug)]
+pub struct EncodeCx<'a> {
+    pub(crate) accept: Option<&'a HeaderValue>,
+    pub(crate) body: BodyMeta,
+    pub(crate) upgrade: bool,
 }
 
-impl<T> Body for T
+/// An encoded response body. Users never build it.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct Encoding {
+    pub(crate) content_type: Option<&'static str>,
+    pub(crate) headers: Vec<(HeaderName, HeaderValue)>,
+    pub(crate) body: Body,
+    pub(crate) upgrade: Option<OnUpgrade>,
+}
+
+impl Encoding {
+    /// A body sent with `content_type`.
+    pub(crate) fn new(content_type: Option<&'static str>, body: Body) -> Self {
+        Self {
+            content_type,
+            body,
+            ..Self::default()
+        }
+    }
+}
+
+/// Why a response could not be encoded. Users never build it.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum EncodeError {
+    /// The body failed to encode: `500`.
+    Failed(BoxError),
+    /// A WebSocket was returned for a request that isn't a WebSocket
+    /// handshake: `426`.
+    UpgradeRequired,
+}
+
+/// The erased function that encodes a handed-over value.
+pub(crate) type ResponseEncoder =
+    fn(Box<dyn Any + Send>, &EncodeCx<'_>, bool) -> Result<Encoding, EncodeError>;
+
+/// A response body: a value and its encoding.
+///
+/// Implemented for serializable types (JSON), [`Encoded`] bodies, [`Body`],
+/// [`Sse`](crate::sse::Sse) and [`WebSocket`](crate::ws::WebSocket). Users
+/// never implement it by hand.
+#[doc(hidden)]
+pub trait ResponseBody: 'static {
+    /// What the handler returns for this body.
+    type Value: Send + 'static;
+
+    /// The body's runtime metadata.
+    fn meta() -> BodyMeta;
+
+    /// Encodes the handler's value.
+    fn encode(value: Self::Value, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError>;
+}
+
+/// A body with no wrapper is JSON.
+impl<T> ResponseBody for T
 where
     T: Type + Serialize + Send + 'static,
 {
+    type Value = T;
+
     fn meta() -> BodyMeta {
-        BodyMeta::encodable::<T>()
+        BodyMeta::new::<T>(
+            Some(Schema::of::<T>()),
+            &[codec::Json::MEDIA_TYPE],
+            BodyKind::Encoded,
+        )
+    }
+
+    fn encode(value: T, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError> {
+        let body = codec::to_json(&value).map_err(EncodeError::Failed)?;
+        Ok(Encoding::new(content_type(cx, 0), Body::from(body)))
     }
 }
 
-impl<A> Body for Bytes<A>
+impl<C, T> ResponseBody for Encoded<C, T>
 where
-    A: Type + AsRef<[u8]> + Send + 'static,
+    C: EncodeSet<T>,
+    T: Type + Send + 'static,
 {
+    type Value = T;
+
     fn meta() -> BodyMeta {
-        BodyMeta::bytes::<Self>(BYTES_CONTENT_TYPE)
+        BodyMeta::new::<T>(Some(Schema::of::<T>()), C::MEDIA, BodyKind::Encoded)
     }
+
+    fn encode(value: T, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError> {
+        let negotiated = C::MEDIA.len() > 1 && !cx.body.is_overridden();
+        let index = if negotiated {
+            codec::negotiate(cx.body.media(), cx.accept)
+        } else {
+            0
+        };
+        let body = C::encode(index, value).map_err(EncodeError::Failed)?;
+        let mut encoding = Encoding::new(content_type(cx, index), Body::from(body));
+        if negotiated {
+            encoding
+                .headers
+                .push((header::VARY, HeaderValue::from_static("accept")));
+        }
+        Ok(encoding)
+    }
+}
+
+/// A streamed response body.
+impl ResponseBody for Body {
+    type Value = Self;
+
+    fn meta() -> BodyMeta {
+        BodyMeta::new::<Self>(None, &[codec::Binary::MEDIA_TYPE], BodyKind::Stream)
+    }
+
+    fn encode(value: Self, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError> {
+        Ok(Encoding::new(content_type(cx, 0), value))
+    }
+}
+
+/// The content type of the body's media type at `index`.
+pub(crate) fn content_type(cx: &EncodeCx<'_>, index: usize) -> Option<&'static str> {
+    cx.body.media_at(index).map(MediaType::content_type)
+}
+
+fn encode_plain<B: ResponseBody>(
+    value: Box<dyn Any + Send>,
+    cx: &EncodeCx<'_>,
+    with_body: bool,
+) -> Result<Encoding, EncodeError> {
+    let value = value
+        .downcast::<B::Value>()
+        .expect("the value's type matches its declaration");
+    if with_body {
+        B::encode(*value, cx)
+    } else {
+        Ok(Encoding::default())
+    }
+}
+
+fn encode_with_headers<B, H>(
+    value: Box<dyn Any + Send>,
+    cx: &EncodeCx<'_>,
+    with_body: bool,
+) -> Result<Encoding, EncodeError>
+where
+    B: ResponseBody,
+    H: Serialize + 'static,
+{
+    let WithHeaders(value, headers) = *value
+        .downcast::<WithHeaders<B::Value, H>>()
+        .expect("the value's type matches its declaration");
+    let mut encoding = if with_body {
+        B::encode(value, cx)?
+    } else {
+        Encoding::default()
+    };
+    for (name, value) in codec::header_pairs(&headers) {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&value),
+        ) {
+            encoding.headers.push((name, value));
+        }
+    }
+    Ok(encoding)
 }
 
 /// Turns a response's `H` parameter into the metadata that encodes it.
@@ -227,39 +347,38 @@ where
 /// Implemented for [`NoHeaders`] and for any serializable headers type. Users
 /// never implement it by hand.
 #[doc(hidden)]
-pub trait Attach<B> {
-    /// The runtime metadata of a response with this status, whose body on its
-    /// own is `body`.
-    fn meta(status: StatusCode, body: BodyMeta) -> ResponseMeta;
+pub trait Attach {
+    /// The runtime metadata of a response with this status and body.
+    fn meta<B: ResponseBody>(status: StatusCode, body: BodyMeta) -> ResponseMeta;
 }
 
-impl<B> Attach<B> for NoHeaders {
-    fn meta(status: StatusCode, body: BodyMeta) -> ResponseMeta {
+impl Attach for NoHeaders {
+    fn meta<B: ResponseBody>(status: StatusCode, body: BodyMeta) -> ResponseMeta {
         ResponseMeta {
             status,
             headers: None,
             static_headers: StaticHeaders::EMPTY,
             body,
             annotations: Annotations::EMPTY,
-            header_encoder: no_headers,
+            handed_over: TypeId::of::<B::Value>(),
+            encode: encode_plain::<B>,
         }
     }
 }
 
-/// Typed headers need a JSON body, because they travel in [`WithHeaders`].
-impl<B, H> Attach<B> for H
+impl<H> Attach for H
 where
-    B: Type + Serialize + Send + 'static,
     H: Type + Serialize + Send + 'static,
 {
-    fn meta(status: StatusCode, _: BodyMeta) -> ResponseMeta {
+    fn meta<B: ResponseBody>(status: StatusCode, body: BodyMeta) -> ResponseMeta {
         ResponseMeta {
             status,
-            headers: Some(BodyMeta::of::<H>()),
+            headers: Some(Schema::of::<H>()),
             static_headers: StaticHeaders::EMPTY,
-            body: BodyMeta::encodable::<WithHeaders<B, H>>(),
+            body,
             annotations: Annotations::EMPTY,
-            header_encoder: encode_headers::<B, H>,
+            handed_over: TypeId::of::<WithHeaders<B::Value, H>>(),
+            encode: encode_with_headers::<B, H>,
         }
     }
 }
@@ -284,21 +403,17 @@ pub trait Declare: Copy + 'static {
 
 impl<S, B, H> Declare for Response<S, B, H>
 where
-    S: StatusFor<B> + 'static,
-    B: Body,
-    H: Attach<B> + 'static,
+    B: ResponseBody,
+    S: StatusFor<B::Value> + 'static,
+    H: Attach + 'static,
 {
     const EMPTY: Self = Self::new();
 
     fn meta(&self) -> ResponseMeta {
-        let meta = H::meta(S::status(), B::meta());
+        let meta = H::meta::<B>(S::status(), B::meta().with_content_type(self.content_type));
         ResponseMeta {
             annotations: self.annotations,
             static_headers: self.headers,
-            body: match self.content_type {
-                Some(content_type) => meta.body.with_content_type(content_type),
-                None => meta.body,
-            },
             ..meta
         }
     }
@@ -306,6 +421,8 @@ where
 
 /// Any status code. `response::Of<B>` takes it from `B: HttpStatus`.
 pub type Of<B, H = NoHeaders> = Response<status::Of, B, H>;
+/// `101 Switching Protocols`, for a [`WebSocket`](crate::ws::WebSocket).
+pub type SwitchingProtocols<B, H = NoHeaders> = Response<status::Code<101>, B, H>;
 /// `200 OK`.
 pub type Ok<B = (), H = NoHeaders> = Response<status::Code<200>, B, H>;
 /// `201 Created`.
@@ -314,6 +431,8 @@ pub type Created<B = (), H = NoHeaders> = Response<status::Code<201>, B, H>;
 pub type Accepted<B = (), H = NoHeaders> = Response<status::Code<202>, B, H>;
 /// `204 No Content`. The body is never sent.
 pub type NoContent<B = (), H = NoHeaders> = Response<status::Code<204>, B, H>;
+/// `206 Partial Content`.
+pub type PartialContent<B = (), H = NoHeaders> = Response<status::Code<206>, B, H>;
 /// `304 Not Modified`. The body is never sent.
 pub type NotModified<B = (), H = NoHeaders> = Response<status::Code<304>, B, H>;
 /// `400 Bad Request`.

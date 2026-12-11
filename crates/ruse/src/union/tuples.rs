@@ -13,7 +13,8 @@
 use serde::Serialize;
 
 use crate::{
-    body::ResponseMeta,
+    encoded::Encoded,
+    meta::ResponseMeta,
     response::{Declare, Response, WithHeaders},
     union::{Contains, ResponseSet},
 };
@@ -34,6 +35,14 @@ impl<S, B> Contains<B, 0> for (Response<S, B>,) {}
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize> Contains<WithHeaders<B, H>, 0> for (Response<S, B, H>,) {}
 
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B> Contains<B, 0> for (Response<S, Encoded<C, B>>,) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>,) {}
+
 impl<A0: Declare, A1: Declare> ResponseSet for (A0, A1) {
     const EMPTY: Self = (A0::EMPTY, A1::EMPTY);
 
@@ -52,11 +61,27 @@ impl<S, B, H: Serialize, A1> Contains<WithHeaders<B, H>, 0> for (Response<S, B, 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0> Contains<B, 1> for (A0, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>) {}
 
 impl<A0: Declare, A1: Declare, A2: Declare> ResponseSet for (A0, A1, A2) {
     const EMPTY: Self = (A0::EMPTY, A1::EMPTY, A2::EMPTY);
@@ -76,6 +101,14 @@ impl<S, B, H: Serialize, A1, A2> Contains<WithHeaders<B, H>, 0> for (Response<S,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2> Contains<B, 1> for (A0, Response<S, B>, A2) {}
 
 #[rustfmt::skip]
@@ -84,11 +117,27 @@ impl<S, B, H: Serialize, A0, A2> Contains<WithHeaders<B, H>, 1> for (A0, Respons
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1> Contains<B, 2> for (A0, A1, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>) {}
 
 impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare> ResponseSet for (A0, A1, A2, A3) {
     const EMPTY: Self = (A0::EMPTY, A1::EMPTY, A2::EMPTY, A3::EMPTY);
@@ -108,11 +157,27 @@ impl<S, B, H: Serialize, A1, A2, A3> Contains<WithHeaders<B, H>, 0> for (Respons
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3> Contains<B, 1> for (A0, Response<S, B>, A2, A3) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -124,11 +189,27 @@ impl<S, B, H: Serialize, A0, A1, A3> Contains<WithHeaders<B, H>, 2> for (A0, A1,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2> Contains<B, 3> for (A0, A1, A2, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>) {}
 
 impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare> ResponseSet
     for (A0, A1, A2, A3, A4)
@@ -156,11 +237,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4> Contains<WithHeaders<B, H>, 0> for (Res
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -172,6 +269,14 @@ impl<S, B, H: Serialize, A0, A1, A3, A4> Contains<WithHeaders<B, H>, 2> for (A0,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4) {}
 
 #[rustfmt::skip]
@@ -180,11 +285,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A4> Contains<WithHeaders<B, H>, 3> for (A0,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3> Contains<B, 4> for (A0, A1, A2, A3, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>) {}
 
 impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare> ResponseSet
     for (A0, A1, A2, A3, A4, A5)
@@ -220,11 +341,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4, A5> Contains<WithHeaders<B, H>, 0> for 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4, A5> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4, A5) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4, A5> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4, A5) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4, A5> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4, A5) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4, A5> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4, A5) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4, A5> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4, A5) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4, A5> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4, A5) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -236,11 +373,27 @@ impl<S, B, H: Serialize, A0, A1, A3, A4, A5> Contains<WithHeaders<B, H>, 2> for 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4, A5> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4, A5) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4, A5> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4, A5) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4, A5> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4, A5) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A4, A5> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>, A4, A5) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4, A5> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4, A5) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4, A5> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4, A5) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -252,11 +405,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A5> Contains<WithHeaders<B, H>, 4> for 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A5> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>, A5) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A5> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>, A5) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>, H>) {}
 
 impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare>
     ResponseSet for (A0, A1, A2, A3, A4, A5, A6)
@@ -294,11 +463,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4, A5, A6> Contains<WithHeaders<B, H>, 0> 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4, A5, A6> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4, A5, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4, A5, A6> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4, A5, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4, A5, A6> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4, A5, A6) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4, A5, A6> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4, A5, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4, A5, A6> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4, A5, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4, A5, A6> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4, A5, A6) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -310,11 +495,27 @@ impl<S, B, H: Serialize, A0, A1, A3, A4, A5, A6> Contains<WithHeaders<B, H>, 2> 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4, A5, A6> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4, A5, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4, A5, A6> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4, A5, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4, A5, A6> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4, A5, A6) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A4, A5, A6> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>, A4, A5, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4, A5, A6> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4, A5, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4, A5, A6> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4, A5, A6) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -326,6 +527,14 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A5, A6> Contains<WithHeaders<B, H>, 4> 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A5, A6> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>, A5, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A5, A6> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>, A5, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A6> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, B>, A6) {}
 
 #[rustfmt::skip]
@@ -334,11 +543,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A6> Contains<WithHeaders<B, H>, 5> 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A6> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>>, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A6> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>, H>, A6) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5> Contains<B, 6> for (A0, A1, A2, A3, A4, A5, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5> Contains<WithHeaders<B, H>, 6> for (A0, A1, A2, A3, A4, A5, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5> Contains<B, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5> Contains<WithHeaders<B, H>, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>, H>) {}
 
 impl<
     A0: Declare,
@@ -386,11 +611,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7> Contains<WithHeaders<B, H>,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4, A5, A6, A7> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4, A5, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4, A5, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4, A5, A6, A7> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4, A5, A6, A7) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4, A5, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4, A5, A6, A7> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4, A5, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4, A5, A6, A7) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -402,11 +643,27 @@ impl<S, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7> Contains<WithHeaders<B, H>,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4, A5, A6, A7> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4, A5, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4, A5, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4, A5, A6, A7> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4, A5, A6, A7) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>, A4, A5, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4, A5, A6, A7> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4, A5, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4, A5, A6, A7) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -418,11 +675,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7> Contains<WithHeaders<B, H>,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A5, A6, A7> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>, A5, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>, A5, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A6, A7> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, B>, A6, A7) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, B, H>, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A6, A7> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>>, A6, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>, H>, A6, A7) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -434,11 +707,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7> Contains<WithHeaders<B, H>,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A7> Contains<B, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>>, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7> Contains<WithHeaders<B, H>, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>, H>, A7) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>, H>) {}
 
 impl<
     A0: Declare,
@@ -489,11 +778,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8> Contains<WithHeaders<B,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4, A5, A6, A7, A8> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4, A5, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4, A5, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4, A5, A6, A7, A8> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4, A5, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4, A5, A6, A7, A8> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4, A5, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -505,11 +810,27 @@ impl<S, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8> Contains<WithHeaders<B,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4, A5, A6, A7, A8> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4, A5, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4, A5, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4, A5, A6, A7, A8> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>, A4, A5, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4, A5, A6, A7, A8> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4, A5, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -521,11 +842,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8> Contains<WithHeaders<B,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A5, A6, A7, A8> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>, A5, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>, A5, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A6, A7, A8> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, B>, A6, A7, A8) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, B, H>, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A6, A7, A8> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>>, A6, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>, H>, A6, A7, A8) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -537,6 +874,14 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8> Contains<WithHeaders<B,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A7, A8> Contains<B, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>>, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8> Contains<WithHeaders<B, H>, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>, H>, A7, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A8> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B>, A8) {}
 
 #[rustfmt::skip]
@@ -545,11 +890,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8> Contains<WithHeaders<B,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A8> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>>, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>, H>, A8) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7> Contains<B, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7> Contains<WithHeaders<B, H>, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7> Contains<B, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7> Contains<WithHeaders<B, H>, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>, H>) {}
 
 impl<
     A0: Declare,
@@ -603,11 +964,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<WithHeader
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4, A5, A6, A7, A8, A9> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4, A5, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4, A5, A6, A7, A8, A9> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4, A5, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -619,11 +996,27 @@ impl<S, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9> Contains<WithHeader
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4, A5, A6, A7, A8, A9> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4, A5, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4, A5, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4, A5, A6, A7, A8, A9> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>, A4, A5, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4, A5, A6, A7, A8, A9> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4, A5, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -635,11 +1028,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9> Contains<WithHeader
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A5, A6, A7, A8, A9> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>, A5, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>, A5, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A6, A7, A8, A9> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, B>, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, B, H>, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A6, A7, A8, A9> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>>, A6, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>, H>, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -651,11 +1060,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9> Contains<WithHeader
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A7, A8, A9> Contains<B, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>>, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9> Contains<WithHeaders<B, H>, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>, H>, A7, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A8, A9> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B>, A8, A9) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B, H>, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A8, A9> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>>, A8, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>, H>, A8, A9) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -667,11 +1092,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9> Contains<WithHeader
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A9> Contains<B, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>>, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9> Contains<WithHeaders<B, H>, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>, H>, A9) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>, H>) {}
 
 impl<
     A0: Declare,
@@ -728,11 +1169,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<WithH
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -744,11 +1201,27 @@ impl<S, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10> Contains<WithH
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4, A5, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4, A5, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>, A4, A5, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4, A5, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -760,11 +1233,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10> Contains<WithH
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>, A5, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>, A5, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, B>, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, B, H>, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>>, A6, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>, H>, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -776,11 +1265,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10> Contains<WithH
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10> Contains<B, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>>, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>, H>, A7, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B>, A8, A9, A10) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B, H>, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>>, A8, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>, H>, A8, A9, A10) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -792,6 +1297,14 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10> Contains<WithH
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10> Contains<B, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>>, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10> Contains<WithHeaders<B, H>, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>, H>, A9, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B>, A10) {}
 
 #[rustfmt::skip]
@@ -800,11 +1313,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10> Contains<WithH
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>>, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>, H>, A10) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<B, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<WithHeaders<B, H>, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<B, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<WithHeaders<B, H>, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>, H>) {}
 
 impl<
     A0: Declare,
@@ -864,11 +1393,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -880,11 +1425,27 @@ impl<S, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>, A4, A5, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4, A5, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -896,11 +1457,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11> Contains<
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>, A5, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>, A5, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, B>, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, B, H>, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>>, A6, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>, H>, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -912,11 +1489,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11> Contains<
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11> Contains<B, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>>, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>, H>, A7, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B>, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B, H>, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>>, A8, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>, H>, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -928,11 +1521,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11> Contains<
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11> Contains<B, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>>, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11> Contains<WithHeaders<B, H>, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>, H>, A9, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B>, A10, A11) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B, H>, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>>, A10, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>, H>, A10, A11) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -944,11 +1553,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11> Contains<W
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11> Contains<B, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>>, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11> Contains<WithHeaders<B, H>, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>, H>, A11) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<B, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<B, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<WithHeaders<B, H>, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, Encoded<C, B>, H>) {}
 
 impl<
     A0: Declare,
@@ -1011,11 +1636,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Cont
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1027,11 +1668,27 @@ impl<S, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Cont
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1043,11 +1700,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12> Cont
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>, A5, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>, A5, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, B>, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, B, H>, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>>, A6, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>, H>, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1059,11 +1732,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12> Cont
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12> Contains<B, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>>, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>, H>, A7, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B>, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B, H>, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>>, A8, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>, H>, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1075,11 +1764,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12> Cont
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12> Contains<B, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>>, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>, H>, A9, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B>, A10, A11, A12) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B, H>, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>>, A10, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>, H>, A10, A11, A12) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1091,6 +1796,14 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12> Conta
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12> Contains<B, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>>, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12> Contains<WithHeaders<B, H>, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>, H>, A11, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12> Contains<B, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, B>, A12) {}
 
 #[rustfmt::skip]
@@ -1099,11 +1812,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12> Conta
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12> Contains<B, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, Encoded<C, B>>, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12> Contains<WithHeaders<B, H>, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, Encoded<C, B>, H>, A12) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<B, 12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<B, 12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<WithHeaders<B, H>, 12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, Response<S, Encoded<C, B>, H>) {}
 
 impl<
     A0: Declare,
@@ -1169,11 +1898,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13>
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1185,11 +1930,27 @@ impl<S, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13>
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1201,11 +1962,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12, A13>
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, B>, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, B, H>, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>>, A6, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>, H>, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1217,11 +1994,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12, A13>
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12, A13> Contains<B, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>>, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>, H>, A7, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B>, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B, H>, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>>, A8, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>, H>, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1233,11 +2026,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12, A13>
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12, A13> Contains<B, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>>, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>, H>, A9, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B>, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B, H>, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>>, A10, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>, H>, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1249,11 +2058,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12, A13> 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12, A13> Contains<B, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>>, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12, A13> Contains<WithHeaders<B, H>, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>, H>, A11, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13> Contains<B, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, B>, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13> Contains<WithHeaders<B, H>, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, B, H>, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13> Contains<B, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, Encoded<C, B>>, A12, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13> Contains<WithHeaders<B, H>, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, Encoded<C, B>, H>, A12, A13) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1265,11 +2090,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A13> 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A13> Contains<B, 12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, Response<S, Encoded<C, B>>, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A13> Contains<WithHeaders<B, H>, 12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, Response<S, Encoded<C, B>, H>, A13) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<B, 13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<B, 13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<WithHeaders<B, H>, 13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, Response<S, Encoded<C, B>, H>) {}
 
 impl<
     A0: Declare,
@@ -1355,11 +2196,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1371,11 +2228,27 @@ impl<S, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1387,11 +2260,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12, A13,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, B>, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, B, H>, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>>, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>, H>, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1403,11 +2292,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12, A13,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>>, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>, H>, A7, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13, A14> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B>, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B, H>, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13, A14> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>>, A8, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>, H>, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1419,11 +2324,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12, A13,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12, A13, A14> Contains<B, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>>, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>, H>, A9, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13, A14> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B>, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B, H>, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13, A14> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>>, A10, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>, H>, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1435,11 +2356,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12, A13, 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12, A13, A14> Contains<B, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>>, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>, H>, A11, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13, A14> Contains<B, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, B>, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13, A14> Contains<WithHeaders<B, H>, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, B, H>, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13, A14> Contains<B, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, Encoded<C, B>>, A12, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13, A14> Contains<WithHeaders<B, H>, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, Encoded<C, B>, H>, A12, A13, A14) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1451,6 +2388,14 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A13, 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A13, A14> Contains<B, 12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, Response<S, Encoded<C, B>>, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A13, A14> Contains<WithHeaders<B, H>, 12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, Response<S, Encoded<C, B>, H>, A13, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A14> Contains<B, 13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, Response<S, B>, A14) {}
 
 #[rustfmt::skip]
@@ -1459,11 +2404,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A14> Contains<B, 13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, Response<S, Encoded<C, B>>, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A14> Contains<WithHeaders<B, H>, 13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, Response<S, Encoded<C, B>, H>, A14) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<B, 14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<B, 14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<WithHeaders<B, H>, 14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, Response<S, Encoded<C, B>, H>) {}
 
 impl<
     A0: Declare,
@@ -1553,11 +2514,27 @@ impl<S, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 0> for (Response<S, Encoded<C, B>>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 0> for (Response<S, Encoded<C, B>, H>, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 1> for (A0, Response<S, B>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, B, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 1> for (A0, Response<S, Encoded<C, B>>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 1> for (A0, Response<S, Encoded<C, B>, H>, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1569,11 +2546,27 @@ impl<S, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 2> for (A0, A1, Response<S, Encoded<C, B>>, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 2> for (A0, A1, Response<S, Encoded<C, B>, H>, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 3> for (A0, A1, A2, Response<S, B>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, B, H>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 3> for (A0, A1, A2, Response<S, Encoded<C, B>>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 3> for (A0, A1, A2, Response<S, Encoded<C, B>, H>, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1585,11 +2578,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12, A13,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>>, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 4> for (A0, A1, A2, A3, Response<S, Encoded<C, B>, H>, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, B>, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, B, H>, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>>, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 5> for (A0, A1, A2, A3, A4, Response<S, Encoded<C, B>, H>, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1601,11 +2610,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12, A13,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>>, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 6> for (A0, A1, A2, A3, A4, A5, Response<S, Encoded<C, B>, H>, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B>, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, B, H>, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13, A14, A15> Contains<B, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>>, A8, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A8, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 7> for (A0, A1, A2, A3, A4, A5, A6, Response<S, Encoded<C, B>, H>, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1617,11 +2642,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12, A13,
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12, A13, A14, A15> Contains<B, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>>, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 8> for (A0, A1, A2, A3, A4, A5, A6, A7, Response<S, Encoded<C, B>, H>, A9, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13, A14, A15> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B>, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, B, H>, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13, A14, A15> Contains<B, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>>, A10, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A10, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, Response<S, Encoded<C, B>, H>, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1633,11 +2674,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12, A13, 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12, A13, A14, A15> Contains<B, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>>, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A11, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, Response<S, Encoded<C, B>, H>, A11, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13, A14, A15> Contains<B, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, B>, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, B, H>, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13, A14, A15> Contains<B, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, Encoded<C, B>>, A12, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A12, A13, A14, A15> Contains<WithHeaders<B, H>, 11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Response<S, Encoded<C, B>, H>, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1649,11 +2706,27 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A13, 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A13, A14, A15> Contains<B, 12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, Response<S, Encoded<C, B>>, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A13, A14, A15> Contains<WithHeaders<B, H>, 12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, Response<S, Encoded<C, B>, H>, A13, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A14, A15> Contains<B, 13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, Response<S, B>, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A14, A15> Contains<WithHeaders<B, H>, 13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, Response<S, B, H>, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A14, A15> Contains<B, 13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, Response<S, Encoded<C, B>>, A14, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A14, A15> Contains<WithHeaders<B, H>, 13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, Response<S, Encoded<C, B>, H>, A14, A15) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
@@ -1665,8 +2738,24 @@ impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, 
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A15> Contains<B, 14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, Response<S, Encoded<C, B>>, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A15> Contains<WithHeaders<B, H>, 14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, Response<S, Encoded<C, B>, H>, A15) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
 impl<S, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 15> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, Response<S, B>) {}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
 impl<S, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 15> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, Response<S, B, H>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<B, 15> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, Response<S, Encoded<C, B>>) {}
+
+#[rustfmt::skip]
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<WithHeaders<B, H>, 15> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, Response<S, Encoded<C, B>, H>) {}

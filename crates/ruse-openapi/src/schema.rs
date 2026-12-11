@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 
-use ruse::BodyMeta;
+use ruse::Schema;
 use serde_json::{Map, Value, json};
 use specta::{
     Format, FormatError, Types,
@@ -43,13 +43,13 @@ impl Format for AsIs {
 
 /// The datatype of a body or request part.
 ///
-/// `BodyMeta` stores the `specta` definition function, so producing the
+/// A [`Schema`] stores the `specta` definition function, so producing the
 /// datatype needs a [`Types`] to register named declarations in. The returned
 /// references resolve against the graph built by `generate`, because a
 /// `NamedReference` identifies its declaration independently of the collection
 /// it was collected in.
-pub(crate) fn data_type_of(body: BodyMeta) -> DataType {
-    body.data_type(&mut Types::default())
+pub(crate) fn data_type_of(schema: Schema) -> DataType {
+    schema.data_type(&mut Types::default())
 }
 
 /// The field list of a flat struct, following named references.

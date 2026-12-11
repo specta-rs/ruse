@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ruse::{
-    Annotation, Annotations, ErasedEndpoint, Method, PayloadMeta, ResponseMeta, Router, StatusCode,
+    Annotation, Annotations, BodyKind, BodyMeta, ErasedEndpoint, Format, Method, PayloadMeta,
+    ResponseMeta, Router, Schema, StatusCode, sse::FAILURE_EVENT,
 };
 use serde_json::{Map, Value, json};
 use specta::Types;
@@ -17,6 +18,9 @@ use crate::{
 
 /// The component every `400` response points at.
 const DECODE_ERROR_COMPONENT: &str = "DecodeError";
+
+/// The component `ruse::multipart::File` registers.
+const FILE_COMPONENT: &str = "File";
 
 /// The document-level metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,7 +76,12 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     check_duplicate_names(&types)?;
 
     let definitions = definitions(&types)?;
-    let components = components(definitions)?;
+    let mut components = components(definitions)?;
+    if types.iter_sorted().any(|declaration| {
+        declaration.name == FILE_COMPONENT && declaration.module_path.starts_with("ruse::multipart")
+    }) {
+        components.insert(FILE_COMPONENT.into(), binary_schema());
+    }
 
     let mut paths: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     for endpoint in router.endpoints() {
@@ -102,21 +111,89 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
 /// Registers every type the endpoint mentions in `types`.
 fn register_types(endpoint: &ErasedEndpoint, types: &mut Types) {
     let input = endpoint.input();
-    for body in [input.path(), input.query(), input.headers()]
+    let payload = input.payload().into_iter().flat_map(PayloadMeta::bodies);
+    let bodies = endpoint
+        .responses()
+        .iter()
+        .chain(endpoint.errors())
+        .map(|meta| meta.body());
+    let parts = [input.path(), input.query(), input.headers()]
         .into_iter()
-        .flatten()
-    {
-        body.register(types);
+        .chain(
+            endpoint
+                .responses()
+                .iter()
+                .chain(endpoint.errors())
+                .map(|meta| meta.headers()),
+        );
+    for schema in parts.flatten() {
+        schema.register(types);
     }
-    if let Some(payload) = input.payload() {
-        payload.body().register(types);
-    }
-    for meta in endpoint.responses().iter().chain(endpoint.errors()) {
-        meta.body().register(types);
-        if let Some(headers) = meta.headers() {
-            headers.register(types);
+    for body in payload.chain(bodies) {
+        for schema in body_schemas(body) {
+            schema.register(types);
         }
     }
+}
+
+/// Every schema a body mentions.
+fn body_schemas(body: BodyMeta) -> impl Iterator<Item = Schema> {
+    let extra = match body.kind() {
+        BodyKind::EventStream { failure } => failure,
+        BodyKind::WebSocket { outgoing } => Some(outgoing),
+        _ => None,
+    };
+    body.schema().into_iter().chain(extra)
+}
+
+/// The schema of an opaque byte body.
+fn binary_schema() -> Value {
+    json!({"type": "string", "format": "binary"})
+}
+
+/// The schema of one media type of a body.
+fn media_schema(body: BodyMeta, format: Format, types: &Types) -> Result<Value, Error> {
+    match (format, body.schema()) {
+        (Format::Binary, _) | (_, None) => Ok(binary_schema()),
+        (Format::Text, _) => Ok(json!({"type": "string"})),
+        (Format::Structured, Some(schema)) => {
+            schema::schema_for(&schema::data_type_of(schema), types)
+        }
+    }
+}
+
+/// The `content` map of a body: one entry per media type.
+fn content(body: BodyMeta, types: &Types) -> Result<Value, Error> {
+    let mut content = Map::new();
+    for media in body.media() {
+        let mut entry = Map::new();
+        if let BodyKind::EventStream { failure } = body.kind() {
+            entry.insert("schema".into(), json!({"type": "string"}));
+            let mut stream = Map::new();
+            stream.insert("encoding".into(), Value::String("sse".into()));
+            if let Some(schema) = body.schema() {
+                stream.insert(
+                    "data".into(),
+                    schema::schema_for(&schema::data_type_of(schema), types)?,
+                );
+            }
+            if let Some(failure) = failure {
+                stream.insert("failureEvent".into(), Value::String(FAILURE_EVENT.into()));
+                stream.insert(
+                    "failure".into(),
+                    schema::schema_for(&schema::data_type_of(failure), types)?,
+                );
+            }
+            entry.insert("x-ruse-stream".into(), Value::Object(stream));
+        } else {
+            entry.insert("schema".into(), media_schema(body, media.format(), types)?);
+        }
+        if matches!(body.kind(), BodyKind::Stream) {
+            entry.insert("x-ruse-stream".into(), json!({"encoding": "bytes"}));
+        }
+        content.insert(media.content_type().to_owned(), Value::Object(entry));
+    }
+    Ok(Value::Object(content))
 }
 
 /// Rejects two different types with the same name.
@@ -374,23 +451,28 @@ fn parameter(
 }
 
 fn request_body(part: &PayloadMeta, types: &Types) -> Result<Value, Error> {
-    let body = part.body();
     let mut request_body = Map::new();
     request_body.insert("required".into(), Value::Bool(true));
     if let Some(description) = description(&part.annotations()) {
         request_body.insert("description".into(), Value::String(description.into()));
     }
-    let mut content = Map::new();
-    content.insert(
-        body.content_type().to_owned(),
-        json!({"schema": schema::schema_for(&schema::data_type_of(body), types)?}),
-    );
-    request_body.insert("content".into(), Value::Object(content));
+    let mut merged = Map::new();
+    for body in part.bodies() {
+        if let Value::Object(content) = content(body, types)? {
+            merged.extend(content);
+        }
+    }
+    request_body.insert("content".into(), Value::Object(merged));
     Ok(Value::Object(request_body))
 }
 
 fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
-    let has_payload = endpoint.input().payload().is_some();
+    let payload = endpoint.input().payload();
+    let has_payload = payload.is_some();
+    let websocket = endpoint
+        .responses()
+        .iter()
+        .any(|meta| matches!(meta.body().kind(), BodyKind::WebSocket { .. }));
     let mut responses: BTreeMap<String, Value> = BTreeMap::new();
     for meta in endpoint.responses().iter().chain(endpoint.errors()) {
         let reserved = match meta.status() {
@@ -400,6 +482,12 @@ fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
             StatusCode::UNSUPPORTED_MEDIA_TYPE if has_payload => Some(
                 "415 is always the unsupported media type response for an endpoint with a payload",
             ),
+            StatusCode::PAYLOAD_TOO_LARGE if has_payload => {
+                Some("413 is always the payload too large response for an endpoint with a payload")
+            }
+            StatusCode::UPGRADE_REQUIRED if websocket => {
+                Some("426 is always the upgrade required response for a WebSocket endpoint")
+            }
             _ => None,
         };
         if let Some(reason) = reserved {
@@ -434,10 +522,25 @@ fn responses(endpoint: &ErasedEndpoint, types: &Types) -> Result<Value, Error> {
         })
     });
 
-    if has_payload {
+    if let Some(payload) = payload {
+        let accepted = payload
+            .bodies()
+            .flat_map(BodyMeta::media)
+            .map(|media| format!("`{}`", media.content_type()))
+            .collect::<Vec<_>>()
+            .join(" or ");
         responses.entry("415".into()).or_insert_with(
-            || json!({"description": "The request body is not `application/json`."}),
+            || json!({"description": format!("The request body is not {accepted}.")}),
         );
+        responses.entry("413".into()).or_insert_with(
+            || json!({"description": "The request body is larger than its limit."}),
+        );
+    }
+
+    if websocket {
+        responses
+            .entry("426".into())
+            .or_insert_with(|| json!({"description": "The request is not a WebSocket handshake."}));
     }
 
     Ok(Value::Object(responses.into_iter().collect()))
@@ -483,14 +586,28 @@ fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {
         response.insert("headers".into(), Value::Object(header_map));
     }
 
-    if meta.has_body() {
-        let body = meta.body();
-        let mut content = Map::new();
-        content.insert(
-            body.content_type().to_owned(),
-            json!({"schema": schema::schema_for(&schema::data_type_of(body), types)?}),
+    let body = meta.body();
+    if let BodyKind::WebSocket { outgoing } = body.kind() {
+        let mut socket = Map::new();
+        if let Some(media) = body.media().next() {
+            socket.insert(
+                "contentType".into(),
+                Value::String(media.content_type().into()),
+            );
+        }
+        if let Some(incoming) = body.schema() {
+            socket.insert(
+                "incoming".into(),
+                schema::schema_for(&schema::data_type_of(incoming), types)?,
+            );
+        }
+        socket.insert(
+            "outgoing".into(),
+            schema::schema_for(&schema::data_type_of(outgoing), types)?,
         );
-        response.insert("content".into(), Value::Object(content));
+        response.insert("x-ruse-websocket".into(), Value::Object(socket));
+    } else if meta.has_body() {
+        response.insert("content".into(), content(body, types)?);
     }
 
     Ok(Value::Object(response))

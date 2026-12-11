@@ -1,0 +1,305 @@
+//! Server-sent events.
+//!
+//! Declare a `response::Ok<Sse<T>>` and return a stream of `T`s. Each item
+//! is sent as one event whose `data` is the item as JSON:
+//!
+//! ```ignore
+//! type TicksApi = Endpoint<Input, (response::Ok<Sse<Tick>>,)>;
+//!
+//! async fn ticks(_: RequestOf<TicksApi>) -> ReplyOf<TicksApi> {
+//!     Ok(Responses::new(Sse::new(tick_stream())))
+//! }
+//! ```
+//!
+//! An item can be a plain `T` or an [`Event<T>`] with an event name, id or
+//! retry delay. With a failure type, `Sse<T, E>`, items can also be
+//! `Result<T, E>`: an `Err` is sent as a final [`FAILURE_EVENT`] whose data
+//! is the error as JSON, and the stream ends.
+//!
+//! Every event is written as one chunk, so nothing is buffered between the
+//! handler's stream and the connection.
+
+use std::{
+    borrow::Cow,
+    fmt,
+    pin::Pin,
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use bytes::{BufMut, Bytes, BytesMut};
+use futures_core::Stream;
+use http::{HeaderValue, header};
+use serde::{Serialize, Serializer};
+use specta::{Type, Types, datatype::DataType};
+
+use crate::{
+    body::{Body, BoxError},
+    meta::{BodyKind, BodyMeta, Format, MediaType, Schema},
+    response::{EncodeCx, EncodeError, Encoding, ResponseBody, content_type},
+};
+
+/// The event name a typed failure is sent with.
+pub const FAILURE_EVENT: &str = "ruse/failure";
+
+/// The media type of an event stream.
+const MEDIA: &[MediaType] = &[MediaType::new("text/event-stream", Format::Structured)];
+
+/// A stream of server-sent events whose data is `T`, which may end with a
+/// failure `E`.
+pub struct Sse<T, E = NoFailure> {
+    items: Pin<Box<dyn DynItems<T, E>>>,
+}
+
+impl<T, E> Sse<T, E> {
+    /// Sends each item of `stream` as an event.
+    ///
+    /// Items are `T`, [`Event<T>`], `Result<T, E>` or
+    /// `Result<Event<T>, E>`.
+    pub fn new<S>(stream: S) -> Self
+    where
+        S: Stream + Send + 'static,
+        S::Item: IntoItem<T, E>,
+    {
+        Self {
+            items: Box::pin(stream),
+        }
+    }
+}
+
+impl<T, E> fmt::Debug for Sse<T, E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sse").finish_non_exhaustive()
+    }
+}
+
+/// One event: its data and optional `event`, `id` and `retry` fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_field_names)]
+pub struct Event<T> {
+    data: T,
+    event: Option<Cow<'static, str>>,
+    id: Option<Cow<'static, str>>,
+    retry: Option<Duration>,
+}
+
+impl<T> Event<T> {
+    /// An event with only data.
+    pub const fn new(data: T) -> Self {
+        Self {
+            data,
+            event: None,
+            id: None,
+            retry: None,
+        }
+    }
+
+    /// Names the event, which the client listens for with
+    /// `addEventListener(name, ..)`.
+    ///
+    /// Line breaks are removed, and [`FAILURE_EVENT`] is reserved: a data
+    /// event with that name is sent unnamed instead.
+    #[must_use]
+    pub fn event(mut self, name: impl Into<Cow<'static, str>>) -> Self {
+        self.event = Some(name.into());
+        self
+    }
+
+    /// Sets the event's id, which the client sends back as `Last-Event-ID`
+    /// when it reconnects. Line breaks are removed.
+    #[must_use]
+    pub fn id(mut self, id: impl Into<Cow<'static, str>>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Sets how long the client waits before reconnecting.
+    #[must_use]
+    pub const fn retry(mut self, delay: Duration) -> Self {
+        self.retry = Some(delay);
+        self
+    }
+}
+
+/// The failure type of an [`Sse`] that can't fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoFailure {}
+
+impl Serialize for NoFailure {
+    fn serialize<S: Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        match *self {}
+    }
+}
+
+impl Type for NoFailure {
+    fn definition(types: &mut Types) -> DataType {
+        <() as Type>::definition(types)
+    }
+}
+
+/// One item of an event stream. Users never build it.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum Item<T, E> {
+    /// An event.
+    Event(Event<T>),
+    /// The failure that ends the stream.
+    Failure(E),
+}
+
+/// Converts a stream item into an event or a failure.
+///
+/// Implemented for `T`, `Event<T>`, `Result<T, E>` and
+/// `Result<Event<T>, E>`. Users never implement it by hand.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be sent as an event of `Sse<{T}, {E}>`",
+    note = "items must be `{T}`, `Event<{T}>`, `Result<{T}, {E}>` or `Result<Event<{T}>, {E}>`"
+)]
+pub trait IntoItem<T, E> {
+    /// The event or failure.
+    fn into_item(self) -> Item<T, E>;
+}
+
+impl<T, E> IntoItem<T, E> for T {
+    fn into_item(self) -> Item<T, E> {
+        Item::Event(Event::new(self))
+    }
+}
+
+impl<T, E> IntoItem<T, E> for Event<T> {
+    fn into_item(self) -> Item<T, E> {
+        Item::Event(self)
+    }
+}
+
+impl<T, E> IntoItem<T, E> for Result<T, E> {
+    fn into_item(self) -> Item<T, E> {
+        match self {
+            Ok(data) => Item::Event(Event::new(data)),
+            Err(error) => Item::Failure(error),
+        }
+    }
+}
+
+impl<T, E> IntoItem<T, E> for Result<Event<T>, E> {
+    fn into_item(self) -> Item<T, E> {
+        match self {
+            Ok(event) => Item::Event(event),
+            Err(error) => Item::Failure(error),
+        }
+    }
+}
+
+/// A stream of items with the stream's own type erased.
+trait DynItems<T, E>: Send {
+    fn poll_item(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Item<T, E>>>;
+}
+
+impl<S, T, E> DynItems<T, E> for S
+where
+    S: Stream + Send,
+    S::Item: IntoItem<T, E>,
+{
+    fn poll_item(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Item<T, E>>> {
+        self.poll_next(cx).map(|item| item.map(IntoItem::into_item))
+    }
+}
+
+/// The encoded frames of an [`Sse`].
+struct Frames<T, E> {
+    items: Pin<Box<dyn DynItems<T, E>>>,
+    done: bool,
+}
+
+impl<T: Serialize, E: Serialize> Stream for Frames<T, E> {
+    type Item = Result<Bytes, BoxError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.done {
+            return Poll::Ready(None);
+        }
+        Poll::Ready(match std::task::ready!(this.items.as_mut().poll_item(cx)) {
+            Some(Item::Event(event)) => Some(encode_event(&event)),
+            Some(Item::Failure(error)) => {
+                this.done = true;
+                Some(encode_frame(Some(FAILURE_EVENT), None, None, &error))
+            }
+            None => {
+                this.done = true;
+                None
+            }
+        })
+    }
+}
+
+fn encode_event<T: Serialize>(event: &Event<T>) -> Result<Bytes, BoxError> {
+    let name = event.event.as_deref().filter(|name| *name != FAILURE_EVENT);
+    encode_frame(name, event.id.as_deref(), event.retry, &event.data)
+}
+
+/// Writes one event. JSON never contains a raw line break, so the data is a
+/// single `data:` line.
+fn encode_frame<T: Serialize + ?Sized>(
+    event: Option<&str>,
+    id: Option<&str>,
+    retry: Option<Duration>,
+    data: &T,
+) -> Result<Bytes, BoxError> {
+    let mut buffer = BytesMut::with_capacity(128);
+    if let Some(event) = event {
+        field(&mut buffer, "event", event);
+    }
+    if let Some(id) = id {
+        field(&mut buffer, "id", id);
+    }
+    if let Some(retry) = retry {
+        field(&mut buffer, "retry", &retry.as_millis().to_string());
+    }
+    buffer.put_slice(b"data: ");
+    let mut writer = buffer.writer();
+    serde_json::to_writer(&mut writer, data)?;
+    let mut buffer = writer.into_inner();
+    buffer.put_slice(b"\n\n");
+    Ok(buffer.freeze())
+}
+
+fn field(buffer: &mut BytesMut, name: &str, value: &str) {
+    buffer.put_slice(name.as_bytes());
+    buffer.put_slice(b": ");
+    for chunk in value.split(['\r', '\n']) {
+        buffer.put_slice(chunk.as_bytes());
+    }
+    buffer.put_u8(b'\n');
+}
+
+impl<T, E> ResponseBody for Sse<T, E>
+where
+    T: Type + Serialize + Send + 'static,
+    E: Type + Serialize + Send + 'static,
+{
+    type Value = Self;
+
+    fn meta() -> BodyMeta {
+        let failure = (std::any::TypeId::of::<E>() != std::any::TypeId::of::<NoFailure>())
+            .then(Schema::of::<E>);
+        BodyMeta::new::<Self>(
+            Some(Schema::of::<T>()),
+            MEDIA,
+            BodyKind::EventStream { failure },
+        )
+    }
+
+    fn encode(value: Self, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError> {
+        let frames = Frames {
+            items: value.items,
+            done: false,
+        };
+        let mut encoding = Encoding::new(content_type(cx, 0), Body::from_stream(frames));
+        encoding
+            .headers
+            .push((header::CACHE_CONTROL, HeaderValue::from_static("no-cache")));
+        Ok(encoding)
+    }
+}

@@ -36,8 +36,6 @@
 //! the page itself is revalidated every time.
 #![forbid(unsafe_code)]
 
-use std::borrow::Cow;
-
 use ruse::{Bytes, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, response};
 
 use crate::OpenAPI;
@@ -209,7 +207,7 @@ impl Docs {
             .replace('\u{2029}', "\\u2029");
         let title = escape_html(&self.title);
 
-        Asset(Cow::Owned(format!(
+        Asset(ruse::bytes::Bytes::from(format!(
             "<!doctype html>\n\
              <html lang=\"en\">\n\
              <head>\n\
@@ -229,10 +227,10 @@ impl Docs {
 
 /// The Scalar browser bundle, or the page's HTML, as a response body.
 ///
-/// It is a `Cow` so the bundled script is borrowed from the binary instead of
-/// being copied for every request.
+/// The bytes are shared, so serving the page or the bundled script never
+/// copies it.
 #[derive(Clone, Debug)]
-struct Asset(Cow<'static, str>);
+struct Asset(ruse::bytes::Bytes);
 
 impl Type for Asset {
     fn definition(types: &mut Types) -> DataType {
@@ -240,9 +238,9 @@ impl Type for Asset {
     }
 }
 
-impl AsRef<[u8]> for Asset {
-    fn as_ref(&self) -> &[u8] {
-        self.0.as_bytes()
+impl From<Asset> for ruse::bytes::Bytes {
+    fn from(asset: Asset) -> Self {
+        asset.0
     }
 }
 
@@ -257,7 +255,7 @@ fn html_endpoint(id: &'static str, path: &'static str, html: Asset) -> ErasedEnd
             .header("cache-control", "no-cache"),))
         .handle(move |_request| {
             let html = html.clone();
-            async move { Ok(Responses::new(Bytes(html))) }
+            async move { Ok(Responses::new(html)) }
         })
 }
 
@@ -269,7 +267,9 @@ fn script_endpoint(id: &'static str, path: &'static str) -> ErasedEndpoint {
             .content_type(JAVASCRIPT_CONTENT_TYPE)
             .header("cache-control", "public, max-age=31536000, immutable"),))
         .handle(move |_request| async move {
-            Ok(Responses::new(Bytes(Asset(Cow::Borrowed(STANDALONE)))))
+            Ok(Responses::new(Asset(ruse::bytes::Bytes::from_static(
+                STANDALONE.as_bytes(),
+            ))))
         })
 }
 
@@ -356,12 +356,13 @@ mod tests {
 
             let request = http::Request::builder()
                 .uri("/docs")
-                .body(Vec::new())
+                .body(ruse::Body::empty())
                 .unwrap();
             let response = router.handle(request).await;
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response.headers().get("cache-control").unwrap(), "no-cache");
-            let html = String::from_utf8(response.into_body()).unwrap();
+            let html = response.into_body().collect().await.unwrap();
+            let html = std::str::from_utf8(&html).unwrap();
             assert!(html.contains(generated::CDN_URL));
             assert!(html.contains(generated::CDN_INTEGRITY));
             assert!(html.contains(r#"crossorigin="anonymous""#));
@@ -369,7 +370,7 @@ mod tests {
 
             let request = http::Request::builder()
                 .uri("/docs/scalar.js")
-                .body(Vec::new())
+                .body(ruse::Body::empty())
                 .unwrap();
             assert_eq!(router.handle(request).await.status(), StatusCode::NOT_FOUND);
         }

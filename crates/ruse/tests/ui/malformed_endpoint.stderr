@@ -15,10 +15,10 @@ help: the trait `ruse::response::Declare` is implemented for `Response<S, B, H>`
    |
    | / impl<S, B, H> Declare for Response<S, B, H>
    | | where
-   | |     S: StatusFor<B> + 'static,
-   | |     B: Body,
-   | |     H: Attach<B> + 'static,
-   | |___________________________^
+   | |     B: ResponseBody,
+   | |     S: StatusFor<B::Value> + 'static,
+   | |     H: Attach + 'static,
+   | |________________________^
    = note: required for `(User,)` to implement `ruse::ResponseSet`
 note: required by a bound in `Endpoint::<In, Out, Err>::get`
   --> src/endpoint.rs

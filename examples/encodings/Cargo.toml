@@ -1,0 +1,20 @@
+[package]
+name = "ruse-example-encodings"
+description = "Ruse encodings, uploads, streams, SSE and WebSockets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+futures-util.workspace = true
+ruse.workspace = true
+ruse-hyper.workspace = true
+ruse-openapi = { workspace = true, features = ["scalar-bundled"] }
+serde = { workspace = true, features = ["derive"] }
+specta = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

@@ -54,7 +54,8 @@ fn generate() -> String {
         "use serde::Serialize;",
         "",
         "use crate::{",
-        "    body::ResponseMeta,",
+        "    encoded::Encoded,",
+        "    meta::ResponseMeta,",
         "    response::{Declare, Response, WithHeaders},",
         "    union::{Contains, ResponseSet},",
         "};",
@@ -91,7 +92,7 @@ fn generate() -> String {
             // an associated type, so selecting an impl never normalizes a
             // projection and a position whose body isn't `T` fails to unify
             // at once. `H: Serialize` keeps `NoHeaders` out of the impl for
-            // headers, and `do_not_recommend` keeps all 272 impls out of
+            // headers, and `do_not_recommend` keeps all 544 impls out of
             // error messages.
             let others = (0..n).filter(|&i| i != position).map(|i| format!("A{i}"));
             let with = |element: &str| {
@@ -127,6 +128,21 @@ fn generate() -> String {
                 params(&["S", "B", "H: Serialize"]),
                 position,
                 with("Response<S, B, H>"),
+            ));
+            // An `Encoded<C, B>` body is only a declaration: the handler
+            // hands over the plain `B`. `Encoded` has no values, so the
+            // impls above can never accept one by mistake.
+            out.push_str(&format!(
+                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<B, {}> for {} {{}}\n\n",
+                params(&["S", "C", "B"]),
+                position,
+                with("Response<S, Encoded<C, B>>"),
+            ));
+            out.push_str(&format!(
+                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<WithHeaders<B, H>, {}> for {} {{}}\n\n",
+                params(&["S", "C", "B", "H: Serialize"]),
+                position,
+                with("Response<S, Encoded<C, B>, H>"),
             ));
         }
     }

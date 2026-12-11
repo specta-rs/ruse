@@ -4,12 +4,15 @@
 use http::{HeaderMap, Request as HttpRequest, StatusCode};
 
 async fn send(router: &ruse::Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let request = HttpRequest::builder().uri(uri).body(Vec::new()).unwrap();
-    let response = router.handle(request).await;
+    let request = HttpRequest::builder()
+        .uri(uri)
+        .body(ruse::Body::empty())
+        .unwrap();
+    let (parts, body) = router.handle(request).await.into_parts();
     (
-        response.status(),
-        response.headers().clone(),
-        response.body().clone(),
+        parts.status,
+        parts.headers,
+        body.collect().await.unwrap().to_vec(),
     )
 }
 

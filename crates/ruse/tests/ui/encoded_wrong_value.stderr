@@ -1,0 +1,19 @@
+error[E0277]: `String` is not a declared response or error of this endpoint
+  --> tests/ui/encoded_wrong_value.rs:14:23
+   |
+14 |     Ok(Responses::new(String::from("user")))
+   |        -------------- ^^^^^^^^^^^^^^^^^^^^ not declared
+   |        |
+   |        required by a bound introduced by this call
+   |
+   = help: the trait `Contains<String, _>` is not implemented for `(Response<ruse::status::Code<200>, ruse::Encoded<Form, User>>,)`
+   = note: a response declared with headers takes `WithHeaders(body, headers)`
+note: required by a bound in `Responses::<L>::new`
+  --> src/union/mod.rs
+   |
+   | impl<L> Responses<L> {
+...
+   |     pub fn new<T, const I: usize>(value: T) -> Self
+...
+   |         L: Contains<T, I>,
+   |            ^^^^^^^^^^^^^^ required by this bound in `Responses::<L>::new`

@@ -8,7 +8,7 @@ mod tuples;
 
 use std::{any::Any, fmt, marker::PhantomData};
 
-use crate::{Result, body::ResponseMeta};
+use crate::{Result, meta::ResponseMeta};
 
 /// The declaration at position `I` in the tuple `Self` takes values of type
 /// `T`.

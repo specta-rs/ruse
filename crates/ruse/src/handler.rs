@@ -1,14 +1,17 @@
-use std::{fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
+use std::{any::Any, fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
 
-use http::StatusCode;
+use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
 
 use crate::{
     annotation::Annotations,
-    body::ResponseMeta,
+    body::Body,
     codec::{self, DecodeError, DecodeLocation},
-    input::{InputMeta, InputType, PayloadPart},
+    input::{DecodeCx, InputMeta, InputType, PayloadError, PayloadPart, match_media},
+    meta::{BodyKind, PayloadMeta, ResponseMeta},
     method::Method,
+    response::{EncodeCx, EncodeError, Encoding},
     union::{Errors, Responses},
+    ws,
 };
 
 /// A boxed handler future.
@@ -22,7 +25,8 @@ pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>
 /// exact types. Parts the endpoint doesn't declare are `()`.
 ///
 /// Values are decoded before the handler is called; invalid input never
-/// reaches a handler.
+/// reaches a handler. A streamed payload is the exception: it is read by the
+/// handler, so its errors surface there.
 pub struct Request<In: InputType> {
     /// The decoded path parameters.
     pub path: In::Path,
@@ -31,24 +35,7 @@ pub struct Request<In: InputType> {
     /// The decoded typed headers.
     pub headers: In::Headers,
     /// The decoded payload.
-    pub payload: In::Payload,
-}
-
-impl<In: InputType> Request<In> {
-    /// Builds a request from its decoded parts.
-    pub(crate) fn new(
-        path: In::Path,
-        query: In::Query,
-        headers: In::Headers,
-        payload: In::Payload,
-    ) -> Self {
-        Self {
-            path,
-            query,
-            headers,
-            payload,
-        }
-    }
+    pub payload: <In::Payload as PayloadPart>::Value,
 }
 
 impl<In: InputType> fmt::Debug for Request<In> {
@@ -133,7 +120,7 @@ impl ErasedEndpoint {
     }
 
     /// Decodes a request, calls the handler and encodes the result.
-    pub(crate) fn call(&self, request: RawRequest) -> BoxFuture<RawResponse> {
+    pub(crate) fn call(&self, request: RawRequest) -> BoxFuture<HttpResponse<Body>> {
         self.handler.clone().call(request)
     }
 }
@@ -153,138 +140,199 @@ impl fmt::Debug for ErasedEndpoint {
 }
 
 /// A request whose parts have not been decoded yet.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct RawRequest {
     /// The matched path parameters, already percent-decoded.
     pub(crate) path_params: Vec<(String, String)>,
     /// The raw query string, if the request had one.
     pub(crate) query: Option<String>,
-    /// The request headers with lowercase names.
-    pub(crate) headers: Vec<(String, String)>,
-    /// The request body.
-    pub(crate) body: Vec<u8>,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Body,
 }
 
-/// A response that has not been turned into an `http` response yet.
-#[derive(Debug)]
-pub(crate) struct RawResponse {
-    pub(crate) status: StatusCode,
-    pub(crate) headers: Vec<(String, String)>,
-    pub(crate) body: Vec<u8>,
+/// A response with only a status.
+pub(crate) fn status_response(status: StatusCode) -> HttpResponse<Body> {
+    let mut response = HttpResponse::new(Body::empty());
+    *response.status_mut() = status;
+    response
 }
 
-impl RawResponse {
-    fn new(status: StatusCode) -> Self {
-        Self {
-            status,
-            headers: Vec::new(),
-            body: Vec::new(),
-        }
-    }
+fn decode_error(error: &DecodeError) -> HttpResponse<Body> {
+    let mut response = HttpResponse::new(Body::from(codec::to_json(error).unwrap_or_default()));
+    *response.status_mut() = StatusCode::BAD_REQUEST;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    response
 }
 
-/// Encodes a declared response, returning a `500` if the body won't serialize.
-fn encode_response(meta: &ResponseMeta, value: &(dyn std::any::Any + Send)) -> RawResponse {
-    let mut headers = meta
-        .static_headers
+/// Turns a part's decode failure into the `400` response.
+fn decode_part<T>(
+    result: Result<T, String>,
+    location: DecodeLocation,
+) -> Result<T, HttpResponse<Body>> {
+    result.map_err(|message| decode_error(&DecodeError::new(location, message)))
+}
+
+/// The request's headers as name/value pairs, for typed headers.
+fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
+    headers
         .iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect::<Vec<_>>();
-    headers.extend((meta.header_encoder)(value));
-    let body = if meta.has_body() {
-        match meta.body.encode(value) {
-            Some(Ok(body)) => {
-                headers.push((
-                    "content-type".to_owned(),
-                    meta.body.content_type().to_owned(),
-                ));
-                body
-            }
-            Some(Err(_)) | None => return RawResponse::new(StatusCode::INTERNAL_SERVER_ERROR),
-        }
-    } else {
-        Vec::new()
-    };
-    RawResponse {
-        status: meta.status,
-        headers,
-        body,
-    }
-}
-
-fn decode_error(error: &DecodeError) -> RawResponse {
-    RawResponse {
-        status: StatusCode::BAD_REQUEST,
-        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
-        body: serde_json::to_vec(error).unwrap_or_default(),
-    }
-}
-
-fn is_json_content_type(value: &str) -> bool {
-    value
-        .split(';')
-        .next()
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                value.to_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
 }
 
 /// Decodes every request part into the handler's `Request`.
-fn decode_request<In: InputType>(
+///
+/// Parts the endpoint doesn't declare are never looked at, and the payload is
+/// decoded last so a bad path or query fails before the body is read.
+async fn decode_request<In: InputType>(
     input: &InputMeta,
     request: RawRequest,
-) -> Result<Request<In>, RawResponse> {
-    let has_payload = input.payload().is_some();
-    if has_payload && !accepts_json(&request.headers) {
-        return Err(RawResponse::new(StatusCode::UNSUPPORTED_MEDIA_TYPE));
-    }
+) -> Result<Request<In>, HttpResponse<Body>> {
+    let RawRequest {
+        path_params,
+        query,
+        headers,
+        body,
+    } = request;
+
+    let (alternative, index) = match input.payload() {
+        Some(payload) => match_media(&payload, headers.get(header::CONTENT_TYPE))
+            .ok_or_else(|| status_response(StatusCode::UNSUPPORTED_MEDIA_TYPE))?,
+        None => (0, 0),
+    };
 
     let path = decode_part(
-        codec::from_pairs::<In::Path>(request.path_params),
+        codec::from_pairs::<In::Path>(path_params),
         DecodeLocation::Path,
     )?;
-    let query_pairs = request
-        .query
-        .as_deref()
-        .map(codec::parse_query)
-        .unwrap_or_default();
+    let query_pairs = match (input.query(), query.as_deref()) {
+        (Some(_), Some(query)) => codec::parse_query(query),
+        _ => Vec::new(),
+    };
     let query = decode_part(
         codec::from_pairs::<In::Query>(query_pairs),
         DecodeLocation::Query,
     )?;
-    let headers = decode_part(
-        codec::from_pairs::<In::Headers>(request.headers),
+    let header_values = if input.headers().is_some() {
+        header_pairs(&headers)
+    } else {
+        Vec::new()
+    };
+    let typed_headers = decode_part(
+        codec::from_pairs::<In::Headers>(header_values),
         DecodeLocation::Headers,
     )?;
-    let payload = decode_part(In::Payload::decode(&request.body), DecodeLocation::Body)?;
 
-    Ok(Request::new(path, query, headers, payload))
+    let cx = DecodeCx {
+        alternative,
+        index,
+        limits: input.payload().map(PayloadMeta::limits).unwrap_or_default(),
+        content_type: headers.get(header::CONTENT_TYPE).cloned(),
+    };
+    let payload = match In::Payload::decode(body, cx).await {
+        Ok(payload) => payload,
+        Err(PayloadError::TooLarge) => return Err(status_response(StatusCode::PAYLOAD_TOO_LARGE)),
+        Err(PayloadError::Decode(message)) => {
+            return Err(decode_error(&DecodeError::new(
+                DecodeLocation::Body,
+                message,
+            )));
+        }
+        Err(PayloadError::Read(error)) => {
+            return Err(decode_error(&DecodeError::new(
+                DecodeLocation::Body,
+                error.to_string(),
+            )));
+        }
+    };
+
+    Ok(Request {
+        path,
+        query,
+        headers: typed_headers,
+        payload,
+    })
 }
 
-/// Turns a part's decode failure into the `400` response.
-fn decode_part<T>(result: Result<T, String>, location: DecodeLocation) -> Result<T, RawResponse> {
-    result.map_err(|message| decode_error(&DecodeError::new(location, message)))
+/// What the response encoders need from the request.
+struct Negotiation {
+    accept: Option<HeaderValue>,
+    upgrade: bool,
 }
 
-/// Whether the request's `Content-Type` is JSON.
-fn accepts_json(headers: &[(String, String)]) -> bool {
-    headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        .map(|(_, value)| value.as_str())
-        .is_some_and(is_json_content_type)
+impl Negotiation {
+    fn of(headers: &HeaderMap) -> Self {
+        Self {
+            accept: headers.get(header::ACCEPT).cloned(),
+            upgrade: ws::is_handshake(headers),
+        }
+    }
 }
 
 /// Encodes `value` with the metadata for its type.
 ///
 /// Returns `None` when the type is not declared, which happens for
-/// `Responses::empty` and for a missing error declaration.
-#[allow(clippy::needless_pass_by_value)] // The union hands its box over to be dropped here.
+/// `Responses::empty`.
 fn encode_selected(
     metas: &[ResponseMeta],
-    value: Box<dyn std::any::Any + Send>,
-) -> Option<RawResponse> {
+    value: Box<dyn Any + Send>,
+    negotiation: &Negotiation,
+) -> Option<HttpResponse<Body>> {
     let type_id = value.as_ref().type_id();
-    let meta = metas.iter().find(|meta| meta.body().type_id() == type_id)?;
-    Some(encode_response(meta, &*value))
+    let meta = metas.iter().find(|meta| meta.handed_over == type_id)?;
+    let cx = EncodeCx {
+        accept: negotiation.accept.as_ref(),
+        body: meta.body,
+        upgrade: negotiation.upgrade,
+    };
+    // A WebSocket has no body, but encoding it is what hands over the upgrade.
+    let encode_body = meta.has_body() || matches!(meta.body.kind(), BodyKind::WebSocket { .. });
+    Some(match (meta.encode)(value, &cx, encode_body) {
+        Ok(encoding) => build_response(meta, encoding),
+        Err(EncodeError::Failed(_)) => status_response(StatusCode::INTERNAL_SERVER_ERROR),
+        Err(EncodeError::UpgradeRequired) => ws::upgrade_required(),
+    })
+}
+
+fn build_response(meta: &ResponseMeta, encoding: Encoding) -> HttpResponse<Body> {
+    let Encoding {
+        content_type,
+        headers,
+        body,
+        upgrade,
+    } = encoding;
+    let mut response = HttpResponse::new(if meta.has_body() { body } else { Body::empty() });
+    *response.status_mut() = meta.status;
+    let map = response.headers_mut();
+    for (name, value) in meta.static_headers.iter() {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
+            map.append(name, value);
+        }
+    }
+    for (name, value) in headers {
+        map.append(name, value);
+    }
+    if meta.has_body()
+        && let Some(content_type) = content_type
+        && !map.contains_key(header::CONTENT_TYPE)
+    {
+        map.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    }
+    if let Some(upgrade) = upgrade {
+        response.extensions_mut().insert(upgrade);
+    }
+    response
 }
 
 /// A type-erased handler the router can call.
@@ -295,7 +343,7 @@ pub(crate) trait ErasedHandler: Send + Sync + 'static {
 
     fn errors(&self) -> &[ResponseMeta];
 
-    fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<RawResponse>;
+    fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<HttpResponse<Body>>;
 }
 
 #[allow(clippy::large_types_passed_by_value)]
@@ -327,18 +375,21 @@ where
         &self.errors
     }
 
-    fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<RawResponse> {
+    fn call(self: Arc<Self>, request: RawRequest) -> BoxFuture<HttpResponse<Body>> {
         Box::pin(async move {
-            let request = match decode_request::<In>(&self.input, request) {
+            let negotiation = Negotiation::of(&request.headers);
+            let request = match decode_request::<In>(&self.input, request).await {
                 Ok(request) => request,
                 Err(response) => return response,
             };
 
             match (self.handler)(request).await {
-                Ok(responses) => encode_selected(&self.responses, responses.into_parts())
-                    .unwrap_or_else(|| RawResponse::new(StatusCode::NO_CONTENT)),
-                Err(errors) => encode_selected(&self.errors, errors.into_parts())
-                    .unwrap_or_else(|| RawResponse::new(StatusCode::INTERNAL_SERVER_ERROR)),
+                Ok(responses) => {
+                    encode_selected(&self.responses, responses.into_parts(), &negotiation)
+                        .unwrap_or_else(|| status_response(StatusCode::NO_CONTENT))
+                }
+                Err(errors) => encode_selected(&self.errors, errors.into_parts(), &negotiation)
+                    .unwrap_or_else(|| status_response(StatusCode::INTERNAL_SERVER_ERROR)),
             }
         })
     }

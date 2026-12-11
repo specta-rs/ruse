@@ -1,11 +1,12 @@
+use bytes::Bytes;
 use http::{
-    HeaderName, HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode,
-    header::ALLOW,
+    HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode, header::ALLOW,
 };
 
 use crate::{
+    body::{Body, BoxError},
     codec,
-    handler::{ErasedEndpoint, RawRequest, RawResponse},
+    handler::{ErasedEndpoint, RawRequest, status_response},
     method::Method,
     validate::{self, ValidationError},
 };
@@ -17,8 +18,8 @@ use crate::{
 /// `ruse-hyper` do the last two steps for you.
 ///
 /// `Router` has no runtime dependency: [`Router::handle`] takes an
-/// `http::Request<Vec<u8>>` and returns an `http::Response<Vec<u8>>`, so tests
-/// and adapters can drive it directly.
+/// `http::Request` with any [`http_body::Body`] and returns an
+/// `http::Response<Body>`, so tests and adapters can drive it directly.
 #[derive(Debug, Default)]
 pub struct Router {
     endpoints: Vec<ErasedEndpoint>,
@@ -67,26 +68,24 @@ impl Router {
 
     /// Routes a request and returns its response.
     ///
-    /// The request and response body type is `Vec<u8>`; adapters convert to
-    /// and from their own body types. Nothing here performs I/O.
+    /// The request body is only read if the matched endpoint takes a
+    /// payload, and only as far as the payload needs: buffered payloads are
+    /// read up to their limit, streamed ones by the handler. The response
+    /// body may be a stream. Nothing here performs I/O itself.
     ///
     /// An unknown path responds `404`, and a known path with the wrong method
     /// responds `405` with an `Allow` header.
-    pub async fn handle(&self, request: HttpRequest<Vec<u8>>) -> HttpResponse<Vec<u8>> {
+    ///
+    /// A WebSocket response carries a [`ws::OnUpgrade`](crate::ws::OnUpgrade)
+    /// extension. The adapter finishes the handshake and runs it.
+    pub async fn handle<B>(&self, request: HttpRequest<B>) -> HttpResponse<Body>
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
         let (parts, body) = request.into_parts();
         let method = Method::from_http(&parts.method);
         let path = parts.uri.path();
-        let query = parts.uri.query().map(str::to_owned);
-        let headers = parts
-            .headers
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_ascii_lowercase(),
-                    value.to_str().unwrap_or_default().to_owned(),
-                )
-            })
-            .collect::<Vec<_>>();
 
         let mut matched = None;
         let mut allowed = Vec::new();
@@ -106,15 +105,15 @@ impl Router {
         if let Some((endpoint, params)) = matched {
             let raw = RawRequest {
                 path_params: params,
-                query,
-                headers,
-                body,
+                query: parts.uri.query().map(str::to_owned),
+                headers: parts.headers,
+                body: Body::new(body),
             };
-            return to_http(endpoint.call(raw).await);
+            return endpoint.call(raw).await;
         }
 
         if allowed.is_empty() {
-            not_found()
+            status_response(StatusCode::NOT_FOUND)
         } else {
             method_not_allowed(&allowed)
         }
@@ -142,34 +141,13 @@ fn match_path(pattern: &str, path: &str) -> Option<Vec<(String, String)>> {
     Some(params)
 }
 
-fn to_http(response: RawResponse) -> HttpResponse<Vec<u8>> {
-    let mut result = HttpResponse::new(response.body);
-    *result.status_mut() = response.status;
-    for (name, value) in response.headers {
-        if let (Ok(name), Ok(value)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(&value),
-        ) {
-            result.headers_mut().append(name, value);
-        }
-    }
-    result
-}
-
-fn not_found() -> HttpResponse<Vec<u8>> {
-    let mut response = HttpResponse::new(Vec::new());
-    *response.status_mut() = StatusCode::NOT_FOUND;
-    response
-}
-
-fn method_not_allowed(allowed: &[Method]) -> HttpResponse<Vec<u8>> {
+fn method_not_allowed(allowed: &[Method]) -> HttpResponse<Body> {
     let value = allowed
         .iter()
         .map(|method| method.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let mut response = HttpResponse::new(Vec::new());
-    *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+    let mut response = status_response(StatusCode::METHOD_NOT_ALLOWED);
     if let Ok(value) = HeaderValue::from_str(&value) {
         response.headers_mut().insert(ALLOW, value);
     }

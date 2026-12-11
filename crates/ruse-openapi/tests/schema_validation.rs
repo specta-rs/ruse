@@ -51,7 +51,7 @@ fn a_byte_response_uses_its_content_type() {
     type FileOut = (ruse::response::Ok<ruse::Bytes<String>>,);
 
     async fn handler(_request: ruse::Request<ruse::Input>) -> ruse::Reply<FileOut> {
-        Ok(ruse::Responses::new(ruse::Bytes(String::from("hello"))))
+        Ok(ruse::Responses::new(String::from("hello")))
     }
 
     let router = ruse::Router::new().with(

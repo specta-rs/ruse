@@ -2,9 +2,9 @@
 
 use http::{HeaderMap, Request as HttpRequest, StatusCode};
 use ruse::{
-    Annotation, Bytes, DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Input, Payload,
-    ReplyOf, Request, RequestOf, Response, Responses, Result, Router, WithHeaders, response,
-    status,
+    Annotation, Body, Bytes, DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Input,
+    Payload, ReplyOf, Request, RequestOf, Response, Responses, Result, Router, WithHeaders,
+    response, status,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -215,7 +215,7 @@ async fn no_content_body(_req: Request<Input>) -> Result<Responses<(response::No
 }
 
 async fn bytes(_req: Request<Input>) -> Result<Responses<(response::Ok<Bytes<String>>,)>> {
-    Ok(Responses::new(Bytes(String::from("hello"))))
+    Ok(Responses::new(String::from("hello")))
 }
 
 fn router() -> Router {
@@ -249,12 +249,13 @@ async fn send(
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
-    let request = builder.body(body.to_vec()).unwrap();
+    let request = builder.body(Body::from(body.to_vec())).unwrap();
     let response = router.handle(request).await;
+    let (parts, body) = response.into_parts();
     Reply {
-        status: response.status(),
-        headers: response.headers().clone(),
-        body: response.body().clone(),
+        status: parts.status,
+        headers: parts.headers,
+        body: body.collect().await.unwrap().to_vec(),
     }
 }
 

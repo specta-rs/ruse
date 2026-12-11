@@ -12,11 +12,15 @@ categories.workspace = true
 [dependencies]
 ruse.workspace = true
 tokio = { workspace = true, features = ["rt", "net"] }
-hyper.workspace = true
+hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util.workspace = true
-http-body-util.workspace = true
+futures-core.workspace = true
+futures-sink.workspace = true
+tokio-tungstenite.workspace = true
 
 [dev-dependencies]
+futures-util = { workspace = true, features = ["sink"] }
+tokio-tungstenite = { workspace = true, features = ["connect"] }
 tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
 serde = { workspace = true, features = ["derive"] }
 specta = { workspace = true, features = ["derive"] }

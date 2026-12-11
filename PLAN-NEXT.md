@@ -32,25 +32,37 @@ be skipped.
   copy that.
 
 ## 1. Request and response encodings
-- [ ] Payload encodings:
-  - `form` (urlencoded)
-  - `text`
-  - `bytes`
-  - `multipart`: files saved to disk, with size and count limits
-  - `multipart_stream`
-
-  Each can override its content type.
-- [ ] Several payloads per endpoint with `.payloads((..))`. The request's
-  `Content-Type` picks one and the handler gets an enum. Each payload can
-  declare typed headers.
-- [ ] Response encodings: `text` with a custom type such as `text/csv`,
-  `bytes` and `form`. `Response::empty(code)`.
-- [ ] Streaming:
-  - `Response::sse::<Event, Err>()`, with typed events, a typed failure sent as
-    a reserved failure event, and a data-only mode;
-  - `Response::stream()` returning `impl Stream<Item = Bytes>`;
-  - streaming request bodies.
-- [ ] Escape hatches:
+- [x] Encodings are marker types in the endpoint's type; the handler reads and
+  returns the plain value. A body with no wrapper is JSON.
+  - `Json<T>`, `Form<T>`, `Xml<T>` (`xml` feature), `Text<T = String>`,
+    `Bytes<T = bytes::Bytes>`, and `Encoded<C, T>` for a custom `Codec`;
+  - `Accepts<T, (codec::Json, codec::Form)>`: decoded by `Content-Type`,
+    encoded by `Accept` with `Vary: Accept`;
+  - `Payload::new().content_type(..)` and `Response::new().content_type(..)`
+    override a codec's content type;
+  - limits: `Payload::new().max_size(..)` (buffered payloads default to 2 MiB),
+    answered with `413`.
+- [x] Multipart (`multipart` feature, on by default): `Multipart<T>` buffers in
+  memory and decodes with serde, with `File`, `Option<File>` and `Vec<File>`
+  fields; `MultipartStream<T>` gives the handler `Parts` as they arrive.
+  `max_parts`, `max_field_size` and `max_file_size` limits.
+- [x] Streaming: `ruse::Body` is the payload for a streamed request and the
+  response body for a streamed reply (`Body::from_stream(..).with_length(..)`).
+  `Router::handle` takes any `http_body::Body` and returns `Response<Body>`.
+- [x] `Sse<T, E>`: items are `T`, `Event<T>` or `Result<_, E>`; a failure is a
+  final `ruse/failure` event. Streams are rejected in errors and on `HEAD`.
+- [x] WebSockets: `response::SwitchingProtocols<WebSocket<In, Out, C = Json>>`,
+  answered with `WebSocket::on_upgrade(|socket| ..)`. `Socket` has typed
+  `recv`/`send`, raw frames and `split`. Adapters run it through the
+  `ws::OnUpgrade` extension (`tokio-tungstenite` in `ruse-hyper`,
+  `WebSocketPair` in `ruse-workers`). Non-handshakes get `426`.
+- [x] OpenAPI: one content entry per media type, binary schemas for bytes and
+  files, `x-ruse-stream` for SSE and byte streams, `x-ruse-websocket` on `101`,
+  and documented `413`/`415`/`426`.
+- [ ] Several *different* payload types per endpoint (a handler-side enum).
+  `Accepts` covers one type in several encodings.
+- [ ] Keep-alive comments for SSE (needs a timer from the adapter).
+- [ ] WebSocket subprotocol negotiation (`Sec-WebSocket-Protocol`).- [ ] Escape hatches:
   - `req.raw()`;
   - `.handle_raw(f)`, which skips body decoding;
   - `Response::raw(http::Response)` for redirects;

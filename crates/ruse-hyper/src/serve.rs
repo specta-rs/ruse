@@ -2,13 +2,12 @@
 
 use std::{fmt, io, sync::Arc};
 
-use http_body_util::{BodyExt, Full};
-use hyper::{Request, Response, body::Bytes, server::conn::http1, service::service_fn};
+use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use ruse::{Router, ValidationError};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::IntoListener;
+use crate::{IntoListener, ws};
 
 /// A failure from [`serve`].
 #[derive(Debug)]
@@ -88,24 +87,18 @@ async fn serve_connection(stream: TcpStream, router: Arc<Router>) -> Result<(), 
     });
     http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades()
         .await
 }
 
-async fn handle(router: &Router, request: Request<hyper::body::Incoming>) -> Response<Full<Bytes>> {
-    let (parts, body) = request.into_parts();
-    let Ok(body) = body
-        .collect()
-        .await
-        .map(http_body_util::Collected::to_bytes)
-    else {
-        let mut response = Response::new(Full::new(Bytes::new()));
-        *response.status_mut() = hyper::StatusCode::BAD_REQUEST;
-        return response;
-    };
-
-    let response = router
-        .handle(Request::from_parts(parts, body.to_vec()))
-        .await;
-    let (parts, body) = response.into_parts();
-    Response::from_parts(parts, Full::new(Bytes::from(body)))
+/// Routes one request.
+///
+/// Both bodies stream: the request body is handed to the router as Hyper's
+/// `Incoming`, read only as far as the endpoint needs, and the response body
+/// is sent as the router produces it.
+async fn handle(router: &Router, mut request: Request<Incoming>) -> Response<ruse::Body> {
+    let pending = ws::prepare(&mut request);
+    let mut response = router.handle(request).await;
+    ws::finish(&mut response, pending);
+    response
 }

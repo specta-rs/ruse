@@ -1,0 +1,515 @@
+//! Body encodings.
+//!
+//! A codec turns a value into bytes and back for one content type. Payloads
+//! and responses pick theirs with the wrappers at the crate root:
+//! [`Json`](crate::Json), [`Form`](crate::Form), [`Text`](crate::Text),
+//! [`Bytes`](crate::Bytes), `Xml` with the `xml` feature, and
+//! [`Accepts`](crate::Accepts) for several at once. A body type with no
+//! wrapper is JSON.
+//!
+//! The wrappers only exist in the endpoint's type. The handler reads and
+//! returns the plain value, so a `Form<CreateUser>` payload arrives as a
+//! `CreateUser` and a `response::Ok<Xml<User>>` is answered with a `User`.
+//!
+//! Implement [`Codec`], [`Encoder`] and [`Decoder`] to add your own, then use
+//! it as [`Encoded<YourCodec, T>`](crate::Encoded).
+
+mod pairs;
+
+use std::fmt;
+
+use bytes::{BufMut, Bytes, BytesMut};
+use http::HeaderValue;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{
+    body::BoxError,
+    meta::{Format, MediaType},
+};
+
+#[cfg(feature = "multipart")]
+pub(crate) use pairs::Strings;
+pub(crate) use pairs::{from_pairs, header_pairs, parse_query, path_decode};
+
+/// Where a request part failed to decode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DecodeLocation {
+    /// The path parameters.
+    Path,
+    /// The query string.
+    Query,
+    /// The typed request headers.
+    Headers,
+    /// The request body.
+    Body,
+}
+
+impl fmt::Display for DecodeLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Path => "path",
+            Self::Query => "query",
+            Self::Headers => "headers",
+            Self::Body => "body",
+        })
+    }
+}
+
+/// A request that could not be decoded.
+///
+/// It is sent as a `400 Bad Request` JSON body, with `location` naming the
+/// part that failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecodeError {
+    /// What went wrong.
+    pub message: String,
+    /// The part of the request that failed.
+    pub location: DecodeLocation,
+}
+
+impl DecodeError {
+    pub(crate) fn new(location: DecodeLocation, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            location,
+        }
+    }
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "failed to decode {}: {}", self.location, self.message)
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+/// A content type and the rules for turning values into it.
+///
+/// Implement it on a marker type, together with [`Encoder`] for responses
+/// and [`Decoder`] for payloads.
+pub trait Codec: Send + 'static {
+    /// The content type the codec produces and accepts.
+    ///
+    /// A request matches it when the essence (the part before `;`) is the
+    /// same, ignoring case. `application/json` also accepts any
+    /// `application/*+json`, and `application/xml` accepts `text/xml` and
+    /// any `+xml`.
+    const MEDIA_TYPE: MediaType;
+}
+
+/// Encodes values of type `T`.
+pub trait Encoder<T>: Codec {
+    /// Encodes `value` into the response body.
+    fn encode(value: T) -> Result<Bytes, BoxError>;
+}
+
+/// Decodes values of type `T`.
+pub trait Decoder<T>: Codec {
+    /// Decodes a buffered request body.
+    ///
+    /// The error message is sent back in the `400` response's
+    /// [`DecodeError`].
+    fn decode(body: Bytes) -> Result<T, String>;
+}
+
+/// One codec or a tuple of codecs, as an [`Encoded`](crate::Encoded) body's
+/// first parameter. Users never implement it by hand.
+#[doc(hidden)]
+pub trait Codecs: Send + 'static {
+    /// Every codec's media type, in order.
+    const MEDIA: &'static [MediaType];
+}
+
+/// Encodes `T` with the codec at an index of a [`Codecs`].
+#[doc(hidden)]
+pub trait EncodeSet<T>: Codecs {
+    /// Encodes `value` with the codec at `index`.
+    fn encode(index: usize, value: T) -> Result<Bytes, BoxError>;
+}
+
+/// Decodes `T` with the codec at an index of a [`Codecs`].
+#[doc(hidden)]
+pub trait DecodeSet<T>: Codecs {
+    /// Decodes `body` with the codec at `index`.
+    fn decode(index: usize, body: Bytes) -> Result<T, String>;
+}
+
+impl<C: Codec> Codecs for C {
+    const MEDIA: &'static [MediaType] = &[C::MEDIA_TYPE];
+}
+
+impl<T, C: Encoder<T>> EncodeSet<T> for C {
+    fn encode(_: usize, value: T) -> Result<Bytes, BoxError> {
+        C::encode(value)
+    }
+}
+
+impl<T, C: Decoder<T>> DecodeSet<T> for C {
+    fn decode(_: usize, body: Bytes) -> Result<T, String> {
+        C::decode(body)
+    }
+}
+
+macro_rules! codec_tuples {
+    ($(($($codec:ident $index:tt),+);)+) => {$(
+        impl<$($codec: Codec),+> Codecs for ($($codec,)+) {
+            const MEDIA: &'static [MediaType] = &[$($codec::MEDIA_TYPE),+];
+        }
+
+        impl<T, $($codec: Encoder<T>),+> EncodeSet<T> for ($($codec,)+) {
+            fn encode(index: usize, value: T) -> Result<Bytes, BoxError> {
+                match index {
+                    $($index => $codec::encode(value),)+
+                    _ => Err("no codec at this index".into()),
+                }
+            }
+        }
+
+        impl<T, $($codec: Decoder<T>),+> DecodeSet<T> for ($($codec,)+) {
+            fn decode(index: usize, body: Bytes) -> Result<T, String> {
+                match index {
+                    $($index => $codec::decode(body),)+
+                    _ => Err("no codec at this index".into()),
+                }
+            }
+        }
+    )+};
+}
+
+codec_tuples! {
+    (A 0, B 1);
+    (A 0, B 1, C 2);
+    (A 0, B 1, C 2, D 3);
+    (A 0, B 1, C 2, D 3, E 4);
+}
+
+/// `application/json`, with `serde_json`.
+#[derive(Clone, Copy, Debug)]
+pub struct Json;
+
+impl Codec for Json {
+    const MEDIA_TYPE: MediaType = MediaType::new("application/json", Format::Structured);
+}
+
+impl<T: Serialize> Encoder<T> for Json {
+    fn encode(value: T) -> Result<Bytes, BoxError> {
+        to_json(&value)
+    }
+}
+
+impl<T: DeserializeOwned> Decoder<T> for Json {
+    fn decode(body: Bytes) -> Result<T, String> {
+        serde_json::from_slice(&body).map_err(|error| error.to_string())
+    }
+}
+
+/// Serializes `value` as JSON into a single buffer.
+pub(crate) fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<Bytes, BoxError> {
+    let mut writer = BytesMut::with_capacity(128).writer();
+    serde_json::to_writer(&mut writer, value)?;
+    Ok(writer.into_inner().freeze())
+}
+
+/// `application/x-www-form-urlencoded`.
+///
+/// Decoding follows the same rules as the query string: a repeated key fills
+/// a `Vec`, and scalars are parsed from their text. Encoding needs a struct
+/// of scalars or lists of scalars.
+#[derive(Clone, Copy, Debug)]
+pub struct Form;
+
+impl Codec for Form {
+    const MEDIA_TYPE: MediaType =
+        MediaType::new("application/x-www-form-urlencoded", Format::Structured);
+}
+
+impl<T: Serialize> Encoder<T> for Form {
+    fn encode(value: T) -> Result<Bytes, BoxError> {
+        let serde_json::Value::Object(fields) = serde_json::to_value(&value)? else {
+            return Err("a form body must serialize to a struct or map".into());
+        };
+        let mut out = String::new();
+        for (name, value) in &fields {
+            let values = match value {
+                serde_json::Value::Array(values) => values.iter().collect::<Vec<_>>(),
+                serde_json::Value::Null => continue,
+                value => vec![value],
+            };
+            for value in values {
+                let value = match value {
+                    serde_json::Value::String(value) => value.clone(),
+                    serde_json::Value::Number(value) => value.to_string(),
+                    serde_json::Value::Bool(value) => value.to_string(),
+                    serde_json::Value::Null => continue,
+                    _ => return Err(format!("the form field `{name}` is not a scalar").into()),
+                };
+                if !out.is_empty() {
+                    out.push('&');
+                }
+                form_encode(name, &mut out);
+                out.push('=');
+                form_encode(&value, &mut out);
+            }
+        }
+        Ok(Bytes::from(out))
+    }
+}
+
+impl<T: DeserializeOwned> Decoder<T> for Form {
+    fn decode(body: Bytes) -> Result<T, String> {
+        let body = std::str::from_utf8(&body).map_err(|error| error.to_string())?;
+        from_pairs(parse_query(body))
+    }
+}
+
+/// Percent-encodes `value` for a form, with spaces as `+`.
+fn form_encode(value: &str, out: &mut String) {
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => {
+                out.push(char::from(byte));
+            }
+            b' ' => out.push('+'),
+            byte => {
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                out.push('%');
+                out.push(char::from(HEX[usize::from(byte >> 4)]));
+                out.push(char::from(HEX[usize::from(byte & 0xf)]));
+            }
+        }
+    }
+}
+
+/// `text/plain; charset=utf-8`.
+///
+/// Encodes anything that converts into a `String` and decodes into anything
+/// that converts from one. The request body must be UTF-8.
+#[derive(Clone, Copy, Debug)]
+pub struct Text;
+
+impl Codec for Text {
+    const MEDIA_TYPE: MediaType = MediaType::new("text/plain; charset=utf-8", Format::Text);
+}
+
+impl<T: Into<String>> Encoder<T> for Text {
+    fn encode(value: T) -> Result<Bytes, BoxError> {
+        Ok(Bytes::from(value.into()))
+    }
+}
+
+impl<T: From<String>> Decoder<T> for Text {
+    fn decode(body: Bytes) -> Result<T, String> {
+        String::from_utf8(Vec::from(body))
+            .map(T::from)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// `application/octet-stream`: the bytes as they are.
+///
+/// Encodes anything that converts into [`bytes::Bytes`] without copying,
+/// such as `Vec<u8>`, `String` or `&'static [u8]`, and decodes into anything
+/// that converts from it.
+///
+/// A binary payload accepts any request content type unless the declaration
+/// sets one.
+#[derive(Clone, Copy, Debug)]
+pub struct Binary;
+
+impl Codec for Binary {
+    const MEDIA_TYPE: MediaType = MediaType::new("application/octet-stream", Format::Binary);
+}
+
+impl<T: Into<Bytes>> Encoder<T> for Binary {
+    fn encode(value: T) -> Result<Bytes, BoxError> {
+        Ok(value.into())
+    }
+}
+
+impl<T: From<Bytes>> Decoder<T> for Binary {
+    fn decode(body: Bytes) -> Result<T, String> {
+        Ok(T::from(body))
+    }
+}
+
+/// `application/xml`, with `quick-xml`'s serde support.
+///
+/// The root element is named after the type. Attributes and text content
+/// follow `quick-xml`'s conventions: rename a field `@name` to make it an
+/// attribute and `$text` to make it the element's text.
+#[cfg(feature = "xml")]
+#[derive(Clone, Copy, Debug)]
+pub struct Xml;
+
+#[cfg(feature = "xml")]
+impl Codec for Xml {
+    const MEDIA_TYPE: MediaType = MediaType::new("application/xml", Format::Structured);
+}
+
+#[cfg(feature = "xml")]
+impl<T: Serialize> Encoder<T> for Xml {
+    fn encode(value: T) -> Result<Bytes, BoxError> {
+        Ok(Bytes::from(quick_xml::se::to_string(&value)?))
+    }
+}
+
+#[cfg(feature = "xml")]
+impl<T: DeserializeOwned> Decoder<T> for Xml {
+    fn decode(body: Bytes) -> Result<T, String> {
+        quick_xml::de::from_reader(body.as_ref()).map_err(|error| error.to_string())
+    }
+}
+
+/// The part of a content type before its parameters, trimmed.
+pub(crate) fn essence(content_type: &str) -> &str {
+    content_type.split(';').next().unwrap_or_default().trim()
+}
+
+/// Whether a request's content type matches a declared one.
+pub(crate) fn media_matches(declared: &str, actual: &str) -> bool {
+    let declared = essence(declared);
+    let actual = essence(actual);
+    if declared.eq_ignore_ascii_case(actual) {
+        return true;
+    }
+    let suffix = |suffix: &str| {
+        actual.len() > suffix.len()
+            && actual
+                .get(actual.len() - suffix.len()..)
+                .is_some_and(|end| end.eq_ignore_ascii_case(suffix))
+    };
+    if declared.eq_ignore_ascii_case("application/json") {
+        return actual.starts_with("application/") && suffix("+json");
+    }
+    if declared.eq_ignore_ascii_case("application/xml") {
+        return actual.eq_ignore_ascii_case("text/xml") || suffix("+xml");
+    }
+    false
+}
+
+/// Picks the media type a response is encoded with from the request's
+/// `Accept` header.
+///
+/// The highest-quality range that matches one of `media` wins, and ties go to
+/// the earlier declaration. Without a usable `Accept` header, or when nothing
+/// matches, the first media type is used: Ruse never answers `406`.
+pub(crate) fn negotiate(
+    media: impl Iterator<Item = MediaType>,
+    accept: Option<&HeaderValue>,
+) -> usize {
+    let Some(accept) = accept.and_then(|accept| accept.to_str().ok()) else {
+        return 0;
+    };
+    let mut best: Option<(u16, usize)> = None;
+    for (index, media) in media.enumerate() {
+        let declared = essence(media.content_type());
+        let quality = accept
+            .split(',')
+            .filter_map(|range| {
+                let mut parts = range.split(';');
+                let range = parts.next()?.trim();
+                let quality = parts
+                    .find_map(|parameter| parameter.trim().strip_prefix("q="))
+                    .map_or(1000, parse_quality);
+                accept_matches(range, declared).then_some(quality)
+            })
+            .max();
+        if let Some(quality) = quality
+            && quality > 0
+            && best.is_none_or(|(best, _)| quality > best)
+        {
+            best = Some((quality, index));
+        }
+    }
+    best.map_or(0, |(_, index)| index)
+}
+
+fn accept_matches(range: &str, declared: &str) -> bool {
+    if range == "*/*" {
+        return true;
+    }
+    if let Some(kind) = range.strip_suffix("/*") {
+        return declared
+            .split('/')
+            .next()
+            .is_some_and(|declared| declared.eq_ignore_ascii_case(kind));
+    }
+    media_matches(declared, range)
+}
+
+/// Parses a `q` value into thousandths.
+fn parse_quality(value: &str) -> u16 {
+    let value = value.trim();
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let whole = match whole {
+        "1" => 1000,
+        "0" => 0,
+        _ => return 0,
+    };
+    let fraction = fraction
+        .bytes()
+        .chain(std::iter::repeat(b'0'))
+        .take(3)
+        .try_fold(0u16, |total, digit| {
+            digit
+                .is_ascii_digit()
+                .then(|| total * 10 + u16::from(digit - b'0'))
+        })
+        .unwrap_or(0);
+    (whole + fraction).min(1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const JSON: MediaType = MediaType::new("application/json", Format::Structured);
+    const XML: MediaType = MediaType::new("application/xml", Format::Structured);
+
+    fn pick(accept: &str) -> usize {
+        negotiate(
+            [JSON, XML].into_iter(),
+            Some(&HeaderValue::from_str(accept).unwrap()),
+        )
+    }
+
+    #[test]
+    fn negotiates_by_quality_and_order() {
+        assert_eq!(pick("application/xml"), 1);
+        assert_eq!(pick("application/json, application/xml"), 0);
+        assert_eq!(pick("application/json;q=0.5, application/xml"), 1);
+        assert_eq!(pick("text/*, application/*;q=0.1"), 0);
+        assert_eq!(pick("text/xml"), 1);
+        assert_eq!(pick("image/png"), 0);
+        assert_eq!(pick("application/xml;q=0"), 0);
+    }
+
+    #[test]
+    fn matches_structured_suffixes() {
+        assert!(media_matches(
+            "application/json",
+            "application/problem+json; charset=utf-8"
+        ));
+        assert!(media_matches("application/xml", "application/atom+xml"));
+        assert!(!media_matches("application/json", "text/plain"));
+    }
+
+    #[test]
+    fn encodes_forms_with_repeated_keys() {
+        #[derive(Serialize)]
+        struct Search {
+            q: String,
+            tag: Vec<&'static str>,
+            page: Option<u32>,
+        }
+        let body = <Form as Encoder<_>>::encode(Search {
+            q: "a b&c".into(),
+            tag: vec!["x", "y"],
+            page: None,
+        })
+        .unwrap();
+        assert_eq!(body, "q=a+b%26c&tag=x&tag=y");
+    }
+}

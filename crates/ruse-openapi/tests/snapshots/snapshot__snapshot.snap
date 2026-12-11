@@ -1,5 +1,6 @@
 ---
 source: crates/ruse-openapi/tests/snapshot.rs
+assertion_line: 15
 expression: spec()
 ---
 {
@@ -318,6 +319,9 @@ expression: spec()
               }
             },
             "description": "Success"
+          },
+          "413": {
+            "description": "The request body is larger than its limit."
           },
           "415": {
             "description": "The request body is not `application/json`."

@@ -1,79 +1,16 @@
-//! Request decoding and response encoding.
+//! Decoding request parts from name/value pairs.
 //!
-//! Path, query and header values arrive as strings and are decoded with
-//! serde; payloads are JSON. Everything here is runtime plumbing behind
-//! [`Router::handle`](crate::Router::handle), which is why the types are
-//! mostly crate-private.
-
-use std::fmt;
+//! Path, query, header and form values arrive as strings and are decoded with
+//! serde through the deserializers here.
 
 use serde::{
-    Deserialize, Deserializer, Serialize,
+    Deserializer, Serialize,
     de::{self, DeserializeOwned, MapAccess, SeqAccess, Visitor},
 };
-
-/// Where a request part failed to decode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DecodeLocation {
-    /// The path parameters.
-    Path,
-    /// The query string.
-    Query,
-    /// The typed request headers.
-    Headers,
-    /// The JSON request body.
-    Body,
-}
-
-impl fmt::Display for DecodeLocation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Path => "path",
-            Self::Query => "query",
-            Self::Headers => "headers",
-            Self::Body => "body",
-        })
-    }
-}
-
-/// A request that could not be decoded.
-///
-/// It is sent as a `400 Bad Request` JSON body, with `location` naming the
-/// part that failed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DecodeError {
-    /// What went wrong.
-    pub message: String,
-    /// The part of the request that failed.
-    pub location: DecodeLocation,
-}
-
-impl DecodeError {
-    pub(crate) fn new(location: DecodeLocation, message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            location,
-        }
-    }
-}
-
-impl fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "failed to decode {}: {}", self.location, self.message)
-    }
-}
-
-impl std::error::Error for DecodeError {}
 
 /// Decodes a request part from name/value pairs.
 pub(crate) fn from_pairs<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T, String> {
     T::deserialize(Pairs::new(pairs)).map_err(|error| error.to_string())
-}
-
-/// Decodes a JSON request body.
-pub(crate) fn from_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, String> {
-    serde_json::from_slice(body).map_err(|error| error.to_string())
 }
 
 /// Parses a query string into decoded name/value pairs.
@@ -254,11 +191,17 @@ impl<'de> MapAccess<'de> for PairsMap {
 }
 
 /// A field value: one string, or several for a repeated key.
-struct Strings {
+pub(crate) struct Strings {
     values: Vec<String>,
 }
 
 impl Strings {
+    /// The values of one field.
+    #[cfg(feature = "multipart")]
+    pub(crate) fn new(values: Vec<String>) -> Self {
+        Self { values }
+    }
+
     fn single(self, expected: &str) -> Result<String, de::value::Error> {
         let found = self.values.len();
         let mut values = self.values.into_iter();
