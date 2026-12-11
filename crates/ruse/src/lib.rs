@@ -50,7 +50,7 @@ pub use payload::Payload;
 pub use response::{Bytes, NoHeaders, Response, WithHeaders};
 pub use router::Router;
 pub use status::HttpStatus;
-pub use union::{Contains, Declared, Errors, Here, ResponseSet, Responses, There};
+pub use union::{Contains, Declared, Errors, ResponseSet, Responses};
 pub use validate::{ValidationError, ValidationErrorKind};
 
 /// A result whose error defaults to "no declared errors".

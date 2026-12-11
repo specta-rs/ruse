@@ -157,18 +157,16 @@ async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
 ### Unions
 
 `Responses<L>` and `Errors<L>` are unions over the declared tuple `L`.
-Membership is checked with an index-marker trait, against the value each
+Membership is checked with a trait indexed by position, against the value each
 declaration takes: `B` for `Response<S, B>`, and `WithHeaders<B, H>` for
 `Response<S, B, H>` with headers:
 
 ```rust
-pub struct Here;
-pub struct There<I>(PhantomData<I>);
-pub trait Contains<T, I> {}
+pub trait Contains<T, const I: usize> {}
 
-impl<S, B, A1> Contains<B, Here> for (Response<S, B>, A1) {}
-impl<S, B, H: Serialize, A1> Contains<WithHeaders<B, H>, Here> for (Response<S, B, H>, A1) {}
-impl<S, B, A0> Contains<B, There<Here>> for (A0, Response<S, B>) {}
+impl<S, B, A1> Contains<B, 0> for (Response<S, B>, A1) {}
+impl<S, B, H: Serialize, A1> Contains<WithHeaders<B, H>, 0> for (Response<S, B, H>, A1) {}
+impl<S, B, A0> Contains<B, 1> for (A0, Response<S, B>) {}
 // ... two impls per position, for tuples up to 16.
 ```
 
@@ -184,7 +182,7 @@ impl<S, B, A0> Contains<B, There<Here>> for (A0, Response<S, B>) {}
   committed. Users never write impls for any error combination.
 - **Building a union:**
   - `Responses::new(value)` and `Errors::new(value)` are
-    `fn new<T: 'static, I>(value: T) -> Self where L: Contains<T, I>`.
+    `fn new<T: 'static, const I: usize>(value: T) -> Self where L: Contains<T, I>`.
   - `Responses::empty()` exists only for `Responses<()>`.
   - The `ruse::Declared` trait adds `.declared()` to `Result<T, E>`. It
     converts the error into `Errors<L>`, so `f().declared()?` works with plain
