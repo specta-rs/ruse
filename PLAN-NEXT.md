@@ -135,7 +135,9 @@ be skipped.
   type isn't provided. Closures remain how handlers share values without a
   declared type.
 - [x] Async router construction: builders stay sync. `ruse_workers::App::lazy`
-  builds and validates the router once per isolate and reuses it, and
+  gets each request's `worker::Env`, so a router can be built from bindings,
+  and its future needn't be `Send` (an isolate is one thread). It builds and
+  validates the router once per isolate and reuses it, and
   `ruse_hyper::serve(listener, build().await)` needs no helper.
 
 ## 4. Middleware (compile-time checked)
@@ -169,12 +171,24 @@ be skipped.
   Secure by default.
 
 ## 6. OpenAPI additions
-- [ ] Router-level annotations: Description, License, Summary, Servers,
-  ExternalDocs and AdditionalSchemas.
-- [ ] `Override` (merges JSON into the output) and `Transform`
-  (`fn(&mut Spec)`) at router, group and endpoint level.
+- [x] Router-level annotations fill the document: `Description` and
+  `Summary` (`info`), `License`, `Servers`, `ExternalDocs` and
+  `AdditionalSchemas` (extra components for types no endpoint references).
+  `Info` keeps the title and version. Merged or nested routers contribute
+  these only as endpoint defaults.
+  - `ExternalDocs` also applies to a group's tag and an endpoint's
+    operation; a group `Description` is its tag description.
+  - `Servers` and `AdditionalSchemas` copy their lists once, so they are
+    plain `fn`s, not `const fn`s, and accept either a `const` array or an
+    inline one such as `[Schema::of::<T>()]`.
+- [x] `Override(&'static str)` deep-merges a JSON object into the router's
+  document, a group's tag or an endpoint's operation; invalid JSON is a
+  `ruse_openapi::Error`. `Transform(fn(&mut serde_json::Value))` runs after
+  the overrides, at the same three scopes. Every override or transform at a
+  scope runs, in annotation order, from least to most specific.
 - [x] Scalar, with bundled and CDN modes and themes.
-- [ ] Swagger UI.
+- [x] Swagger UI, with bundled and CDN modes, a syntax-highlighting theme and
+  Swagger's own configuration; the CDN assets are pinned and SHA-384 checked.
 
 ## 7. Client and testing
 - [ ] `ruse-client`:

@@ -16,6 +16,17 @@ fn snapshot() {
 }
 
 #[test]
+fn annotations_snapshot() {
+    let spec = ruse_openapi::generate(
+        &common::annotated_router(),
+        ruse_openapi::Info::new("Annotated", "0.1.0"),
+    )
+    .unwrap()
+    .into_value();
+    insta::assert_json_snapshot!(spec);
+}
+
+#[test]
 fn every_operation_documents_its_failure_modes() {
     let spec = spec();
 

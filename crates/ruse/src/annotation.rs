@@ -1,4 +1,9 @@
-use std::{any::TypeId, fmt};
+use std::{
+    any::{Any, TypeId},
+    fmt,
+};
+
+use crate::meta::Schema;
 
 /// The maximum number of annotations any one item can carry.
 ///
@@ -6,11 +11,27 @@ use std::{any::TypeId, fmt};
 /// `const fn` and keeps annotations out of the endpoint's type.
 pub(crate) const CAPACITY: usize = 16;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 enum Value {
     Str(&'static str),
     Bool(bool),
     Strs(&'static [&'static str]),
+    Schemas(&'static [Schema]),
+    Other(&'static (dyn Any + Send + Sync)),
+    JsonTransform(fn(&mut serde_json::Value)),
+}
+
+impl fmt::Debug for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Str(value) => f.debug_tuple("Str").field(value).finish(),
+            Self::Bool(value) => f.debug_tuple("Bool").field(value).finish(),
+            Self::Strs(value) => f.debug_tuple("Strs").field(value).finish(),
+            Self::Schemas(value) => f.debug_tuple("Schemas").field(value).finish(),
+            Self::Other(_) => f.write_str("Other(..)"),
+            Self::JsonTransform(_) => f.write_str("JsonTransform(..)"),
+        }
+    }
 }
 
 /// A typed piece of metadata attached to an endpoint, payload or response.
@@ -52,11 +73,71 @@ impl Annotation {
         }
     }
 
+    /// Creates an annotation carrying a structured value for the marker type
+    /// `K`.
+    ///
+    /// The value has to be `'static`, typically a `const` or `static`, or a
+    /// struct literal promoted at the call site:
+    ///
+    /// ```rust
+    /// # use ruse::Annotation;
+    /// struct License {
+    ///     name: &'static str,
+    /// }
+    ///
+    /// struct Marker;
+    ///
+    /// const LICENSE: License = License { name: "MIT" };
+    ///
+    /// const ANNOTATION: Annotation = Annotation::value::<Marker, _>(&LICENSE);
+    /// ```
+    ///
+    /// Read it back with [`Annotation::as_value`]. The concrete type is part of
+    /// the annotation's contract, so the marker type and the value's type must
+    /// agree between the crate that writes the annotation and the crate that
+    /// reads it.
+    pub const fn value<K: 'static, T: Any + Send + Sync>(value: &'static T) -> Self {
+        Self {
+            key: TypeId::of::<K>(),
+            value: Value::Other(value),
+        }
+    }
+
+    /// Creates an annotation carrying `specta` schemas for the marker type
+    /// `K`.
+    ///
+    /// This is [`Annotation::value`]'s list form: a slice is unsized, so it
+    /// cannot be read back through `Any`. Exporters use it to name types that
+    /// no endpoint mentions.
+    pub const fn schemas<K: 'static>(value: &'static [Schema]) -> Self {
+        Self {
+            key: TypeId::of::<K>(),
+            value: Value::Schemas(value),
+        }
+    }
+
+    /// Creates an annotation carrying a JSON transform for the marker type
+    /// `K`.
+    ///
+    /// Exporters use it for a function that rewrites part of their output.
+    /// The function is called with the output owned by the reader, so it can
+    /// change it in place.
+    pub const fn json_transform<K: 'static>(transform: fn(&mut serde_json::Value)) -> Self {
+        Self {
+            key: TypeId::of::<K>(),
+            value: Value::JsonTransform(transform),
+        }
+    }
+
     /// The value if this is a string annotation.
     pub const fn as_str(self) -> Option<&'static str> {
         match self.value {
             Value::Str(value) => Some(value),
-            Value::Bool(_) | Value::Strs(_) => None,
+            Value::Bool(_)
+            | Value::Strs(_)
+            | Value::Schemas(_)
+            | Value::Other(_)
+            | Value::JsonTransform(_) => None,
         }
     }
 
@@ -64,7 +145,11 @@ impl Annotation {
     pub const fn as_bool(self) -> Option<bool> {
         match self.value {
             Value::Bool(value) => Some(value),
-            Value::Str(_) | Value::Strs(_) => None,
+            Value::Str(_)
+            | Value::Strs(_)
+            | Value::Schemas(_)
+            | Value::Other(_)
+            | Value::JsonTransform(_) => None,
         }
     }
 
@@ -72,7 +157,47 @@ impl Annotation {
     pub const fn as_strs(self) -> Option<&'static [&'static str]> {
         match self.value {
             Value::Strs(value) => Some(value),
-            Value::Str(_) | Value::Bool(_) => None,
+            Value::Str(_)
+            | Value::Bool(_)
+            | Value::Schemas(_)
+            | Value::Other(_)
+            | Value::JsonTransform(_) => None,
+        }
+    }
+
+    /// The value if this is a [`Annotation::schemas`] annotation.
+    pub const fn as_schemas(self) -> Option<&'static [Schema]> {
+        match self.value {
+            Value::Schemas(value) => Some(value),
+            Value::Str(_)
+            | Value::Bool(_)
+            | Value::Strs(_)
+            | Value::Other(_)
+            | Value::JsonTransform(_) => None,
+        }
+    }
+
+    /// The transform if this is a [`Annotation::json_transform`] annotation.
+    pub const fn as_json_transform(self) -> Option<fn(&mut serde_json::Value)> {
+        match self.value {
+            Value::JsonTransform(transform) => Some(transform),
+            Value::Str(_)
+            | Value::Bool(_)
+            | Value::Strs(_)
+            | Value::Schemas(_)
+            | Value::Other(_) => None,
+        }
+    }
+
+    /// The value if this is a [`Annotation::value`] annotation of type `T`.
+    pub fn as_value<T: Any>(self) -> Option<&'static T> {
+        match self.value {
+            Value::Other(value) => value.downcast_ref::<T>(),
+            Value::Str(_)
+            | Value::Bool(_)
+            | Value::Strs(_)
+            | Value::Schemas(_)
+            | Value::JsonTransform(_) => None,
         }
     }
 }
@@ -106,10 +231,20 @@ impl Annotations {
     }
 
     /// Reads the annotation for the marker type `K`, if any.
+    ///
+    /// If a key was pushed several times, this is the first one. Use
+    /// [`Annotations::get_all`] to read every value, which is what a
+    /// list-valued consumer such as an exporter does.
     pub fn get<K: 'static>(&self) -> Option<Annotation> {
+        self.get_all::<K>().next()
+    }
+
+    /// Iterates over every annotation for the marker type `K`, in insertion
+    /// order.
+    pub fn get_all<K: 'static>(&self) -> impl Iterator<Item = Annotation> + '_ {
         let key = TypeId::of::<K>();
         self.iter()
-            .find(|annotation| annotation.key == key)
+            .filter(move |annotation| annotation.key == key)
             .copied()
     }
 

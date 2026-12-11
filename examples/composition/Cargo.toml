@@ -11,7 +11,7 @@ publish = false
 http.workspace = true
 ruse.workspace = true
 ruse-hyper.workspace = true
-ruse-openapi.workspace = true
+ruse-openapi = { workspace = true, features = ["scalar-bundled", "swagger-bundled"] }
 serde = { workspace = true, features = ["derive"] }
 specta = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

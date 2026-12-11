@@ -31,6 +31,13 @@ pub enum Error {
         /// A human-readable explanation.
         message: String,
     },
+    /// An `OpenAPI::Override` annotation is not a JSON object.
+    ///
+    /// The message names the scope and includes the JSON parser's error.
+    Override {
+        /// A human-readable explanation.
+        message: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -50,6 +57,9 @@ impl fmt::Display for Error {
             Self::UnsupportedType { message } => {
                 write!(f, "the type cannot be documented: {message}")
             }
+            Self::Override { message } => {
+                write!(f, "an Override annotation is invalid: {message}")
+            }
         }
     }
 }
@@ -60,7 +70,9 @@ impl std::error::Error for Error {
             Self::Validation(error) => Some(error),
             Self::Format(error) => Some(error.as_ref()),
             Self::Schema(error) => Some(error),
-            Self::DuplicateSchemaName { .. } | Self::UnsupportedType { .. } => None,
+            Self::DuplicateSchemaName { .. }
+            | Self::UnsupportedType { .. }
+            | Self::Override { .. } => None,
         }
     }
 }

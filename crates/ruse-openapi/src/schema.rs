@@ -249,6 +249,19 @@ fn primitive_schema(primitive: &Primitive) -> Value {
     Value::Object(schema)
 }
 
+/// The component name `schema` gets, if it is a named type.
+///
+/// An inline type has no component, which is why `AdditionalSchemas` only
+/// accepts named types.
+pub(crate) fn component_for(schema: Schema, types: &Types) -> Option<String> {
+    match data_type_of(schema) {
+        DataType::Reference(Reference::Named(reference)) => {
+            reference_key(types, &reference).map(|key| component_name(&key))
+        }
+        _ => None,
+    }
+}
+
 /// The name a named reference gets in `components.schemas`.
 fn reference_key(types: &Types, reference: &NamedReference) -> Option<String> {
     let declaration = types.get(reference)?;

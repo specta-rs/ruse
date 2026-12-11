@@ -15,9 +15,13 @@
 //! # }
 //! ```
 //!
-//! Document metadata is attached to endpoints with the [`OpenAPI`] annotations,
-//! which are ordinary [`ruse::Annotation`] values built in `const` endpoint
-//! definitions.
+//! Document metadata is attached with the [`OpenAPI`] annotations, which are
+//! ordinary [`ruse::Annotation`] values. Endpoint, payload and response
+//! annotations are built in `const` endpoint definitions; router annotations
+//! ([`Router::annotate`](ruse::Router::annotate)) fill the document's
+//! `info`, `servers` and `externalDocs`, add unused components and can
+//! [`Override`](OpenAPI::Override) or [`Transform`](OpenAPI::Transform) any
+//! part of the output.
 //!
 //! # Scalar UI
 //!
@@ -31,6 +35,12 @@
 //! [dependencies]
 //! ruse-openapi = { version = "0.1.0", features = ["scalar-bundled"] }
 //! ```
+//!
+//! # Swagger UI
+//!
+//! The `swagger-bundled` and `swagger-cdn` features add the [`swagger`]
+//! module, which serves Swagger UI with the same bundled, CDN, pinning and
+//! integrity rules as Scalar.
 #![forbid(unsafe_code)]
 
 mod annotations;
@@ -41,8 +51,17 @@ mod generate;
 pub mod scalar;
 mod schema;
 mod spec;
+#[cfg(any(feature = "swagger-bundled", feature = "swagger-cdn"))]
+pub mod swagger;
+#[cfg(any(
+    feature = "scalar-bundled",
+    feature = "scalar-cdn",
+    feature = "swagger-bundled",
+    feature = "swagger-cdn"
+))]
+mod ui;
 
-pub use annotations::OpenAPI;
+pub use annotations::{ExternalDocs, License, OpenAPI, Server};
 pub use endpoint::json_endpoint;
 pub use error::Error;
 pub use generate::{Info, generate};

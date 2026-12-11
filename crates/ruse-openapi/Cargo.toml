@@ -16,6 +16,13 @@ scalar-bundled = []
 # Load the Scalar browser bundle from jsDelivr. Takes precedence over
 # `scalar-bundled` when both are enabled, so the bundle is never compiled in.
 scalar-cdn = []
+# Compile the Swagger UI bundle and stylesheet into the binary and serve them
+# locally.
+swagger-bundled = []
+# Load the Swagger UI bundle and stylesheet from jsDelivr. Takes precedence
+# over `swagger-bundled` when both are enabled, so the assets are never
+# compiled in.
+swagger-cdn = []
 
 [dependencies]
 ruse.workspace = true

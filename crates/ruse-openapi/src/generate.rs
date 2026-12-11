@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ruse::{
     Annotation, Annotations, BodyKind, BodyMeta, DecodeErrorResponse, ErasedEndpoint, Format,
-    Method, PayloadMeta, ResponseMeta, Router, Schema, StatusCode, sse::FAILURE_EVENT,
+    GroupInfo, Method, PayloadMeta, ResponseMeta, Router, Schema, StatusCode, sse::FAILURE_EVENT,
 };
 use serde_json::{Map, Value, json};
 use specta::Types;
@@ -12,7 +12,7 @@ use specta_jsonschema::{JsonSchema, SchemaVersion};
 
 use crate::{
     Error, Spec,
-    annotations::keys,
+    annotations::{self, ExternalDocs, License, Server, keys},
     schema::{self, REF_PREFIX},
 };
 
@@ -22,7 +22,13 @@ const DECODE_ERROR_COMPONENT: &str = "DecodeError";
 /// The component `ruse::multipart::File` registers.
 const FILE_COMPONENT: &str = "File";
 
-/// The document-level metadata.
+/// The document's `info.title` and `info.version`.
+///
+/// These are the only fields taken from [`Info`]. A router's
+/// [`OpenAPI::Description`](crate::OpenAPI::Description),
+/// [`OpenAPI::Summary`](crate::OpenAPI::Summary) and
+/// [`OpenAPI::License`](crate::OpenAPI::License) annotations fill the rest of
+/// `info`, so there is only one way to set each field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
     title: String,
@@ -54,6 +60,11 @@ impl Info {
 /// Every status, header, content type and schema comes from the endpoint
 /// definitions, so the document cannot drift from what the router serves.
 ///
+/// The router's own annotations fill `info`, `servers` and `externalDocs`,
+/// add extra components and can override or transform the result. Annotations
+/// on an endpoint, and the endpoint defaults of a group, merged router or
+/// nested router, document that operation.
+///
 /// Endpoints annotated [`OpenAPI::Exclude(true)`](crate::OpenAPI) are left out, but
 /// are still validated and routed.
 ///
@@ -65,9 +76,18 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     let Info { title, version } = info;
     router.validate()?;
 
+    let router_annotations = router.annotations();
+    let additional = router_annotations
+        .get::<keys::AdditionalSchemas>()
+        .and_then(Annotation::as_schemas)
+        .unwrap_or(&[]);
+
     let mut types = Types::default();
     for endpoint in router.endpoints() {
         register_types(endpoint, &mut types, router.on_decode_error_for(endpoint));
+    }
+    for schema in additional {
+        schema.register(&mut types);
     }
 
     // Serde renames (`#[serde(rename)]`, `rename_all`, `skip`, ...) only reach
@@ -83,6 +103,19 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
         components.insert(FILE_COMPONENT.into(), binary_schema());
     }
 
+    // Extra components are roots of their own: neither `paths` nor another
+    // root has to reference them for them to stay in the document.
+    let mut additional_roots = BTreeSet::new();
+    for schema in additional {
+        let name =
+            schema::component_for(*schema, &types).ok_or_else(|| Error::UnsupportedType {
+                message: String::from(
+                    "an AdditionalSchemas entry is not a named type, so it has no component",
+                ),
+            })?;
+        additional_roots.insert(name);
+    }
+
     let mut paths: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     for endpoint in router.endpoints() {
         if is_excluded(endpoint) {
@@ -95,27 +128,68 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
             .insert(method_key(endpoint.method()), operation);
     }
 
-    let tags = document_tags(router);
-    let schemas = prune_components(components, &paths);
+    let tags = document_tags(router)?;
+    let schemas = prune_components(components, &paths, &additional_roots);
+
+    let mut info_value = Map::new();
+    info_value.insert("title".into(), Value::String(title));
+    info_value.insert("version".into(), Value::String(version));
+    if let Some(description) = router_annotations
+        .get::<keys::Description>()
+        .and_then(Annotation::as_str)
+    {
+        info_value.insert("description".into(), Value::String(description.into()));
+    }
+    if let Some(summary) = router_annotations
+        .get::<keys::Summary>()
+        .and_then(Annotation::as_str)
+    {
+        info_value.insert("summary".into(), Value::String(summary.into()));
+    }
+    if let Some(license) = router_annotations
+        .get::<keys::License>()
+        .and_then(Annotation::as_value::<License>)
+    {
+        info_value.insert("license".into(), license_value(license));
+    }
+
     let mut document = json!({
         "openapi": "3.1.0",
-        "info": {
-            "title": title,
-            "version": version,
-        },
+        "info": info_value,
         "paths": paths,
         "components": {"schemas": schemas},
     });
+    if let Some(servers) = router_annotations
+        .get::<keys::Servers>()
+        .and_then(Annotation::as_value::<annotations::ServerList>)
+        && !servers.0.is_empty()
+    {
+        document["servers"] = Value::Array(servers.0.iter().map(server_value).collect());
+    }
+    if let Some(external_docs) = router_annotations
+        .get::<keys::ExternalDocs>()
+        .and_then(Annotation::as_value::<ExternalDocs>)
+    {
+        document["externalDocs"] = external_docs_value(external_docs);
+    }
     if !tags.is_empty() {
         document["tags"] = Value::Array(tags);
     }
+
+    // The router's overrides and transforms describe the document as a whole,
+    // so they run after every generated field and after the additional
+    // schemas have been added.
+    for annotation in router_annotations.get_all::<keys::Override>() {
+        apply_override(&mut document, annotation, "the document")?;
+    }
+    apply_transforms(&mut document, &router_annotations);
 
     Ok(Spec::new(document))
 }
 
 /// Every group that documents an included operation, in first appearance
-/// order, with the group's own description.
-fn document_tags(router: &Router) -> Vec<Value> {
+/// order, with the group's own description, external docs and overrides.
+fn document_tags(router: &Router) -> Result<Vec<Value>, Error> {
     let mut tags: Vec<Value> = Vec::new();
     let mut names: Vec<&str> = Vec::new();
     for endpoint in router.endpoints() {
@@ -129,16 +203,111 @@ fn document_tags(router: &Router) -> Vec<Value> {
             continue;
         }
         names.push(group.id());
-        let description = group
-            .annotations()
-            .get::<keys::Description>()
-            .and_then(Annotation::as_str);
-        tags.push(match description {
-            Some(description) => json!({"name": group.id(), "description": description}),
-            None => json!({"name": group.id()}),
+        tags.push(tag_value(group)?);
+    }
+    Ok(tags)
+}
+
+/// One tag object: the group's identifier, description, external docs and
+/// its overrides and transforms.
+fn tag_value(group: &GroupInfo) -> Result<Value, Error> {
+    let annotations = group.annotations();
+    let mut tag = Map::new();
+    tag.insert("name".into(), Value::String(group.id().into()));
+    if let Some(description) = annotations
+        .get::<keys::Description>()
+        .and_then(Annotation::as_str)
+    {
+        tag.insert("description".into(), Value::String(description.into()));
+    }
+    if let Some(external_docs) = annotations
+        .get::<keys::ExternalDocs>()
+        .and_then(Annotation::as_value::<ExternalDocs>)
+    {
+        tag.insert("externalDocs".into(), external_docs_value(external_docs));
+    }
+
+    let mut tag = Value::Object(tag);
+    let scope = format!("the tag `{}`", group.id());
+    for annotation in annotations.get_all::<keys::Override>() {
+        apply_override(&mut tag, annotation, &scope)?;
+    }
+    apply_transforms(&mut tag, &annotations);
+    Ok(tag)
+}
+
+fn license_value(license: &License) -> Value {
+    let mut value = Map::new();
+    value.insert("name".into(), Value::String(license.name.into()));
+    if let Some(identifier) = license.identifier {
+        value.insert("identifier".into(), Value::String(identifier.into()));
+    }
+    if let Some(url) = license.url {
+        value.insert("url".into(), Value::String(url.into()));
+    }
+    Value::Object(value)
+}
+
+fn server_value(server: &Server) -> Value {
+    let mut value = Map::new();
+    value.insert("url".into(), Value::String(server.url.into()));
+    if let Some(description) = server.description {
+        value.insert("description".into(), Value::String(description.into()));
+    }
+    Value::Object(value)
+}
+
+fn external_docs_value(external_docs: &ExternalDocs) -> Value {
+    let mut value = Map::new();
+    value.insert("url".into(), Value::String(external_docs.url.into()));
+    if let Some(description) = external_docs.description {
+        value.insert("description".into(), Value::String(description.into()));
+    }
+    Value::Object(value)
+}
+
+/// Merges an `Override` annotation's JSON object into `target`.
+fn apply_override(target: &mut Value, annotation: Annotation, scope: &str) -> Result<(), Error> {
+    let Some(text) = annotation.as_str() else {
+        return Ok(());
+    };
+    let patch: Value = serde_json::from_str(text).map_err(|error| Error::Override {
+        message: format!("{scope}: {error}"),
+    })?;
+    if !patch.is_object() {
+        return Err(Error::Override {
+            message: format!("{scope}: the override must be a JSON object"),
         });
     }
-    tags
+    merge_into(target, patch);
+    Ok(())
+}
+
+/// Runs every `Transform` annotation in `annotations`, in order.
+fn apply_transforms(target: &mut Value, annotations: &Annotations) {
+    for annotation in annotations.get_all::<keys::Transform>() {
+        if let Some(transform) = annotation.as_json_transform() {
+            transform(target);
+        }
+    }
+}
+
+/// Deep-merges `patch` into `target`: objects merge recursively, and arrays
+/// and scalars replace what was there.
+fn merge_into(target: &mut Value, patch: Value) {
+    match (target, patch) {
+        (Value::Object(target), Value::Object(patch)) => {
+            for (key, value) in patch {
+                match target.get_mut(&key) {
+                    Some(existing) => merge_into(existing, value),
+                    None => {
+                        target.insert(key, value);
+                    }
+                }
+            }
+        }
+        (target, patch) => *target = patch,
+    }
 }
 
 /// Registers every type the endpoint mentions in `types`.
@@ -433,11 +602,31 @@ fn operation(
         operation.insert("requestBody".into(), request_body(&payload, types)?);
     }
 
+    if let Some(external_docs) = endpoint
+        .annotation::<keys::ExternalDocs>()
+        .and_then(Annotation::as_value::<ExternalDocs>)
+    {
+        operation.insert("externalDocs".into(), external_docs_value(external_docs));
+    }
+
     operation.insert(
         "responses".into(),
         responses(endpoint, decode_error, types)?,
     );
-    Ok(Value::Object(operation))
+
+    // Overrides from every scope, least to most specific, then every
+    // transform, so a transform always sees the final overridden operation.
+    let mut operation = Value::Object(operation);
+    let scope = format!("the operation `{}`", endpoint.operation_id());
+    for annotations in endpoint.annotation_scopes() {
+        for annotation in annotations.get_all::<keys::Override>() {
+            apply_override(&mut operation, annotation, &scope)?;
+        }
+    }
+    for annotations in endpoint.annotation_scopes() {
+        apply_transforms(&mut operation, &annotations);
+    }
+    Ok(operation)
 }
 
 fn parameters(endpoint: &ErasedEndpoint, types: &Types) -> Result<Vec<Value>, Error> {
@@ -729,12 +918,14 @@ fn method_key(method: Method) -> String {
     method.as_str().to_ascii_lowercase()
 }
 
-/// Drops components nothing in `paths` refers to.
+/// Drops components neither `paths` nor `roots` refer to, keeping `roots`
+/// and everything they reach.
 fn prune_components(
     mut components: Map<String, Value>,
     paths: &BTreeMap<String, Map<String, Value>>,
+    roots: &BTreeSet<String>,
 ) -> Map<String, Value> {
-    let mut used = BTreeSet::new();
+    let mut used = roots.clone();
     for operation in paths.values() {
         for value in operation.values() {
             collect_refs(value, &mut used);

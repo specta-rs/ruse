@@ -1,5 +1,5 @@
-//! Composition: groups, prefixes, nested and merged routers, fallbacks and
-//! state.
+//! Composition: groups, prefixes, nested and merged routers, fallbacks,
+//! state and the bundled documentation UIs.
 //!
 //! `examples/basic` is the MVP reference. This example shows how several
 //! routers and groups fit together without middleware (which is deferred).
@@ -11,7 +11,7 @@ use ruse::{
     DecodeError, Endpoint, Group, HttpStatus, Path, ReplyOf, Request, RequestOf, Responses, Router,
     State, StatusCode as RuseStatusCode, response,
 };
-use ruse_openapi::{Info, OpenAPI, generate};
+use ruse_openapi::{Info, License, OpenAPI, generate};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -66,6 +66,13 @@ impl From<DecodeError> for ValidationError {
         }
     }
 }
+
+/// The document's license, filled from a router annotation.
+const LICENSE: License = License {
+    name: "MIT",
+    identifier: Some("MIT"),
+    url: None,
+};
 
 // Endpoints -----------------------------------------------------------------
 
@@ -164,11 +171,21 @@ async fn build() -> Router {
         })
         .nest("/admin", admin())
         .merge(legacy())
+        // Router annotations describe the generated document, not its
+        // endpoints.
+        .annotate(OpenAPI::Description(
+            "Groups, prefixes, merged routers and state",
+        ))
+        .annotate(OpenAPI::License(&LICENSE))
         // The root fallback is the last resort for every unmatched path.
         .fallback(|_req| async { text(StatusCode::NOT_FOUND, "not found") });
 
     let spec = generate(&router, Info::new("Composition", "0.1.0")).expect("the router is valid");
-    router.with(ruse_openapi::json_endpoint("/openapi.json", spec))
+    router
+        .with(ruse_openapi::json_endpoint("/openapi.json", spec))
+        // Both UIs read the same document and stay out of it.
+        .merge(ruse_openapi::scalar::docs("/scalar", "/openapi.json"))
+        .merge(ruse_openapi::swagger::docs("/swagger", "/openapi.json"))
 }
 
 fn text(status: StatusCode, body: &'static str) -> http::Response<ruse::Body> {

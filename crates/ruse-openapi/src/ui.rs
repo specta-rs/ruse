@@ -1,0 +1,111 @@
+//! Plumbing shared by the documentation UI modules.
+
+use ruse::{Endpoint, ErasedEndpoint, Response, Responses, response};
+use specta::{Type, Types, datatype::DataType};
+
+/// The content type of a generated HTML page.
+pub(crate) const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
+
+/// Cache a versioned asset forever.
+#[cfg(any(
+    all(feature = "scalar-bundled", not(feature = "scalar-cdn")),
+    all(feature = "swagger-bundled", not(feature = "swagger-cdn")),
+))]
+pub(crate) const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
+
+/// Revalidate the page on every request.
+pub(crate) const PAGE_CACHE: &str = "no-cache";
+
+/// A page or script body.
+///
+/// The bytes are shared, so serving a page or a bundled asset never copies
+/// it.
+#[derive(Clone, Debug)]
+pub(crate) struct Asset(pub(crate) ruse::bytes::Bytes);
+
+impl Type for Asset {
+    fn definition(types: &mut Types) -> DataType {
+        <String as Type>::definition(types)
+    }
+}
+
+impl From<Asset> for ruse::bytes::Bytes {
+    fn from(asset: Asset) -> Self {
+        asset.0
+    }
+}
+
+/// An endpoint serving one [`Asset`].
+type AssetApi = Endpoint<(), response::Ok<ruse::Bytes<Asset>>>;
+
+/// Builds an endpoint that serves `asset` as `content_type` with a fixed
+/// `cache_control` header.
+pub(crate) fn asset_endpoint(
+    id: &'static str,
+    path: &'static str,
+    content_type: &'static str,
+    cache_control: &'static str,
+    asset: Asset,
+) -> ErasedEndpoint {
+    AssetApi::get(id, path)
+        .annotate(crate::OpenAPI::Exclude(true))
+        .responses(
+            Response::new()
+                .content_type(content_type)
+                .header("cache-control", cache_control),
+        )
+        .handle(move |_request| {
+            let asset = asset.clone();
+            async move { Ok(Responses::new(asset)) }
+        })
+}
+
+/// Trims a trailing slash from a docs path, keeping the root.
+pub(crate) fn normalize_path(path: &'static str) -> &'static str {
+    let path = path.trim_end_matches('/');
+    if path.is_empty() { "/" } else { path }
+}
+
+/// The path of an asset served next to the page at `path`.
+#[cfg(any(
+    all(feature = "scalar-bundled", not(feature = "scalar-cdn")),
+    all(feature = "swagger-bundled", not(feature = "swagger-cdn")),
+))]
+pub(crate) fn asset_path(path: &str, name: &str) -> String {
+    if path == "/" {
+        format!("/{name}")
+    } else {
+        format!("{path}/{name}")
+    }
+}
+
+/// Leaks a string so it can be used as an endpoint identifier or path.
+pub(crate) fn leak(value: String) -> &'static str {
+    Box::leak(value.into_boxed_str())
+}
+
+/// Escapes text for HTML text and attribute values.
+pub(crate) fn escape_html(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+/// Serializes a page's configuration so quotes and line breaks cannot escape
+/// the inline script.
+pub(crate) fn script_json(value: &serde_json::Value) -> String {
+    serde_json::to_string(value)
+        .expect("the UI configuration is always serializable")
+        .replace("</", "<\\/")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}

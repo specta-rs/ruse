@@ -36,6 +36,11 @@ fn the_reference_document_is_valid() {
 }
 
 #[test]
+fn the_annotated_document_is_valid() {
+    assert_valid(&spec(&common::annotated_router()));
+}
+
+#[test]
 fn a_minimal_document_is_valid() {
     async fn handler(_request: ruse::Request<()>) -> ruse::Result<ruse::Responses<()>> {
         Ok(ruse::Responses::empty())

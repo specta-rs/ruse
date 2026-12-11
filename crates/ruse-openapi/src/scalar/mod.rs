@@ -36,16 +36,12 @@
 //! the page itself is revalidated every time.
 #![forbid(unsafe_code)]
 
-use ruse::{Bytes, Endpoint, ErasedEndpoint, Response, Responses, Router, response};
-
-use crate::OpenAPI;
+use ruse::Router;
 use serde_json::{Map, Value};
-use specta::{Type, Types, datatype::DataType};
+
+use crate::ui::{self, Asset};
 
 mod generated;
-
-/// The content type of the generated HTML page.
-const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 
 /// The content type of the bundled Scalar script.
 #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
@@ -165,16 +161,28 @@ impl Docs {
             self.path.starts_with('/'),
             "the Scalar docs path must start with `/`"
         );
-        let path = normalize_path(self.path);
-        let docs_id = leak(format!("ruseScalarDocs{path}"));
+        let path = ui::normalize_path(self.path);
+        let docs_id = ui::leak(format!("ruseScalarDocs{path}"));
         let html = self.html(&script_tag(path));
-        let router = Router::new().with(html_endpoint(docs_id, path, html));
+        let router = Router::new().with(ui::asset_endpoint(
+            docs_id,
+            path,
+            ui::HTML_CONTENT_TYPE,
+            ui::PAGE_CACHE,
+            html,
+        ));
 
         #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
         {
-            let asset_path = leak(asset_path(path));
-            let asset_id = leak(format!("ruseScalarBundle{path}"));
-            router.with(script_endpoint(asset_id, asset_path))
+            let asset_path = ui::leak(ui::asset_path(path, "scalar.js"));
+            let asset_id = ui::leak(format!("ruseScalarBundle{path}"));
+            router.with(ui::asset_endpoint(
+                asset_id,
+                asset_path,
+                JAVASCRIPT_CONTENT_TYPE,
+                ui::IMMUTABLE_CACHE,
+                Asset(ruse::bytes::Bytes::from_static(STANDALONE.as_bytes())),
+            ))
         }
         #[cfg(feature = "scalar-cdn")]
         {
@@ -199,13 +207,8 @@ impl Docs {
                 configuration.insert(key.clone(), value.clone());
             }
         }
-        let configuration = serde_json::to_string(&Value::Object(configuration))
-            .expect("the Scalar configuration is always serializable");
-        let configuration = configuration
-            .replace("</", "<\\/")
-            .replace('\u{2028}', "\\u2028")
-            .replace('\u{2029}', "\\u2029");
-        let title = escape_html(&self.title);
+        let configuration = ui::script_json(&Value::Object(configuration));
+        let title = ui::escape_html(&self.title);
 
         Asset(ruse::bytes::Bytes::from(format!(
             "<!doctype html>\n\
@@ -225,63 +228,11 @@ impl Docs {
     }
 }
 
-/// The Scalar browser bundle, or the page's HTML, as a response body.
-///
-/// The bytes are shared, so serving the page or the bundled script never
-/// copies it.
-#[derive(Clone, Debug)]
-struct Asset(ruse::bytes::Bytes);
-
-impl Type for Asset {
-    fn definition(types: &mut Types) -> DataType {
-        <String as Type>::definition(types)
-    }
-}
-
-impl From<Asset> for ruse::bytes::Bytes {
-    fn from(asset: Asset) -> Self {
-        asset.0
-    }
-}
-
-/// An endpoint serving one [`Asset`].
-type AssetApi = Endpoint<(), response::Ok<Bytes<Asset>>>;
-
-fn html_endpoint(id: &'static str, path: &'static str, html: Asset) -> ErasedEndpoint {
-    AssetApi::get(id, path)
-        .annotate(OpenAPI::Exclude(true))
-        .responses(
-            Response::new()
-                .content_type(HTML_CONTENT_TYPE)
-                .header("cache-control", "no-cache"),
-        )
-        .handle(move |_request| {
-            let html = html.clone();
-            async move { Ok(Responses::new(html)) }
-        })
-}
-
-#[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
-fn script_endpoint(id: &'static str, path: &'static str) -> ErasedEndpoint {
-    AssetApi::get(id, path)
-        .annotate(OpenAPI::Exclude(true))
-        .responses(
-            Response::new()
-                .content_type(JAVASCRIPT_CONTENT_TYPE)
-                .header("cache-control", "public, max-age=31536000, immutable"),
-        )
-        .handle(move |_request| async move {
-            Ok(Responses::new(Asset(ruse::bytes::Bytes::from_static(
-                STANDALONE.as_bytes(),
-            ))))
-        })
-}
-
 #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
 fn script_tag(docs_path: &str) -> String {
     format!(
         "<script src=\"{}?v={}\"></script>",
-        escape_html(&asset_path(docs_path)),
+        ui::escape_html(&ui::asset_path(docs_path, "scalar.js")),
         generated::SCALAR_VERSION
     )
 }
@@ -290,42 +241,9 @@ fn script_tag(docs_path: &str) -> String {
 fn script_tag(_docs_path: &str) -> String {
     format!(
         "<script src=\"{}\" integrity=\"{}\" crossorigin=\"anonymous\"></script>",
-        escape_html(generated::CDN_URL),
-        escape_html(generated::CDN_INTEGRITY)
+        ui::escape_html(generated::CDN_URL),
+        ui::escape_html(generated::CDN_INTEGRITY)
     )
-}
-
-fn normalize_path(path: &'static str) -> &'static str {
-    let path = path.trim_end_matches('/');
-    if path.is_empty() { "/" } else { path }
-}
-
-#[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
-fn asset_path(path: &str) -> String {
-    if path == "/" {
-        String::from("/scalar.js")
-    } else {
-        format!("{path}/scalar.js")
-    }
-}
-
-fn leak(value: String) -> &'static str {
-    Box::leak(value.into_boxed_str())
-}
-
-fn escape_html(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#39;"),
-            _ => escaped.push(character),
-        }
-    }
-    escaped
 }
 
 #[cfg(test)]

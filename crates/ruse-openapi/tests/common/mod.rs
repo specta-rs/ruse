@@ -8,10 +8,10 @@ use std::sync::{
 };
 
 use ruse::{
-    Declared, Endpoint, Errors, Headers, HttpStatus, Json, Path, Payload, Query, ReplyOf, Request,
-    Response, Responses, Result, Router, StatusCode, WithHeaders, response,
+    Declared, Endpoint, Errors, Group, Headers, HttpStatus, Json, Path, Payload, Query, ReplyOf,
+    Request, Response, Responses, Result, Router, Schema, StatusCode, WithHeaders, response,
 };
-use ruse_openapi::OpenAPI;
+use ruse_openapi::{ExternalDocs, License, OpenAPI, Server};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -186,4 +186,71 @@ pub fn router() -> Router {
             }
         }))
         .with(inline_endpoint())
+}
+
+/// A type no endpoint references, documented with `AdditionalSchemas`.
+#[derive(Serialize, Type)]
+pub struct AuditEvent {
+    pub id: u32,
+    pub action: String,
+}
+
+/// The document metadata the annotated router uses.
+pub const LICENSE: License = License {
+    name: "MIT",
+    identifier: Some("MIT"),
+    url: None,
+};
+
+/// The servers the annotated router declares.
+pub const SERVERS: [Server; 1] = [Server {
+    url: "https://api.example.com",
+    description: Some("Production"),
+}];
+
+/// The document's external documentation.
+pub const EXTERNAL_DOCS: ExternalDocs = ExternalDocs {
+    url: "https://docs.example.com",
+    description: Some("The handbook"),
+};
+
+/// The additional schemas the annotated router declares.
+pub const ADDITIONAL_SCHEMAS: [Schema; 1] = [Schema::of::<AuditEvent>()];
+
+async fn audit_events(_request: Request<()>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+/// A function transform on an operation.
+fn mark_audit(operation: &mut serde_json::Value) {
+    operation["x-ruse-audited"] = serde_json::Value::Bool(true);
+}
+
+/// The reference router plus every document-level annotation, a tag's
+/// annotations and one operation's override and transform.
+pub fn annotated_router() -> Router {
+    let audit = Group::new("audit")
+        .prefix("/audit")
+        .annotate(OpenAPI::Description("Audit log"))
+        .annotate(OpenAPI::ExternalDocs(&EXTERNAL_DOCS))
+        .annotate(OpenAPI::Override(r#"{"x-group": true}"#))
+        .with(
+            Endpoint::<()>::get("events", "/events")
+                .annotate(OpenAPI::Summary("Audit events"))
+                .annotate(OpenAPI::Override(r#"{"x-operation": true}"#))
+                .annotate(OpenAPI::Transform(mark_audit))
+                .handle(audit_events),
+        );
+
+    router()
+        .annotate(OpenAPI::Description("The annotated example API"))
+        .annotate(OpenAPI::Summary("Everything the example does"))
+        .annotate(OpenAPI::License(&LICENSE))
+        .annotate(OpenAPI::Servers(SERVERS))
+        .annotate(OpenAPI::ExternalDocs(&EXTERNAL_DOCS))
+        .annotate(OpenAPI::AdditionalSchemas(ADDITIONAL_SCHEMAS))
+        .annotate(OpenAPI::Override(
+            r#"{"info": {"contact": {"email": "api@example.com"}}}"#,
+        ))
+        .group(audit)
 }

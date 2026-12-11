@@ -1,0 +1,136 @@
+//! The Swagger UI router driven through the core router.
+#![cfg(any(feature = "swagger-bundled", feature = "swagger-cdn"))]
+
+use http::{HeaderMap, Request as HttpRequest, StatusCode};
+
+async fn send(router: &ruse::Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let request = HttpRequest::builder()
+        .uri(uri)
+        .body(ruse::Body::empty())
+        .unwrap();
+    let (parts, body) = router.handle(request).await.into_parts();
+    (
+        parts.status,
+        parts.headers,
+        body.collect().await.unwrap().to_vec(),
+    )
+}
+
+#[cfg(all(feature = "swagger-bundled", not(feature = "swagger-cdn")))]
+#[tokio::test]
+async fn serves_the_page_and_the_bundled_assets() {
+    let router = ruse_openapi::swagger::Docs::new("/docs", "/openapi.json")
+        .title("Basic <API>")
+        .theme("monokai")
+        .router();
+
+    let (status, headers, body) = send(&router, "/docs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("content-type").unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains("<title>Basic &lt;API&gt;</title>"));
+    assert!(html.contains("/docs/swagger-ui.css?v="));
+    assert!(html.contains("/docs/swagger-ui.js?v="));
+    assert!(html.contains(r#""url":"/openapi.json""#));
+    assert!(html.contains(r##""dom_id":"#swagger-ui""##));
+    assert!(html.contains(r#"{"theme":"monokai"}"#));
+    assert!(html.contains("SwaggerUIBundle("));
+    assert!(!html.contains("cdn.jsdelivr.net"));
+
+    let (status, headers, body) = send(&router, "/docs/swagger-ui.css").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("content-type").unwrap(),
+        "text/css; charset=utf-8"
+    );
+    assert_eq!(
+        headers.get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    let expected = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/swagger/swagger-ui.css"
+    ))
+    .unwrap();
+    assert_eq!(body, expected);
+
+    let (status, headers, body) = send(&router, "/docs/swagger-ui.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("content-type").unwrap(),
+        "application/javascript; charset=utf-8"
+    );
+    assert_eq!(
+        headers.get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    let expected = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/swagger/swagger-ui-bundle.js"
+    ))
+    .unwrap();
+    assert_eq!(body, expected);
+}
+
+#[tokio::test]
+async fn custom_configuration_is_injected_and_overrides_defaults() {
+    let router = ruse_openapi::swagger::Docs::new("/docs", "/openapi.json")
+        .theme("monokai")
+        .configuration(serde_json::json!({
+            "url": "/custom.json",
+            "dom_id": "#custom",
+            "syntaxHighlight": {"theme": "agate"},
+            "docExpansion": "none",
+        }))
+        .router();
+
+    let (status, _, body) = send(&router, "/docs").await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains(r#""url":"/custom.json""#));
+    assert!(html.contains(r##""dom_id":"#custom""##));
+    assert!(html.contains(r#"{"theme":"agate"}"#));
+    assert!(!html.contains("monokai"));
+    assert!(html.contains(r#""docExpansion":"none""#));
+}
+
+#[tokio::test]
+async fn normalizes_a_trailing_slash_and_escapes_the_configuration() {
+    let router = ruse_openapi::swagger::Docs::new("/docs/", "/openapi.json?x=</script>").router();
+
+    let (status, _, body) = send(&router, "/docs").await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains(r#""url":"/openapi.json?x=<\/script>""#));
+}
+
+#[tokio::test]
+async fn the_docs_endpoints_are_left_out_of_the_spec() {
+    let router = ruse_openapi::swagger::docs("/docs", "/openapi.json");
+    let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
+    assert_eq!(spec.as_value()["paths"], serde_json::json!({}));
+}
+
+#[cfg(feature = "swagger-cdn")]
+#[tokio::test]
+async fn serves_the_page_with_the_cdn_assets() {
+    let router = ruse_openapi::swagger::docs("/docs", "/openapi.json");
+    let (status, headers, body) = send(&router, "/docs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains("cdn.jsdelivr.net/npm/swagger-ui-dist@"));
+    assert!(html.contains("/swagger-ui-bundle.js"));
+    assert!(html.contains("/swagger-ui.css"));
+    assert_eq!(html.matches("integrity=\"sha384-").count(), 2);
+    assert!(html.contains(r#"crossorigin="anonymous""#));
+
+    for asset in ["/docs/swagger-ui.js", "/docs/swagger-ui.css"] {
+        let (status, _, _) = send(&router, asset).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}
