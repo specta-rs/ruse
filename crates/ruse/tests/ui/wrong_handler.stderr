@@ -1,17 +1,17 @@
-error[E0271]: expected `impl Future<Output = Result<Responses<()>, Errors<()>>>` to be a future that resolves to `Result<Responses<(User,)>, Errors<()>>`, but it resolves to `Result<Responses<()>, Errors<()>>`
-  --> tests/ui/wrong_handler.rs:29:22
+error[E0271]: expected `impl Future<Output = Result<Responses<()>, Errors<()>>>` to be a future that resolves to `Result<Responses<(Response<Code<200>, User>,)>, Errors<()>>`, but it resolves to `Result<Responses<()>, Errors<()>>`
+  --> tests/ui/wrong_handler.rs:26:22
    |
-29 |     let _ = ENDPOINT.handle(handler);
-   |                      ^^^^^^ expected `Result<Responses<(User,)>, Errors<()>>`, found `Result<Responses<()>, Errors<()>>`
+26 |     let _ = ENDPOINT.handle(handler);
+   |                      ^^^^^^ expected `Result<Responses<(_,)>, Errors<()>>`, found `Result<Responses<()>, Errors<()>>`
    |
-   = note: expected enum `Result<Responses<(User,)>, Errors<()>>`
+   = note: expected enum `Result<Responses<(Response<ruse::status::Code<200>, User>,)>, Errors<()>>`
               found enum `Result<Responses<()>, Errors<()>>`
 note: required by a bound in `Endpoint::<In, Out, Err>::handle`
   --> src/endpoint.rs
    |
-   | impl<In, Out, Err> Endpoint<In, Out, Err>
+   | impl<In, Out, Err> Endpoint<In, Out, Err> {
 ...
-   |     pub fn handle<F, Fut>(self, handler: F) -> ErasedEndpoint
+   |     pub fn handle<F, Fut, HIn, HOut, HErr>(self, handler: F) -> ErasedEndpoint
 ...
-   |         Fut: Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static,
-   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Endpoint::<In, Out, Err>::handle`
+   |         Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Endpoint::<In, Out, Err>::handle`

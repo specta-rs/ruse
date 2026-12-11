@@ -1,9 +1,12 @@
-use std::marker::PhantomData;
+use std::{any::TypeId, marker::PhantomData};
 
 use serde::de::DeserializeOwned;
 use specta::Type;
 
-use crate::body::{BodyMeta, PayloadMeta};
+use crate::{
+    annotation::Annotations,
+    body::{BodyMeta, PayloadMeta},
+};
 
 /// The runtime metadata of an [`Input`]'s four parts.
 #[derive(Clone, Copy, Debug)]
@@ -39,99 +42,83 @@ impl InputMeta {
 /// The typed parts an endpoint accepts.
 ///
 /// The defaults are "no path parameters, no query, no typed headers and no
-/// payload". Each `const fn` builder method on [`Endpoint`](crate::Endpoint)
-/// fills in one slot, which is why the endpoint and its handler can share one
-/// type alias:
+/// payload". A `()` path, query or headers part is not declared. The payload
+/// defaults to [`NoPayload`] instead, because `()` is a valid JSON payload
+/// (`null`) and the endpoint needs to tell the two apart to reject
+/// annotations on a payload it doesn't have. The endpoint and its handler share
+/// one type alias:
 ///
 /// ```ignore
 /// type GetUserIn = Input<UserPath, (), CommonHeaders>;
 /// ```
 ///
-/// `Input` is a value only so it can carry runtime metadata; users never
-/// construct it.
-pub struct Input<Path = (), Query = (), Headers = (), Payload = ()> {
-    path: Option<BodyMeta>,
-    query: Option<BodyMeta>,
-    headers: Option<BodyMeta>,
-    payload: Option<PayloadMeta>,
+/// `Input` is only ever used as a type; it has no values.
+pub struct Input<Path = (), Query = (), Headers = (), Payload = NoPayload> {
     #[allow(clippy::type_complexity)]
     _marker: PhantomData<fn() -> (Path, Query, Headers, Payload)>,
 }
 
-impl Input<(), (), (), ()> {
-    /// An input with no parts.
-    pub(crate) const EMPTY: Self = Self {
-        path: None,
-        query: None,
-        headers: None,
-        payload: None,
-        _marker: PhantomData,
-    };
+/// The payload of an endpoint that doesn't take one.
+///
+/// This is the default last parameter of [`Input`], and what the handler
+/// receives in [`Request::payload`](crate::Request) for such an endpoint. The
+/// request body is ignored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct NoPayload;
+
+/// An [`Input`]'s payload slot: [`NoPayload`], or a JSON payload type.
+///
+/// Users never implement it by hand.
+#[doc(hidden)]
+pub trait PayloadPart: Send + Sized + 'static {
+    /// The payload's metadata, or `None` for [`NoPayload`].
+    fn meta(annotations: Annotations) -> Option<PayloadMeta>;
+
+    /// Decodes the request body.
+    fn decode(body: &[u8]) -> Result<Self, String>;
 }
 
-impl<P, Q, H, B> Input<P, Q, H, B> {
-    /// The runtime metadata of every part.
-    pub(crate) const fn parts(&self) -> InputMeta {
-        InputMeta {
-            path: self.path,
-            query: self.query,
-            headers: self.headers,
-            payload: self.payload,
-        }
+impl PayloadPart for NoPayload {
+    fn meta(_: Annotations) -> Option<PayloadMeta> {
+        None
+    }
+
+    fn decode(_: &[u8]) -> Result<Self, String> {
+        Ok(Self)
     }
 }
 
-impl<Q, H, B> Input<(), Q, H, B> {
-    /// Sets the path type.
-    pub(crate) const fn with_path<P: Type + 'static>(self) -> Input<P, Q, H, B> {
-        Input {
-            path: Some(BodyMeta::of::<P>()),
-            query: self.query,
-            headers: self.headers,
-            payload: self.payload,
-            _marker: PhantomData,
-        }
+impl<T> PayloadPart for T
+where
+    T: DeserializeOwned + Type + Send + 'static,
+{
+    fn meta(annotations: Annotations) -> Option<PayloadMeta> {
+        Some(PayloadMeta::new::<T>(annotations))
+    }
+
+    fn decode(body: &[u8]) -> Result<Self, String> {
+        crate::codec::from_json(body)
     }
 }
 
-impl<P, H, B> Input<P, (), H, B> {
-    /// Sets the query type.
-    pub(crate) const fn with_query<Q: Type + 'static>(self) -> Input<P, Q, H, B> {
-        Input {
-            path: self.path,
-            query: Some(BodyMeta::of::<Q>()),
-            headers: self.headers,
-            payload: self.payload,
-            _marker: PhantomData,
-        }
-    }
-}
+/// A declared payload type, which [`Endpoint::payload`](crate::Endpoint::payload)
+/// can annotate.
+///
+/// Every JSON payload type is one; [`NoPayload`] isn't. Users never implement
+/// it by hand.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "this endpoint has no payload to annotate",
+    label = "the endpoint's payload is `{Self}`",
+    note = "declare the payload in the endpoint's `Input`, for example `Input<(), (), (), CreateUser>`"
+)]
+pub trait DeclaredPayload {}
 
-impl<P, Q, B> Input<P, Q, (), B> {
-    /// Sets the typed headers.
-    pub(crate) const fn with_headers<H: Type + 'static>(self) -> Input<P, Q, H, B> {
-        Input {
-            path: self.path,
-            query: self.query,
-            headers: Some(BodyMeta::of::<H>()),
-            payload: self.payload,
-            _marker: PhantomData,
-        }
-    }
-}
+impl<T: DeserializeOwned + Type> DeclaredPayload for T {}
 
-impl<P, Q, H> Input<P, Q, H, ()> {
-    /// Sets the payload type and its metadata.
-    #[allow(clippy::large_types_passed_by_value)]
-    pub(crate) const fn with_payload<B>(self, payload: PayloadMeta) -> Input<P, Q, H, B> {
-        Input {
-            path: self.path,
-            query: self.query,
-            headers: self.headers,
-            payload: Some(payload),
-            _marker: PhantomData,
-        }
-    }
+/// `T`'s metadata, or `None` when `T` is `()` and the part isn't declared.
+fn declared<T: Type + 'static>() -> Option<BodyMeta> {
+    (TypeId::of::<T>() != TypeId::of::<()>()).then(BodyMeta::of::<T>)
 }
 
 /// Exposes an [`Input`]'s part types and runtime metadata.
@@ -150,39 +137,36 @@ pub trait InputType {
     /// The decoded headers type.
     type Headers: DeserializeOwned + Send;
     /// The decoded payload type.
-    type Payload: DeserializeOwned + Send;
+    type Payload: PayloadPart;
 
-    /// The runtime metadata of every part.
-    fn metadata(&self) -> InputMeta;
+    /// The runtime metadata of every part, with the payload's annotations.
+    fn metadata(payload: Annotations) -> InputMeta;
 }
 
 impl<P, Q, H, B> InputType for Input<P, Q, H, B>
 where
-    P: DeserializeOwned + Send,
-    Q: DeserializeOwned + Send,
-    H: DeserializeOwned + Send,
-    B: DeserializeOwned + Send,
+    P: DeserializeOwned + Send + Type + 'static,
+    Q: DeserializeOwned + Send + Type + 'static,
+    H: DeserializeOwned + Send + Type + 'static,
+    B: PayloadPart,
 {
     type Path = P;
     type Query = Q;
     type Headers = H;
     type Payload = B;
 
-    fn metadata(&self) -> InputMeta {
-        self.parts()
-    }
-}
-
-impl<Path, Query, Headers, Payload> Copy for Input<Path, Query, Headers, Payload> {}
-
-impl<Path, Query, Headers, Payload> Clone for Input<Path, Query, Headers, Payload> {
-    fn clone(&self) -> Self {
-        *self
+    fn metadata(payload: Annotations) -> InputMeta {
+        InputMeta {
+            path: declared::<P>(),
+            query: declared::<Q>(),
+            headers: declared::<H>(),
+            payload: B::meta(payload),
+        }
     }
 }
 
 impl<Path, Query, Headers, Payload> std::fmt::Debug for Input<Path, Query, Headers, Payload> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.parts().fmt(f)
+        f.debug_struct("Input").finish_non_exhaustive()
     }
 }

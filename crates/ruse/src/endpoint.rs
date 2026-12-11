@@ -1,45 +1,70 @@
 use std::{fmt, future::Future, marker::PhantomData, sync::Arc};
 
-use specta::Type;
-
 use crate::{
+    Reply,
     annotation::{Annotation, Annotations},
-    body::{BodyList, ResponseList},
     handler::{ErasedEndpoint, HandlerAdapter, Request},
-    input::{Input, InputType},
+    input::{DeclaredPayload, Input, InputType},
     method::Method,
     payload::Payload,
-    union::{Errors, Responses},
+    union::ResponseSet,
 };
 
 /// A typed endpoint definition.
 ///
-/// `In` is an [`Input`] carrying the request parts, and `Out`/`Err` are
-/// tuples of response and error body types. An endpoint holds types and
-/// metadata only, never handler code; [`Endpoint::handle`] attaches a handler.
+/// The type parameters declare everything about the endpoint's shape:
 ///
-/// Endpoints are built in `const` values:
+/// - `In` is an [`Input`] carrying the request parts;
+/// - `Out` and `Err` are tuples of [`Response`](crate::Response)
+///   declarations, each one a status, a body and optional typed headers.
+///
+/// The value holds the method, identifier, path and annotations, never
+/// handler code. Builder methods only attach annotations; they never change
+/// the type.
+///
+/// The type parameters come from a `const`'s type or a turbofish. They are
+/// never inferred from the handler passed to [`Endpoint::handle`]:
 ///
 /// ```ignore
-/// pub const GET_USER: Endpoint<GetUserIn, (User,), (UserNotFound,)> =
-///     Endpoint::get("getUser", "/users/:id")
-///         .path::<UserPath>()
-///         .responses((Response::ok::<User>(),))
-///         .errors((Response::of::<UserNotFound>(),));
+/// type CreateUserApi = Endpoint<
+///     Input<(), (), (), CreateUser>,
+///     (response::Created<User, Location>, response::Accepted<Queued>),
+///     (response::Of<ValidationError>,),
+/// >;
+///
+/// // A `const`'s type.
+/// pub const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users");
+///
+/// // A turbofish. A closure handler takes its types from the endpoint.
+/// CreateUserApi::post("createUser", "/users").handle(|req| async { /* .. */ });
+///
+/// // Doesn't compile: the handler can't supply the endpoint's types.
+/// Endpoint::post("createUser", "/users").handle(create_user);
 /// ```
 ///
 /// The path is a route pattern where parameters are written `:name`.
-pub struct Endpoint<In, Out: BodyList = (), Err: BodyList = ()> {
+pub struct Endpoint<In = Input, Out = (), Err = ()> {
     method: Method,
     id: &'static str,
     path: &'static str,
-    input: In,
-    responses: <Out as BodyList>::Responses,
-    errors: <Err as BodyList>::Responses,
     annotations: Annotations,
+    payload: Annotations,
+    responses: Out,
+    errors: Err,
+    _marker: PhantomData<fn() -> In>,
 }
 
-impl Endpoint<Input> {
+// The bounds make a malformed endpoint type, such as `Endpoint<u32>` or
+// `Endpoint<Input, (User,)>`, fail where the endpoint is defined rather than
+// where it's handled. They don't let the handler fill in the endpoint's types:
+// `InputType` can only narrow `In` to `Input<_, _, _, _>`, and `ResponseSet`
+// has an impl per tuple length, so it narrows nothing. See `handle`.
+impl<In, Out, Err> Endpoint<In, Out, Err>
+where
+    In: InputType,
+    Out: ResponseSet,
+    Err: ResponseSet,
+{
     /// Defines a `GET` endpoint.
     pub const fn get(id: &'static str, path: &'static str) -> Self {
         Self::new(Method::Get, id, path)
@@ -80,190 +105,121 @@ impl Endpoint<Input> {
             method,
             id,
             path,
-            input: Input::EMPTY,
-            responses: (),
-            errors: (),
             annotations: Annotations::EMPTY,
+            payload: Annotations::EMPTY,
+            responses: Out::EMPTY,
+            errors: Err::EMPTY,
+            _marker: PhantomData,
         }
-    }
-}
-
-impl<In, Out, Err> Endpoint<In, Out, Err>
-where
-    Out: BodyList,
-    Err: BodyList,
-{
-    /// Replaces the input type, keeping every other field.
-    const fn with_input<NewIn>(self, input: NewIn) -> Endpoint<NewIn, Out, Err>
-    where
-        In: Copy,
-    {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input,
-            responses: self.responses,
-            errors: self.errors,
-            annotations: self.annotations,
-        }
-    }
-
-    /// Replaces the declared responses, keeping every other field.
-    const fn with_responses<NewOut: BodyList>(
-        self,
-        responses: NewOut::Responses,
-    ) -> Endpoint<In, NewOut, Err>
-    where
-        In: Copy,
-    {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input: self.input,
-            responses,
-            errors: self.errors,
-            annotations: self.annotations,
-        }
-    }
-
-    /// Replaces the declared errors, keeping every other field.
-    const fn with_errors<NewErr: BodyList>(
-        self,
-        errors: NewErr::Responses,
-    ) -> Endpoint<In, Out, NewErr>
-    where
-        In: Copy,
-    {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input: self.input,
-            responses: self.responses,
-            errors,
-            annotations: self.annotations,
-        }
-    }
-}
-
-impl<Q, H, B, Out, Err> Endpoint<Input<(), Q, H, B>, Out, Err>
-where
-    Out: BodyList,
-    Err: BodyList,
-{
-    /// Sets the path parameter type.
-    pub const fn path<P: Type + 'static>(self) -> Endpoint<Input<P, Q, H, B>, Out, Err> {
-        let input = self.input.with_path::<P>();
-        self.with_input(input)
-    }
-}
-
-impl<P, H, B, Out, Err> Endpoint<Input<P, (), H, B>, Out, Err>
-where
-    Out: BodyList,
-    Err: BodyList,
-{
-    /// Sets the query parameter type.
-    pub const fn query<Q: Type + 'static>(self) -> Endpoint<Input<P, Q, H, B>, Out, Err> {
-        let input = self.input.with_query::<Q>();
-        self.with_input(input)
-    }
-}
-
-impl<P, Q, B, Out, Err> Endpoint<Input<P, Q, (), B>, Out, Err>
-where
-    Out: BodyList,
-    Err: BodyList,
-{
-    /// Sets the typed request headers.
-    pub const fn headers<H: Type + 'static>(self) -> Endpoint<Input<P, Q, H, B>, Out, Err> {
-        let input = self.input.with_headers::<H>();
-        self.with_input(input)
-    }
-}
-
-impl<P, Q, H, Out, Err> Endpoint<Input<P, Q, H, ()>, Out, Err>
-where
-    Out: BodyList,
-    Err: BodyList,
-{
-    /// Sets the request payload.
-    ///
-    /// Bodyless methods such as `GET` cannot take a payload. That is checked
-    /// when the router is validated, because the method is runtime metadata
-    /// rather than part of the type.
-    #[allow(clippy::large_types_passed_by_value)]
-    pub const fn payload<B: Type + 'static>(
-        self,
-        payload: Payload<B>,
-    ) -> Endpoint<Input<P, Q, H, B>, Out, Err> {
-        let input = self.input.with_payload::<B>(payload.meta());
-        self.with_input(input)
-    }
-}
-
-impl<In, Out, Err> Endpoint<In, Out, Err>
-where
-    In: Copy,
-    Out: BodyList,
-    Err: BodyList,
-{
-    /// Declares the successful responses.
-    ///
-    /// `R` is a tuple of [`Response`](crate::Response) declarations. The endpoint's `Out` type
-    /// becomes the matching tuple of body types.
-    pub const fn responses<R>(self, responses: R) -> Endpoint<In, R::Bodies, Err>
-    where
-        R: ResponseList,
-        R::Bodies: BodyList<Responses = R>,
-    {
-        self.with_responses::<R::Bodies>(responses)
-    }
-
-    /// Declares the errors.
-    ///
-    /// `E` is a tuple of [`Response`](crate::Response) declarations. The endpoint's `Err`
-    /// type becomes the matching tuple of body types.
-    pub const fn errors<E>(self, errors: E) -> Endpoint<In, Out, E::Bodies>
-    where
-        E: ResponseList,
-        E::Bodies: BodyList<Responses = E>,
-    {
-        self.with_errors::<E::Bodies>(errors)
     }
 
     /// Attaches an annotation to the endpoint.
     #[must_use]
-    pub const fn annotate(self, annotation: Annotation) -> Self {
-        Endpoint {
-            method: self.method,
-            id: self.id,
-            path: self.path,
-            input: self.input,
-            responses: self.responses,
-            errors: self.errors,
-            annotations: self.annotations.push(annotation),
-        }
+    pub const fn annotate(mut self, annotation: Annotation) -> Self {
+        self.annotations = self.annotations.push(annotation);
+        self
+    }
+
+    /// Sets the success responses' annotations.
+    ///
+    /// The argument has the endpoint's `Out` type: one `Response` value per
+    /// declaration, in order. Each value's type is inferred from `Out`, so a
+    /// declaration without annotations is just `Response::new()`:
+    ///
+    /// ```ignore
+    /// .responses((
+    ///     Response::new().annotate(OpenAPI::Description("Created")),
+    ///     Response::new(),
+    /// ))
+    /// ```
+    ///
+    /// Calling it again replaces the earlier annotations.
+    #[must_use]
+    pub const fn responses(mut self, responses: Out) -> Self {
+        self.responses = responses;
+        self
+    }
+
+    /// Sets the errors' annotations.
+    ///
+    /// Works like [`Endpoint::responses`], with the endpoint's `Err` type.
+    #[must_use]
+    pub const fn errors(mut self, errors: Err) -> Self {
+        self.errors = errors;
+        self
     }
 }
 
-impl<In, Out, Err> Endpoint<In, Out, Err>
+impl<P, Q, H, B, Out, Err> Endpoint<Input<P, Q, H, B>, Out, Err>
 where
-    In: InputType + 'static,
-    Out: BodyList + 'static,
-    Err: BodyList + 'static,
+    B: DeclaredPayload,
 {
+    /// Attaches the payload's annotations.
+    ///
+    /// The payload type comes from the endpoint's [`Input`], so
+    /// `Payload::new()` needs no type parameter. An endpoint without a
+    /// payload ([`NoPayload`](crate::NoPayload)) has nothing to annotate, so
+    /// this fails to compile.
+    ///
+    /// Bodyless methods such as `GET` cannot take a payload. That is checked
+    /// when the router is validated, because the method is runtime metadata
+    /// rather than part of the type.
+    ///
+    /// Calling it again replaces the earlier annotations.
+    #[must_use]
+    pub const fn payload(mut self, payload: Payload<B>) -> Self {
+        self.payload = payload.annotations();
+        self
+    }
+}
+
+impl<In, Out, Err> Endpoint<In, Out, Err> {
     /// Attaches a handler and erases the endpoint's types.
     ///
     /// The handler must be
-    /// `Fn(Request<In>) -> impl Future<Output = Result<Responses<Out>, Errors<Err>>>`.
+    /// `Fn(Request<In>) -> impl Future<Output = Reply<Out, Err>>`.
     /// Plain async functions and closures both satisfy it.
-    pub fn handle<F, Fut>(self, handler: F) -> ErasedEndpoint
+    ///
+    /// The endpoint's types must already be known, from a `const`'s type or a
+    /// turbofish. They are never inferred from the handler: the handler is
+    /// checked against the endpoint, and a closure takes its argument and
+    /// return types from it.
+    //
+    // CONSTRAINT: type information must only flow from the endpoint to the
+    // handler, never back. `Endpoint::get(..).handle(get_user)` must fail with
+    // "type annotations needed" rather than infer `In`, `Out` and `Err` from
+    // `get_user`'s signature or from a closure's annotations or body.
+    //
+    // A plain `F: Fn(Request<In>) -> Fut` bound can't enforce this, because
+    // selecting `Fn` for a function item unifies `In` with its argument
+    // type. So the handler gets its own type parameters (`HIn`, `HOut`,
+    // `HErr`), and `Specifies` links each one to the endpoint's. `Specifies`
+    // has two impls, `T: Specifies<T>` and `NotInferred<T>: Specifies<T>`:
+    //
+    // - endpoint type known: only the first impl can match, so the handler's
+    //   type is set to it and a closure's signature is deduced from it;
+    // - endpoint type unknown: both impls could match, so rustc won't pick
+    //   one and reports that the endpoint's types are needed.
+    //
+    // Keep every use of the endpoint's `In`, `Out` and `Err` in this
+    // function behind `Specifies`. Bounding them directly (for example
+    // `In: InputType`) is fine, but anything that unifies them with a
+    // handler-side type would reintroduce inference from the handler. The
+    // body uses the handler-side types for decoding, which `Specifies` makes
+    // equal, and reads the response metadata from `self`, whose `Out: ResponseSet`
+    // bound is ambiguous on its own (one impl per tuple length).
+    pub fn handle<F, Fut, HIn, HOut, HErr>(self, handler: F) -> ErasedEndpoint
     where
-        F: Fn(Request<In>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static,
+        Out: ResponseSet,
+        Err: ResponseSet,
+        In: Specifies<HIn>,
+        Out: Specifies<HOut>,
+        Err: Specifies<HErr>,
+        HIn: InputType + 'static,
+        HOut: 'static,
+        HErr: 'static,
+        F: Fn(Request<HIn>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
     {
         ErasedEndpoint::new(
             self.method,
@@ -272,7 +228,7 @@ where
             self.annotations,
             Arc::new(HandlerAdapter {
                 handler,
-                input: self.input.metadata(),
+                input: HIn::metadata(self.payload),
                 responses: self.responses.metas(),
                 errors: self.errors.metas(),
                 _marker: PhantomData,
@@ -281,17 +237,74 @@ where
     }
 }
 
-impl<In, Out, Err> fmt::Debug for Endpoint<In, Out, Err>
-where
-    Out: BodyList,
-    Err: BodyList,
-{
+impl<In, Out: Copy, Err: Copy> Copy for Endpoint<In, Out, Err> {}
+
+impl<In, Out: Copy, Err: Copy> Clone for Endpoint<In, Out, Err> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<In, Out, Err> fmt::Debug for Endpoint<In, Out, Err> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Endpoint")
             .field("method", &self.method)
             .field("id", &self.id)
             .field("path", &self.path)
             .field("annotations", &self.annotations)
+            .field("payload", &self.payload)
             .finish_non_exhaustive()
     }
 }
+
+/// The endpoint's type `Self` fixes the handler's type `T`.
+///
+/// [`Endpoint::handle`] uses it so the endpoint's types are never inferred
+/// from the handler. Users never implement it by hand.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the handler's `{T}` doesn't match the endpoint's `{Self}`",
+    label = "handler doesn't match the endpoint"
+)]
+pub trait Specifies<T> {}
+
+impl<T> Specifies<T> for T {}
+
+impl<T> Specifies<T> for NotInferred<T> {}
+
+/// Exists only to make [`Specifies`] ambiguous when the endpoint's type is
+/// unknown. Seeing it in an error means the endpoint needs its types, from a
+/// `const`'s type or a turbofish such as `Endpoint::<In, Out, Err>::get(..)`.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct NotInferred<T>(PhantomData<T>);
+
+/// Names an endpoint type's parts.
+///
+/// [`RequestOf`] and [`ReplyOf`] use it so a handler can take its types from
+/// an endpoint alias. Users never implement it by hand.
+#[doc(hidden)]
+pub trait EndpointTypes {
+    /// The endpoint's [`Input`].
+    type In;
+    /// The endpoint's success declarations.
+    type Out;
+    /// The endpoint's error declarations.
+    type Err;
+}
+
+impl<In, Out, Err> EndpointTypes for Endpoint<In, Out, Err> {
+    type In = In;
+    type Out = Out;
+    type Err = Err;
+}
+
+/// The [`Request`] a handler for the endpoint type `E` receives.
+///
+/// ```ignore
+/// async fn create_user(req: RequestOf<CreateUserApi>) -> ReplyOf<CreateUserApi> { .. }
+/// ```
+pub type RequestOf<E> = Request<<E as EndpointTypes>::In>;
+
+/// The [`Reply`] a handler for the endpoint type `E` returns.
+pub type ReplyOf<E> = Reply<<E as EndpointTypes>::Out, <E as EndpointTypes>::Err>;

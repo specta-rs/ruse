@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use ruse::{Endpoint, Input, Request, Response, Responses, Result, Router};
+use ruse::{Endpoint, Input, Request, Responses, Result, Router, response};
 use ruse_hyper::{IntoListener, ServeError, serve};
 use serde::Serialize;
 use specta::Type;
@@ -16,18 +16,15 @@ struct Hello {
     message: String,
 }
 
-async fn hello(_request: Request<Input<()>>) -> Result<Responses<(Hello,)>> {
+async fn hello(_request: Request<Input>) -> Result<Responses<(response::Ok<Hello>,)>> {
     Ok(Responses::new(Hello {
         message: "hi".into(),
     }))
 }
 
 fn router() -> Router {
-    Router::new().with(
-        Endpoint::get("hello", "/hello")
-            .responses((Response::ok::<Hello>(),))
-            .handle(hello),
-    )
+    Router::new()
+        .with(Endpoint::<Input, (response::Ok<Hello>,)>::get("hello", "/hello").handle(hello))
 }
 
 async fn round_trip(router: Router, request: &str) -> String {
@@ -89,16 +86,8 @@ async fn serves_404s_and_405s() {
 #[tokio::test]
 async fn rejects_an_invalid_router_before_binding() {
     let router = Router::new()
-        .with(
-            Endpoint::get("hello", "/hello")
-                .responses((Response::ok::<Hello>(),))
-                .handle(hello),
-        )
-        .with(
-            Endpoint::get("hello", "/hello")
-                .responses((Response::ok::<Hello>(),))
-                .handle(hello),
-        );
+        .with(Endpoint::<Input, (response::Ok<Hello>,)>::get("hello", "/hello").handle(hello))
+        .with(Endpoint::<Input, (response::Ok<Hello>,)>::get("hello", "/hello").handle(hello));
 
     let error = serve("127.0.0.1:0", router).await.unwrap_err();
     assert!(matches!(error, ServeError::Validation(_)), "{error}");

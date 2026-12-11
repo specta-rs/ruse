@@ -8,8 +8,8 @@ use std::sync::{
 };
 
 use ruse::{
-    Declared, Endpoint, Errors, HttpStatus, Input, Payload, Request, Response, Responses, Result,
-    Router, StatusCode, WithHeaders,
+    Declared, Endpoint, Errors, HttpStatus, Input, Payload, ReplyOf, Request, Response, Responses,
+    Result, Router, StatusCode, WithHeaders, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -82,53 +82,46 @@ pub struct Unauthorized;
 
 pub type GetUserIn = Input<UserPath, (), CommonHeaders>;
 
-pub const GET_USER: Endpoint<GetUserIn, (User,), (UserNotFound,)> =
-    Endpoint::get("getUser", "/users/:id")
-        .path::<UserPath>()
-        .headers::<CommonHeaders>()
-        .responses((Response::ok::<User>().annotate(OpenAPI::Description("The user")),))
-        .errors((Response::of::<UserNotFound>(),))
-        .annotate(OpenAPI::Summary("Fetch a user by id"))
-        .annotate(OpenAPI::Tags(&["users"]));
+pub type GetUserApi = Endpoint<GetUserIn, (response::Ok<User>,), (response::Of<UserNotFound>,)>;
+
+pub const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
+    .responses((Response::new().annotate(OpenAPI::Description("The user")),))
+    .annotate(OpenAPI::Summary("Fetch a user by id"))
+    .annotate(OpenAPI::Tags(&["users"]));
 
 pub type ListUsersIn = Input<(), ListUsersQuery>;
 
-pub const LIST_USERS: Endpoint<ListUsersIn, (UserPage,)> = Endpoint::get("listUsers", "/users")
-    .query::<ListUsersQuery>()
-    .responses((Response::ok::<UserPage>(),))
-    .annotate(OpenAPI::Tags(&["users"]))
-    .annotate(OpenAPI::Deprecated(false));
+pub const LIST_USERS: Endpoint<ListUsersIn, (response::Ok<UserPage>,)> =
+    Endpoint::get("listUsers", "/users")
+        .annotate(OpenAPI::Tags(&["users"]))
+        .annotate(OpenAPI::Deprecated(false));
 
 pub type CreateUserIn = Input<(), (), (), CreateUser>;
 
-#[allow(clippy::type_complexity)]
-pub const CREATE_USER: Endpoint<
+pub type CreateUserApi = Endpoint<
     CreateUserIn,
-    (WithHeaders<User, Location>, Queued),
-    (ValidationError, Unauthorized),
-> = Endpoint::post("createUser", "/users")
-    .payload(Payload::json::<CreateUser>().annotate(OpenAPI::Description("The new user")))
-    .responses((
-        Response::created::<User>().headers::<Location>(),
-        Response::status::<Queued>(StatusCode::ACCEPTED),
-    ))
-    .errors((
-        Response::of::<ValidationError>(),
-        Response::unauthorized::<Unauthorized>(),
-    ))
+    (
+        response::Created<User, Location>,
+        response::Accepted<Queued>,
+    ),
+    (
+        response::Of<ValidationError>,
+        response::Unauthorized<Unauthorized>,
+    ),
+>;
+
+pub const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
+    .payload(Payload::new().annotate(OpenAPI::Description("The new user")))
     .annotate(OpenAPI::Summary("Create a user"))
     .annotate(OpenAPI::Description(
         "Creates the user immediately, or queues it when busy.",
     ))
     .annotate(OpenAPI::Tags(&["users"]));
 
-pub const DELETE_USER: Endpoint<Input<UserPath>> = Endpoint::delete("deleteUser", "/users/:id")
-    .path::<UserPath>()
-    .annotate(OpenAPI::Exclude(true));
+pub const DELETE_USER: Endpoint<Input<UserPath>> =
+    Endpoint::delete("deleteUser", "/users/:id").annotate(OpenAPI::Exclude(true));
 
-pub async fn get_user(
-    req: Request<GetUserIn>,
-) -> Result<Responses<(User,)>, Errors<(UserNotFound,)>> {
+pub async fn get_user(req: Request<GetUserIn>) -> ReplyOf<GetUserApi> {
     let _request_id: Option<&str> = req.headers.request_id.as_deref();
 
     let user = find_user(req.path.id).declared()?;
@@ -146,7 +139,7 @@ pub fn find_user(id: u32) -> std::result::Result<User, UserNotFound> {
 }
 
 #[allow(clippy::no_effect_underscore_binding)]
-pub async fn list_users(req: Request<ListUsersIn>) -> Result<Responses<(UserPage,)>> {
+pub async fn list_users(req: Request<ListUsersIn>) -> Result<Responses<(response::Ok<UserPage>,)>> {
     let page = req.query.page.unwrap_or(0);
     let _tags: &[String] = &req.query.tag;
 
@@ -161,12 +154,7 @@ pub async fn delete_user(_req: Request<Input<UserPath>>) -> Result<Responses<()>
 }
 
 pub fn inline_endpoint() -> ruse::ErasedEndpoint {
-    Endpoint::get("getUserInline", "/inline/users/:id")
-        .path::<UserPath>()
-        .headers::<CommonHeaders>()
-        .responses((Response::ok::<User>(),))
-        .errors((Response::of::<UserNotFound>(),))
-        .handle(get_user)
+    GetUserApi::get("getUserInline", "/inline/users/:id").handle(get_user)
 }
 
 /// The router `examples/basic` builds.
@@ -177,7 +165,7 @@ pub fn router() -> Router {
         .with(GET_USER.handle(get_user))
         .with(LIST_USERS.handle(list_users))
         .with(DELETE_USER.handle(delete_user))
-        .with(CREATE_USER.handle(move |req: Request<CreateUserIn>| {
+        .with(CREATE_USER.handle(move |req| {
             let next_id = next_id.clone();
             async move {
                 if req.payload.name.is_empty() {

@@ -1,21 +1,11 @@
-error[E0277]: the trait bound `(NotFound,): Contains<Unauthorized, _>` is not satisfied
-  --> tests/ui/undeclared_error.rs:26:21
+error[E0271]: type mismatch resolving `<Response<Code<404>, NotFound> as Declare>::Value == Unauthorized`
+  --> tests/ui/undeclared_error.rs:24:21
    |
-26 |     Err(Errors::new(Unauthorized))
-   |         ----------- ^^^^^^^^^^^^ the trait `Contains<Unauthorized, _>` is not implemented for `(NotFound,)`
+24 |     Err(Errors::new(Unauthorized))
+   |         ----------- ^^^^^^^^^^^^ expected `Unauthorized`, found `NotFound`
    |         |
    |         required by a bound introduced by this call
    |
-   = help: the following other types implement trait `Contains<T, I>`:
-             `(A0,)` implements `Contains<A0, Here>`
-             `(A0, A1)` implements `Contains<A0, Here>`
-             `(A0, A1)` implements `Contains<A1, There<Here>>`
-             `(A0, A1, A2)` implements `Contains<A0, Here>`
-             `(A0, A1, A2)` implements `Contains<A1, There<Here>>`
-             `(A0, A1, A2)` implements `Contains<A2, There<There<Here>>>`
-             `(A0, A1, A2, A3)` implements `Contains<A0, Here>`
-             `(A0, A1, A2, A3)` implements `Contains<A1, There<Here>>`
-           and $N others
 note: required by a bound in `Errors::<L>::new`
   --> src/union/mod.rs
    |

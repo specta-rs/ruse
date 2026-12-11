@@ -12,8 +12,8 @@ use std::{
 };
 
 use ruse::{
-    Declared, Endpoint, ErasedEndpoint, Errors, HttpStatus, Input, Payload, Request, Response,
-    Responses, Result, Router, StatusCode, WithHeaders,
+    Declared, Endpoint, ErasedEndpoint, Errors, HttpStatus, Input, Payload, Reply, ReplyOf,
+    Request, RequestOf, Response, Responses, Router, StatusCode, WithHeaders, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -71,8 +71,8 @@ pub struct Queued {
     job_id: u32,
 }
 
-/// Typed response headers. `.headers::<Location>()` makes the response's body
-/// type `WithHeaders<User, Location>`, so the handler has to supply them.
+/// Typed response headers. `response::Created<User, Location>` takes a
+/// `WithHeaders<User, Location>`, so the handler has to supply them.
 #[derive(Serialize, Type)]
 pub struct Location {
     location: String,
@@ -81,9 +81,9 @@ pub struct Location {
 // ---------------------------------------------------------------------------
 // Error types
 //
-// `HttpStatus` gives a type its default status, which `Response::of::<T>()`
-// uses. An endpoint can set the status itself with a named constructor or
-// `Response::status::<T>(code)`.
+// `HttpStatus` gives a type its default status, which `response::Of<T>`
+// uses. An endpoint can set the status itself with one of the other
+// `response::*` aliases, or with `Response<status::Code<N>, T>`.
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize, Type)]
@@ -111,52 +111,59 @@ pub struct Unauthorized;
 // ---------------------------------------------------------------------------
 // Endpoint definitions
 //
-// `Endpoint<In, Out = (), Err = ()>`:
+// The endpoint's type declares everything:
+//
+//   `Endpoint<In = Input, Out = (), Err = ()>`
 //   - `In` is `Input<Path = (), Query = (), Headers = (), Payload = ()>`;
-//   - `Out` and `Err` are tuples of body types.
-// Each endpoint's input has a type alias, shared by the const and the handler.
+//   - `Out` and `Err` are tuples of response declarations,
+//     `Response<Status, Body, Headers = NoHeaders>`. The aliases in
+//     `ruse::response` name the common statuses, so `response::Created<User,
+//     Location>` is `Response<status::Code<201>, User, Location>`.
+//
+// Builder methods only attach metadata. A type alias per endpoint is shared
+// by the const and its handler. `.handle()` checks the handler against the
+// endpoint's types; it never infers them from the handler.
 // ---------------------------------------------------------------------------
 
 type GetUserIn = Input<UserPath, (), CommonHeaders>;
+type GetUserApi = Endpoint<GetUserIn, (response::Ok<User>,), (response::Of<UserNotFound>,)>;
 
-pub const GET_USER: Endpoint<GetUserIn, (User,), (UserNotFound,)> =
+pub const GET_USER: GetUserApi =
     // The identifier becomes the OpenAPI `operationId`.
     Endpoint::get("getUser", "/users/:id")
-            .path::<UserPath>()
-            .headers::<CommonHeaders>()
-            .responses((Response::ok::<User>().annotate(OpenAPI::Description("The user")),))
-            .errors((Response::of::<UserNotFound>(),)) // 404 from `HttpStatus`
-            .annotate(OpenAPI::Summary("Fetch a user by id"))
-            .annotate(OpenAPI::Tags(&["users"]));
+        // One value per declared response, in order. Each one's type comes from
+        // the endpoint, so a response without annotations is `Response::new()`.
+        .responses((Response::new().annotate(OpenAPI::Description("The user")),))
+        .annotate(OpenAPI::Summary("Fetch a user by id"))
+        .annotate(OpenAPI::Tags(&["users"]));
 
 type ListUsersIn = Input<(), ListUsersQuery>;
 
-/// A GET's input goes in `.query::<Q>()`. `.payload(..)` isn't allowed on
-/// GET, HEAD or OPTIONS.
-pub const LIST_USERS: Endpoint<ListUsersIn, (UserPage,)> = Endpoint::get("listUsers", "/users")
-    .query::<ListUsersQuery>()
-    .responses((Response::ok::<UserPage>(),))
-    .annotate(OpenAPI::Tags(&["users"]))
-    .annotate(OpenAPI::Deprecated(false));
+/// A GET's input goes in the query. A payload isn't allowed on GET, HEAD or
+/// OPTIONS.
+pub const LIST_USERS: Endpoint<ListUsersIn, (response::Ok<UserPage>,)> =
+    Endpoint::get("listUsers", "/users")
+        .annotate(OpenAPI::Tags(&["users"]))
+        .annotate(OpenAPI::Deprecated(false));
 
-type CreateUserIn = Input<(), (), (), CreateUser>;
-
-pub const CREATE_USER: Endpoint<
-    CreateUserIn,
-    (WithHeaders<User, Location>, Queued),
-    (ValidationError, Unauthorized),
-> = Endpoint::post("createUser", "/users")
+type CreateUserApi = Endpoint<
     // JSON body. The request needs `Content-Type: application/json`,
     // otherwise it gets a 415.
-    .payload(Payload::json::<CreateUser>().annotate(OpenAPI::Description("The new user")))
-    .responses((
-        Response::created::<User>().headers::<Location>(),
-        Response::status::<Queued>(StatusCode::ACCEPTED),
-    ))
-    .errors((
-        Response::of::<ValidationError>(),        // 422 from `HttpStatus`
-        Response::unauthorized::<Unauthorized>(), // 401 set by the endpoint
-    ))
+    Input<(), (), (), CreateUser>,
+    (
+        // Typed headers: the handler supplies `WithHeaders(user, location)`.
+        response::Created<User, Location>,
+        response::Accepted<Queued>,
+    ),
+    (
+        response::Of<ValidationError>,        // 422 from `HttpStatus`
+        response::Unauthorized<Unauthorized>, // 401 set by the endpoint
+    ),
+>;
+
+pub const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
+    // `Payload::new()` takes its type from the endpoint's `Input`.
+    .payload(Payload::new().annotate(OpenAPI::Description("The new user")))
     .annotate(OpenAPI::Summary("Create a user"))
     .annotate(OpenAPI::Description(
         "Creates the user immediately, or queues it when busy.",
@@ -164,39 +171,37 @@ pub const CREATE_USER: Endpoint<
     .annotate(OpenAPI::Tags(&["users"]));
 
 /// No responses declared, so this responds `204 No Content`.
-pub const DELETE_USER: Endpoint<Input<UserPath>> = Endpoint::delete("deleteUser", "/users/:id")
-    .path::<UserPath>()
-    .annotate(OpenAPI::Exclude(true)); // routed, but left out of the spec
+pub const DELETE_USER: Endpoint<Input<UserPath>> =
+    Endpoint::delete("deleteUser", "/users/:id").annotate(OpenAPI::Exclude(true)); // routed, but left out of the spec
 
 // Router validation (in `serve`, `generate` and `Router::validate()`) rejects:
 //
-//   Endpoint::get("bad", "/users/:id").path::<ListUsersQuery>()
+//   Endpoint<Input<ListUsersQuery>> at "/users/:id"
 //       -> `:id` doesn't match the fields of `ListUsersQuery`
-//   Endpoint::get("bad", "/users").payload(Payload::json::<CreateUser>())
+//   a GET with `Input<(), (), (), CreateUser>`
 //       -> GET can't take a payload
-//   .responses((Response::ok::<User>(), Response::ok::<UserPage>()))
+//   (response::Ok<User>, response::Ok<UserPage>)
 //       -> status 200 declared twice
-//   .responses((Response::ok::<User>(), Response::created::<User>()))
+//   (response::Ok<User>, response::Created<User>)
 //       -> `User` declared twice
 //   two endpoints with the same identifier, or the same method and path
 
 // ---------------------------------------------------------------------------
 // Handlers
 //
-// `async fn(Request<In>) -> Result<Responses<Out>, Errors<Err>>`
+// `async fn(Request<In>) -> Reply<Out, Err>`, where
+// `Reply<Out, Err> = Result<Responses<Out>, Errors<Err>>`. `RequestOf<E>`
+// and `ReplyOf<E>` read the types off an endpoint alias.
 //
-// `Responses::new` and `Errors::new` only accept types declared on the
-// endpoint, and `.declared()` converts an error so `?` works. Anything else
-// fails `cargo check`, for example:
+// `Responses::new` and `Errors::new` only accept values a declaration takes,
+// and `.declared()` converts an error so `?` works. Anything else fails
+// `cargo check`, for example:
 //
 //   Err(Errors::new(Unauthorized))    // in `get_user`: not declared
 //   Ok(Responses::new(user))          // if `User` were declared twice
-//
-// `ruse::Result<T, E = Errors<()>>` lets handlers with no errors leave out
-// `E`.
 // ---------------------------------------------------------------------------
 
-async fn get_user(req: Request<GetUserIn>) -> Result<Responses<(User,)>, Errors<(UserNotFound,)>> {
+async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
     // Inputs arrive decoded. Invalid input never reaches the handler; it gets
     // a 400 `DecodeError` instead.
     let _request_id: Option<&str> = req.headers.request_id.as_deref();
@@ -205,7 +210,7 @@ async fn get_user(req: Request<GetUserIn>) -> Result<Responses<(User,)>, Errors<
     Ok(Responses::new(user))
 }
 
-fn find_user(id: u32) -> std::result::Result<User, UserNotFound> {
+fn find_user(id: u32) -> Result<User, UserNotFound> {
     match id {
         0 => Err(UserNotFound { id }),
         _ => Ok(User {
@@ -215,7 +220,7 @@ fn find_user(id: u32) -> std::result::Result<User, UserNotFound> {
     }
 }
 
-async fn list_users(req: Request<ListUsersIn>) -> Result<Responses<(UserPage,)>> {
+async fn list_users(req: Request<ListUsersIn>) -> Reply<(response::Ok<UserPage>,)> {
     let page = req.query.page.unwrap_or(0);
     let _tags: &[String] = &req.query.tag;
 
@@ -225,25 +230,40 @@ async fn list_users(req: Request<ListUsersIn>) -> Result<Responses<(UserPage,)>>
     }))
 }
 
-async fn delete_user(_req: Request<Input<UserPath>>) -> Result<Responses<()>> {
+async fn delete_user(_req: Request<Input<UserPath>>) -> Reply {
     Ok(Responses::empty())
 }
 
 // ---------------------------------------------------------------------------
-// Inline definition
+// Inline definitions
 //
 // An endpoint can also be defined and handled in one expression. `.handle()`
-// returns an `ErasedEndpoint`, which is what `Router::with` takes. A handler
-// can serve any endpoint whose types match, so this reuses `get_user`.
+// returns an `ErasedEndpoint`, which is what `Router::with` takes.
+//
+// The endpoint's types come from a turbofish here instead of a `const`'s
+// type. They are never inferred from the handler, so
+// `Endpoint::get(..).handle(get_user)` doesn't compile.
 // ---------------------------------------------------------------------------
 
+/// A handler can serve any endpoint whose types match, so this reuses
+/// `get_user` through the same alias.
 fn inline_endpoint() -> ErasedEndpoint {
-    Endpoint::get("getUserInline", "/inline/users/:id")
-        .path::<UserPath>()
-        .headers::<CommonHeaders>()
-        .responses((Response::ok::<User>(),))
-        .errors((Response::of::<UserNotFound>(),))
+    GetUserApi::get("getUserInline", "/inline/users/:id")
+        .annotate(OpenAPI::Summary("Fetch a user by id, again"))
         .handle(get_user)
+}
+
+/// A closure takes its argument and return types from the endpoint, so it
+/// needs no annotations.
+fn inline_closure_endpoint() -> ErasedEndpoint {
+    Endpoint::<Input, (response::Ok<UserPage>,)>::get("listNobody", "/inline/users").handle(
+        |_req| async {
+            Ok(Responses::new(UserPage {
+                users: vec![],
+                next_page: None,
+            }))
+        },
+    )
 }
 
 #[tokio::main]
@@ -255,7 +275,8 @@ async fn main() {
         .with(GET_USER.handle(get_user))
         .with(LIST_USERS.handle(list_users))
         .with(DELETE_USER.handle(delete_user))
-        .with(CREATE_USER.handle(move |req: Request<CreateUserIn>| {
+        // The const's type supplies the closure's types.
+        .with(CREATE_USER.handle(move |req| {
             let next_id = next_id.clone();
             async move {
                 if req.payload.name.is_empty() {
@@ -275,7 +296,8 @@ async fn main() {
                 Ok(Responses::new(WithHeaders(user, location)))
             }
         }))
-        .with(inline_endpoint());
+        .with(inline_endpoint())
+        .with(inline_closure_endpoint());
 
     // Validates the router and generates the spec from the definitions above.
     let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();

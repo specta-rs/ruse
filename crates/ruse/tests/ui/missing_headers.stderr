@@ -1,0 +1,19 @@
+error[E0271]: type mismatch resolving `<Response<Code<201>, User, Location> as Declare>::Value == User`
+  --> tests/ui/missing_headers.rs:29:23
+   |
+29 |     Ok(Responses::new(User { id: 1 }))
+   |        -------------- ^^^^^^^^^^^^^^ expected `User`, found `WithHeaders<User, Location>`
+   |        |
+   |        required by a bound introduced by this call
+   |
+   = note: expected struct `User`
+              found struct `WithHeaders<User, Location>`
+note: required by a bound in `Responses::<L>::new`
+  --> src/union/mod.rs
+   |
+   | impl<L> Responses<L> {
+...
+   |     pub fn new<T, I>(value: T) -> Self
+...
+   |         L: Contains<T, I>,
+   |            ^^^^^^^^^^^^^^ required by this bound in `Responses::<L>::new`

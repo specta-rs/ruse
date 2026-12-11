@@ -14,13 +14,6 @@
 /// The largest tuple Ruse supports.
 const MAX: usize = 16;
 
-fn params(n: usize) -> String {
-    (0..n)
-        .map(|i| format!("A{i}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// A tuple with a trailing comma when it only has one element.
 fn tuple(items: &[String]) -> String {
     if items.len() == 1 {
@@ -32,14 +25,6 @@ fn tuple(items: &[String]) -> String {
 
 fn plain_tuple(n: usize) -> String {
     tuple(&(0..n).map(|i| format!("A{i}")).collect::<Vec<_>>())
-}
-
-fn response_tuple(n: usize) -> String {
-    tuple(
-        &(0..n)
-            .map(|i| format!("Response<A{i}>"))
-            .collect::<Vec<_>>(),
-    )
 }
 
 /// `Here` for position 0, `Pos<n>` for position n, and so on.
@@ -76,9 +61,9 @@ fn generate() -> String {
 
     let imports = [
         "use crate::{",
-        "    body::{BodyList, ResponseList, ResponseMeta},",
-        "    response::Response,",
-        "    union::{Contains, Here, There},",
+        "    body::ResponseMeta,",
+        "    response::Declare,",
+        "    union::{Contains, Here, ResponseSet, There},",
         "};",
         "",
     ];
@@ -102,18 +87,15 @@ fn generate() -> String {
     out.push('\n');
 
     for n in 1..=MAX {
-        let params = params(n);
-        let tuple = plain_tuple(n);
-        let responses = response_tuple(n);
+        let ty = plain_tuple(n);
+        let bounded = (0..n)
+            .map(|i| format!("A{i}: Declare"))
+            .collect::<Vec<_>>()
+            .join(", ");
 
-        out.push_str(&format!("impl<{params}> BodyList for {tuple} {{\n"));
-        out.push_str(&format!("    type Responses = {responses};\n"));
-        out.push_str("}\n\n");
-
-        out.push_str(&format!(
-            "impl<{params}> ResponseList for {responses} {{\n"
-        ));
-        out.push_str(&format!("    type Bodies = {tuple};\n\n"));
+        out.push_str(&format!("impl<{bounded}> ResponseSet for {ty} {{\n"));
+        let empty = (0..n).map(|i| format!("A{i}::EMPTY")).collect::<Vec<_>>();
+        out.push_str(&format!("    const EMPTY: Self = {};\n\n", tuple(&empty)));
         out.push_str("    fn metas(&self) -> Vec<ResponseMeta> {\n");
         out.push_str("        vec![");
         for i in 0..n {
@@ -128,7 +110,7 @@ fn generate() -> String {
             // One line each: rustfmt would expand the nested position markers
             // and the tuple over several lines.
             out.push_str(&format!(
-                "#[rustfmt::skip]\nimpl<{params}> Contains<A{position}, {}> for {tuple} {{}}\n\n",
+                "#[rustfmt::skip]\nimpl<{bounded}> Contains<A{position}::Value, {}> for {ty} {{}}\n\n",
                 marker(position)
             ));
         }

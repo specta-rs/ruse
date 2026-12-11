@@ -1,0 +1,43 @@
+error[E0283]: type annotations needed
+  --> tests/ui/infer_from_handler.rs:16:13
+   |
+16 |     let _ = Endpoint::get("getUser", "/users").handle(handler);
+   |             ^^^^^^^^^^^^^                      ------ required by a bound introduced by this call
+   |             |
+   |             cannot infer type of the type parameter `In` declared on the struct `Endpoint`
+   |
+   = note: the type must implement `ruse::InputType`
+help: the trait `ruse::InputType` is implemented for `Input<P, Q, H, B>`
+  --> src/input.rs
+   |
+   | / impl<P, Q, H, B> InputType for Input<P, Q, H, B>
+   | | where
+   | |     P: DeserializeOwned + Send + Type + 'static,
+   | |     Q: DeserializeOwned + Send + Type + 'static,
+   | |     H: DeserializeOwned + Send + Type + 'static,
+   | |     B: PayloadPart,
+   | |___________________^
+   = note: the type must also implement `ruse::Specifies<Input>`
+note: required by a bound in `Endpoint::<In, Out, Err>::get`
+  --> src/endpoint.rs
+   |
+   | impl<In, Out, Err> Endpoint<In, Out, Err>
+   | where
+   |     In: InputType,
+   |         ^^^^^^^^^ required by this bound in `Endpoint::<In, Out, Err>::get`
+...
+   |     pub const fn get(id: &'static str, path: &'static str) -> Self {
+   |
+note: required by a bound in `Endpoint::<In, Out, Err>::handle`
+  --> src/endpoint.rs
+   |
+   | impl<In, Out, Err> Endpoint<In, Out, Err> {
+...
+   |     pub fn handle<F, Fut, HIn, HOut, HErr>(self, handler: F) -> ErasedEndpoint
+...
+   |         In: Specifies<HIn>,
+   |             ^^^^^^^^^^^^^^ required by this bound in `Endpoint::<In, Out, Err>::handle`
+help: consider specifying the generic arguments
+   |
+16 |     let _ = Endpoint::<In, Out, Err>::get("getUser", "/users").handle(handler);
+   |                     ++++++++++++++++

@@ -2,8 +2,9 @@
 
 use http::{HeaderMap, Request as HttpRequest, StatusCode};
 use ruse::{
-    DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Input, Payload, Request, Response,
-    Responses, Result, Router, WithHeaders,
+    Annotation, Bytes, DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Input, Payload,
+    ReplyOf, Request, RequestOf, Response, Responses, Result, Router, WithHeaders, response,
+    status,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -91,61 +92,59 @@ struct Unauthorized;
 
 type GetUserIn = Input<UserPath, (), RequestHeaders>;
 
-const GET_USER: Endpoint<GetUserIn, (User,), (NotFound,)> = Endpoint::get("getUser", "/users/:id")
-    .path::<UserPath>()
-    .headers::<RequestHeaders>()
-    .responses((Response::ok::<User>(),))
-    .errors((Response::of::<NotFound>(),));
+const GET_USER: Endpoint<GetUserIn, (response::Ok<User>,), (response::Of<NotFound>,)> =
+    Endpoint::get("getUser", "/users/:id");
 
 type ListUsersIn = Input<(), ListQuery>;
 
-const LIST_USERS: Endpoint<ListUsersIn, (UserPage,)> = Endpoint::get("listUsers", "/users")
-    .query::<ListQuery>()
-    .responses((Response::ok::<UserPage>(),));
+const LIST_USERS: Endpoint<ListUsersIn, (response::Ok<UserPage>,)> =
+    Endpoint::get("listUsers", "/users");
 
-type CreateUserIn = Input<(), (), (), CreateUser>;
+type CreateUserApi = Endpoint<
+    Input<(), (), (), CreateUser>,
+    (
+        response::Created<User, Location>,
+        response::Accepted<Queued>,
+    ),
+    (
+        response::Of<ValidationError>,
+        response::Unauthorized<Unauthorized>,
+    ),
+>;
 
-type CreateUserOut = (WithHeaders<User, Location>, Queued);
+const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users");
 
-const CREATE_USER: Endpoint<CreateUserIn, CreateUserOut, (ValidationError, Unauthorized)> =
-    Endpoint::post("createUser", "/users")
-        .payload(Payload::json::<CreateUser>())
-        .responses((
-            Response::created::<User>().headers::<Location>(),
-            Response::accepted::<Queued>(),
-        ))
-        .errors((
-            Response::of::<ValidationError>(),
-            Response::unauthorized::<Unauthorized>(),
-        ));
-
-const DELETE_USER: Endpoint<Input<UserPath>> =
-    Endpoint::delete("deleteUser", "/users/:id").path::<UserPath>();
+const DELETE_USER: Endpoint<Input<UserPath>> = Endpoint::delete("deleteUser", "/users/:id");
 
 type CountIn = Input<(), (), CountHeaders>;
 
-const COUNT: Endpoint<CountIn, (Count,)> = Endpoint::get("count", "/count")
-    .headers::<CountHeaders>()
-    .responses((Response::ok::<Count>(),));
+const COUNT: Endpoint<CountIn, (response::Ok<Count>,)> = Endpoint::get("count", "/count");
 
-const EMPTY: Endpoint<Input<()>, ((),)> =
-    Endpoint::get("empty", "/empty").responses((Response::ok::<()>(),));
+const EMPTY: Endpoint<Input, (response::Ok,)> = Endpoint::get("empty", "/empty");
 
-const PROTECTED: Endpoint<Input<()>, (), (Unauthorized,)> =
-    Endpoint::post("protected", "/protected").errors((Response::unauthorized::<Unauthorized>(),));
+const PROTECTED: Endpoint<Input, (), (response::Unauthorized<Unauthorized>,)> =
+    Endpoint::post("protected", "/protected");
 
-const TEAPOT: Endpoint<Input<()>, (Teapot,)> = Endpoint::get("teapot", "/teapot")
-    .responses((Response::status::<Teapot>(StatusCode::IM_A_TEAPOT),));
+/// A status type, which `cargo check` validates, unlike `status::Code<N>`.
+struct ImATeapot;
 
-const NO_CONTENT_BODY: Endpoint<Input<()>, (User,)> =
-    Endpoint::get("noContentBody", "/no-content").responses((Response::no_content::<User>(),));
+impl status::Status for ImATeapot {
+    const CODE: StatusCode = StatusCode::IM_A_TEAPOT;
+}
 
-const BYTES: Endpoint<Input<()>, (String,)> = Endpoint::get("bytes", "/bytes").responses((
-    Response::bytes::<String>(StatusCode::OK, "text/plain; charset=utf-8")
-        .header("cache-control", "public, max-age=60"),
-));
+const BYTES: Endpoint<Input, (response::Ok<Bytes<String>>,)> = Endpoint::get("bytes", "/bytes")
+    .responses((Response::new()
+        .content_type("text/plain; charset=utf-8")
+        .header("cache-control", "public, max-age=60"),));
 
-async fn get_user(req: Request<GetUserIn>) -> Result<Responses<(User,)>, Errors<(NotFound,)>> {
+const TEAPOT: Endpoint<Input, (Response<ImATeapot, Teapot>,)> = Endpoint::get("teapot", "/teapot");
+
+const NO_CONTENT_BODY: Endpoint<Input, (response::NoContent<User>,)> =
+    Endpoint::get("noContentBody", "/no-content");
+
+async fn get_user(
+    req: Request<GetUserIn>,
+) -> Result<Responses<(response::Ok<User>,)>, Errors<(response::Of<NotFound>,)>> {
     if req.path.id == 0 {
         return Err(Errors::new(NotFound { id: 0 }));
     }
@@ -155,7 +154,7 @@ async fn get_user(req: Request<GetUserIn>) -> Result<Responses<(User,)>, Errors<
     }))
 }
 
-async fn list_users(req: Request<ListUsersIn>) -> Result<Responses<(UserPage,)>> {
+async fn list_users(req: Request<ListUsersIn>) -> Result<Responses<(response::Ok<UserPage>,)>> {
     Ok(Responses::new(UserPage {
         page: req.query.page.unwrap_or(0),
         tags: req.query.tag,
@@ -163,9 +162,7 @@ async fn list_users(req: Request<ListUsersIn>) -> Result<Responses<(UserPage,)>>
 }
 
 #[allow(clippy::unnecessary_wraps)]
-async fn create_user(
-    req: Request<CreateUserIn>,
-) -> Result<Responses<CreateUserOut>, Errors<(ValidationError, Unauthorized)>> {
+async fn create_user(req: RequestOf<CreateUserApi>) -> ReplyOf<CreateUserApi> {
     match req.payload.name.as_str() {
         "" => Err(Errors::new(ValidationError {
             message: "name is required".into(),
@@ -188,35 +185,37 @@ async fn delete_user(_req: Request<Input<UserPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn count(req: Request<CountIn>) -> Result<Responses<(Count,)>> {
+async fn count(req: Request<CountIn>) -> Result<Responses<(response::Ok<Count>,)>> {
     Ok(Responses::new(Count {
         count: req.headers.count,
     }))
 }
 
-async fn empty(_req: Request<Input<()>>) -> Result<Responses<((),)>> {
+async fn empty(_req: Request<Input>) -> Result<Responses<(response::Ok,)>> {
     Ok(Responses::new(()))
 }
 
-async fn protected(_req: Request<Input<()>>) -> Result<Responses<()>, Errors<(Unauthorized,)>> {
+async fn protected(
+    _req: Request<Input>,
+) -> Result<Responses<()>, Errors<(response::Unauthorized<Unauthorized>,)>> {
     Err(Errors::new(Unauthorized))
 }
 
-async fn teapot(_req: Request<Input<()>>) -> Result<Responses<(Teapot,)>> {
+async fn teapot(_req: Request<Input>) -> Result<Responses<(Response<ImATeapot, Teapot>,)>> {
     Ok(Responses::new(Teapot {
         message: "short and stout".into(),
     }))
 }
 
-async fn no_content_body(_req: Request<Input<()>>) -> Result<Responses<(User,)>> {
+async fn no_content_body(_req: Request<Input>) -> Result<Responses<(response::NoContent<User>,)>> {
     Ok(Responses::new(User {
         id: 1,
         name: "ignored".into(),
     }))
 }
 
-async fn bytes(_req: Request<Input<()>>) -> Result<Responses<(String,)>> {
-    Ok(Responses::new(String::from("hello")))
+async fn bytes(_req: Request<Input>) -> Result<Responses<(response::Ok<Bytes<String>>,)>> {
+    Ok(Responses::new(Bytes(String::from("hello"))))
 }
 
 fn router() -> Router {
@@ -525,20 +524,20 @@ async fn encodes_the_second_declared_error() {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 
-async fn noop(_req: Request<Input<()>>) -> Result<Responses<()>> {
+async fn noop(_req: Request<Input>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 #[tokio::test]
 async fn every_method_constructor_routes_its_method() {
     let router = Router::new()
-        .with(Endpoint::get("mGet", "/m/get").handle(noop))
-        .with(Endpoint::post("mPost", "/m/post").handle(noop))
-        .with(Endpoint::put("mPut", "/m/put").handle(noop))
-        .with(Endpoint::patch("mPatch", "/m/patch").handle(noop))
-        .with(Endpoint::delete("mDelete", "/m/delete").handle(noop))
-        .with(Endpoint::head("mHead", "/m/head").handle(noop))
-        .with(Endpoint::options("mOptions", "/m/options").handle(noop));
+        .with(Endpoint::<Input>::get("mGet", "/m/get").handle(noop))
+        .with(Endpoint::<Input>::post("mPost", "/m/post").handle(noop))
+        .with(Endpoint::<Input>::put("mPut", "/m/put").handle(noop))
+        .with(Endpoint::<Input>::patch("mPatch", "/m/patch").handle(noop))
+        .with(Endpoint::<Input>::delete("mDelete", "/m/delete").handle(noop))
+        .with(Endpoint::<Input>::head("mHead", "/m/head").handle(noop))
+        .with(Endpoint::<Input>::options("mOptions", "/m/options").handle(noop));
 
     for (method, path) in [
         ("GET", "/m/get"),
@@ -575,16 +574,10 @@ async fn encodes_a_byte_response_verbatim() {
 
 #[tokio::test]
 async fn merged_routers_serve_both_sides() {
-    let left = Router::new().with(
-        Endpoint::get("left", "/left")
-            .responses((Response::ok::<()>(),))
-            .handle(empty),
-    );
-    let right = Router::new().with(
-        Endpoint::get("right", "/right")
-            .responses((Response::ok::<()>(),))
-            .handle(empty),
-    );
+    let left =
+        Router::new().with(Endpoint::<Input, (response::Ok,)>::get("left", "/left").handle(empty));
+    let right = Router::new()
+        .with(Endpoint::<Input, (response::Ok,)>::get("right", "/right").handle(empty));
     let router = left.merge(right);
 
     for path in ["/left", "/right"] {
@@ -596,4 +589,91 @@ async fn merged_routers_serve_both_sides() {
 #[tokio::test]
 async fn valid_router_validates() {
     router().validate().unwrap();
+}
+
+/// The key for the annotations these tests attach.
+struct Note;
+
+#[tokio::test]
+async fn a_turbofish_types_an_inline_closure() {
+    let router = Router::new().with(
+        Endpoint::<Input<UserPath>, (response::Ok<User>,), (response::Of<NotFound>,)>::get(
+            "closure",
+            "/closure/:id",
+        )
+        .handle(|req| async move {
+            match req.path.id {
+                0 => Err(Errors::new(NotFound { id: 0 })),
+                id => Ok(Responses::new(User {
+                    id,
+                    name: "closure".into(),
+                })),
+            }
+        }),
+    );
+
+    let reply = send(&router, "GET", "/closure/7", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(json::<User>(&reply).id, 7);
+
+    let reply = send(&router, "GET", "/closure/0", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn response_and_payload_annotations_reach_the_metadata() {
+    const ANNOTATED: CreateUserApi = Endpoint::post("annotated", "/annotated")
+        .payload(Payload::new().annotate(Annotation::str::<Note>("payload")))
+        .responses((
+            Response::new().annotate(Annotation::str::<Note>("created")),
+            Response::new(),
+        ))
+        .errors((
+            Response::new().annotate(Annotation::str::<Note>("invalid")),
+            Response::new(),
+        ))
+        .annotate(Annotation::str::<Note>("endpoint"));
+
+    let endpoint = ANNOTATED.handle(create_user);
+    let note =
+        |annotations: ruse::Annotations| annotations.get::<Note>().and_then(Annotation::as_str);
+
+    assert_eq!(note(endpoint.annotations()), Some("endpoint"));
+    assert_eq!(
+        note(endpoint.input().payload().unwrap().annotations()),
+        Some("payload")
+    );
+    assert_eq!(note(endpoint.responses()[0].annotations()), Some("created"));
+    assert_eq!(note(endpoint.responses()[1].annotations()), None);
+    assert_eq!(note(endpoint.errors()[0].annotations()), Some("invalid"));
+    assert_eq!(note(endpoint.errors()[1].annotations()), None);
+}
+
+#[test]
+fn metadata_comes_from_the_types() {
+    let endpoint = CREATE_USER.handle(create_user);
+
+    let input = endpoint.input();
+    assert!(input.path().is_none());
+    assert!(input.query().is_none());
+    assert!(input.headers().is_none());
+    assert!(input.payload().is_some());
+
+    let statuses = |metas: &[ruse::ResponseMeta]| {
+        metas
+            .iter()
+            .map(|meta| (meta.status(), meta.headers().is_some()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        statuses(endpoint.responses()),
+        [(StatusCode::CREATED, true), (StatusCode::ACCEPTED, false)]
+    );
+    assert_eq!(
+        statuses(endpoint.errors()),
+        [
+            (StatusCode::UNPROCESSABLE_ENTITY, false),
+            (StatusCode::UNAUTHORIZED, false)
+        ]
+    );
 }

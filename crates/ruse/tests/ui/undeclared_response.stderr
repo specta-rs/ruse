@@ -1,21 +1,11 @@
-error[E0277]: the trait bound `(User,): Contains<Other, _>` is not satisfied
-  --> tests/ui/undeclared_response.rs:25:23
+error[E0271]: type mismatch resolving `<Response<Code<200>, User> as Declare>::Value == Other`
+  --> tests/ui/undeclared_response.rs:22:23
    |
-25 |     Ok(Responses::new(Other))
-   |        -------------- ^^^^^ the trait `Contains<Other, _>` is not implemented for `(User,)`
+22 |     Ok(Responses::new(Other))
+   |        -------------- ^^^^^ expected `Other`, found `User`
    |        |
    |        required by a bound introduced by this call
    |
-   = help: the following other types implement trait `Contains<T, I>`:
-             `(A0,)` implements `Contains<A0, Here>`
-             `(A0, A1)` implements `Contains<A0, Here>`
-             `(A0, A1)` implements `Contains<A1, There<Here>>`
-             `(A0, A1, A2)` implements `Contains<A0, Here>`
-             `(A0, A1, A2)` implements `Contains<A1, There<Here>>`
-             `(A0, A1, A2)` implements `Contains<A2, There<There<Here>>>`
-             `(A0, A1, A2, A3)` implements `Contains<A0, Here>`
-             `(A0, A1, A2, A3)` implements `Contains<A1, There<Here>>`
-           and $N others
 note: required by a bound in `Responses::<L>::new`
   --> src/union/mod.rs
    |

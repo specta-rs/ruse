@@ -38,7 +38,7 @@
 
 use std::borrow::Cow;
 
-use ruse::{Endpoint, ErasedEndpoint, Input, Request, Response, Responses, Router, StatusCode};
+use ruse::{Bytes, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, response};
 
 use crate::OpenAPI;
 use serde_json::{Map, Value};
@@ -246,27 +246,30 @@ impl AsRef<[u8]> for Asset {
     }
 }
 
+/// An endpoint serving one [`Asset`].
+type AssetApi = Endpoint<Input, (response::Ok<Bytes<Asset>>,)>;
+
 fn html_endpoint(id: &'static str, path: &'static str, html: Asset) -> ErasedEndpoint {
-    Endpoint::get(id, path)
+    AssetApi::get(id, path)
         .annotate(OpenAPI::Exclude(true))
-        .responses((Response::bytes::<Asset>(StatusCode::OK, HTML_CONTENT_TYPE)
+        .responses((Response::new()
+            .content_type(HTML_CONTENT_TYPE)
             .header("cache-control", "no-cache"),))
-        .handle(move |_request: Request<Input<()>>| {
+        .handle(move |_request| {
             let html = html.clone();
-            async move { Ok(Responses::new(html)) }
+            async move { Ok(Responses::new(Bytes(html))) }
         })
 }
 
 #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
 fn script_endpoint(id: &'static str, path: &'static str) -> ErasedEndpoint {
-    Endpoint::get(id, path)
+    AssetApi::get(id, path)
         .annotate(OpenAPI::Exclude(true))
-        .responses((
-            Response::bytes::<Asset>(StatusCode::OK, JAVASCRIPT_CONTENT_TYPE)
-                .header("cache-control", "public, max-age=31536000, immutable"),
-        ))
-        .handle(move |_request: Request<Input<()>>| async move {
-            Ok(Responses::new(Asset(Cow::Borrowed(STANDALONE))))
+        .responses((Response::new()
+            .content_type(JAVASCRIPT_CONTENT_TYPE)
+            .header("cache-control", "public, max-age=31536000, immutable"),))
+        .handle(move |_request| async move {
+            Ok(Responses::new(Bytes(Asset(Cow::Borrowed(STANDALONE)))))
         })
 }
 

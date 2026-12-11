@@ -29,91 +29,125 @@ docs UIs, tracing, Workers) is in [`PLAN-NEXT.md`](./PLAN-NEXT.md).
 
 ### Endpoint definitions
 
-An endpoint is a `const` built with `const fn` builder calls. It holds types
-and metadata only, no handler code:
+An endpoint's type declares everything about its shape. Its value holds the
+method, identifier, path and annotations, never types or handler code:
 
 ```rust
 type GetUserIn = Input<UserPath, (), CommonHeaders>;
+type GetUserApi = Endpoint<GetUserIn, (response::Ok<User>,), (response::Of<UserNotFound>,)>;
 
-pub const GET_USER: Endpoint<GetUserIn, (User,), (UserNotFound,)> =
-    Endpoint::get("getUser", "/users/:id")
-        .path::<UserPath>()
-        .headers::<CommonHeaders>()
-        .responses((Response::ok::<User>(),))
-        .errors((Response::of::<UserNotFound>(),))
-        .annotate(OpenAPI::Summary("Fetch a user by id"));
+pub const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
+    .responses((Response::new().annotate(OpenAPI::Description("The user")),))
+    .annotate(OpenAPI::Summary("Fetch a user by id"));
 ```
 
-- **Type shape:** `Endpoint<In, Out = (), Err = ()>`.
-  - `Input<Path = (), Query = (), Headers = (), Payload = ()>` collects the
-    request parts.
-  - `Out` and `Err` are tuples of body types, up to 16 each.
-  - Each endpoint's `Input` gets a type alias, which the const and the handler
-    share.
+- **Type shape:** `Endpoint<In = Input, Out = (), Err = ()>`.
+  - `Input<Path = (), Query = (), Headers = (), Payload = NoPayload>` collects
+    the request parts. A `()` path, query or headers part isn't declared. The
+    payload's default is `NoPayload` instead, because `()` is a valid JSON
+    payload, and `.payload(..)` must fail to compile when there's nothing to
+    annotate.
+  - `Out` and `Err` are tuples of response declarations, up to 16 each.
+  - Each endpoint gets a type alias, which the const and the handler share.
+- **One way to declare types.** The endpoint's type parameters are the only
+  place types are declared. Builder calls only attach metadata. The
+  parameters come from:
+  - a `const`'s type annotation;
+  - a turbofish, `Endpoint::<In, Out, Err>::get(..)` or `GetUserApi::get(..)`.
+
+  The constructors require `In: InputType` and `Out, Err: ResponseSet`, so a
+  malformed endpoint type such as `Endpoint<Input, (User,)>` fails where it's
+  defined.
+
+  They are never inferred from the handler: `.handle(f)` checks `f` against
+  the endpoint, and a closure takes its argument and return types from it.
+  `Endpoint::get(..).handle(get_user)` is a "type annotations needed" error.
 - **Constructors:** `Endpoint::{get, post, put, patch, delete, head, options}`
   take an identifier and a path. The identifier is required, becomes the
   OpenAPI `operationId`, and must be unique within a router. Path parameters
   are written `:name`.
-- **Request parts:** `.path::<P>()`, `.query::<Q>()`, `.headers::<H>()` and
-  `.payload(Payload::json::<B>())`.
-  - Each call changes the corresponding `Input` type parameter.
+- **Request parts:**
   - Path, query and header types are flat structs that implement
     `Deserialize` and `specta::Type`. `Option<T>` makes a field optional, and in
     a query `Vec<T>` accepts a repeated key.
   - Header names are matched lowercase.
   - Payload types implement `Deserialize` and `specta::Type`.
-- **Bodyless methods** (`GET`, `HEAD`, `OPTIONS`) can't take `.payload(..)`;
-  their input goes in `.query::<Q>()`. On the wire this is what Effect does:
-  the input comes from the query string and is documented as query parameters.
-- **Responses and errors** use one vocabulary:
-  - `Response::of::<T>()` takes its status from `T: HttpStatus`;
-  - `Response::{ok, created, accepted, no_content, bad_request, unauthorized,
-    forbidden, not_found, conflict, unprocessable, internal_error}::<T>()` set
-    the status explicitly;
-  - `Response::status::<T>(StatusCode)` sets any other status;
-  - `.headers::<H>()` on any of these makes the body type `WithHeaders<T, H>`,
-    so the handler has to supply the headers. `H` is a flat struct
-    implementing `Serialize` and `specta::Type`.
+- **Bodyless methods** (`GET`, `HEAD`, `OPTIONS`) can't take a payload;
+  their input goes in the query. On the wire this is what Effect does: the
+  input comes from the query string and is documented as query parameters.
+- **Responses and errors** use one vocabulary,
+  `Response<Status, Body = (), Headers = NoHeaders>`:
+  - `status::Code<N>` is a literal status; `status::Of` takes it from
+    `Body: HttpStatus`; any type implementing `status::Status` (`const CODE:
+    StatusCode`) names a custom one. `cargo check` validates a `Status` impl,
+    but only `cargo build` validates `Code<N>`'s range;
+  - the aliases in `ruse::response` name the common ones: `Of`, `Ok`,
+    `Created`, `Accepted`, `NoContent`, `BadRequest`, `Unauthorized`,
+    `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity` and
+    `InternalServerError`. `response::Created<User, Location>` is
+    `Response<status::Code<201>, User, Location>`;
+  - with headers, the handler supplies `WithHeaders<Body, Headers>`. `Headers`
+    is a flat struct implementing `Serialize` and `specta::Type`.
 
-  Body types implement `Serialize` and `specta::Type`.
+  Body types implement `Serialize` and `specta::Type` and are sent as JSON.
+  `Bytes<A>` is the exception: `A: AsRef<[u8]> + specta::Type` is sent as-is,
+  with the content type set on the declaration's value
+  (`Response::new().content_type("text/html")`), and the handler returns
+  `Bytes(value)`.
+- **Fixed response headers:** `Response::new().header(name, value)` adds a
+  header with a static value, up to 16 per response.
 - **Status defaults:** `trait HttpStatus { const STATUS: StatusCode; }` is a
-  plain trait users implement. `Response::of::<T>()` requires it. An endpoint
-  with no `.responses(..)` responds `204 No Content`.
-- **Annotations:** `.annotate(annotation)` works on endpoints, payloads and
-  responses.
+  plain trait users implement. `response::Of<T>` requires it. An endpoint
+  with no responses responds `204 No Content`.
+- **Annotations:** `.annotate(annotation)` works on endpoints, `Payload`s
+  and `Response`s.
+  - `.payload(Payload::new().annotate(..))` annotates the declared payload,
+    and doesn't compile for an endpoint without one.
+  - `.responses((..))` and `.errors((..))` take a value of the endpoint's
+    `Out` and `Err` types: one `Response` per declaration, in order, each
+    carrying its annotations. The element types are inferred, so a declaration
+    without annotations is `Response::new()`. A tuple that doesn't match the
+    declarations fails to compile. They set the tuple rather than add to it,
+    because a `const fn` can't update one element of a generic tuple.
   - `ruse::Annotation` is a small `Copy` struct: a key's `TypeId` and a
     value. It's built with `const fn` constructors:
     `Annotation::str::<K>(&'static str)`, `Annotation::bool::<K>(bool)` and
     `Annotation::strs::<K>(&'static [&'static str])`.
   - `Annotations::get::<K>()` reads a value back.
-  - Annotations are stored in a fixed-capacity inline array, up to 16 per item.
-    That keeps `.annotate` usable in a `const fn` and keeps annotations out of
-    the endpoint's type.
+  - Annotations are stored in fixed-capacity inline arrays: up to 16 on the
+    endpoint, on the payload, and on each response. That keeps the builder usable in a `const fn` and keeps
+    annotations out of the endpoint's type.
   - Extension crates expose annotations as `const fn`s on a namespace struct
     (`OpenAPI::Summary("..")`). Each key `K` is a private marker type, so only
     the crate that owns it can create or read it.
   - The core defines no annotations. `ruse-openapi` does.
-- **Runtime metadata in the value:** method, path, statuses, annotations, and
-  `fn` pointers to each part's `specta::Type::definition`. Types live in the
-  type parameters.
+- **Runtime metadata** (statuses, `fn` pointers to each part's
+  `specta::Type::definition`, encoders) is derived from the type parameters
+  when the endpoint is handled.
 
 ### Handlers
 
 ```rust
-async fn get_user(req: Request<GetUserIn>) -> Result<Responses<(User,)>, Errors<(UserNotFound,)>> {
+async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
     let user = find_user(req.path.id).declared()?;
     Ok(Responses::new(user))
 }
 ```
 
-- **Signature:**
-  `Fn(Request<In>) -> impl Future<Output = Result<Responses<Out>, Errors<Err>>>`.
+- **Signature:** `Fn(Request<In>) -> impl Future<Output = Reply<Out, Err>>`,
+  where `Reply<Out, Err>` is `Result<Responses<Out>, Errors<Err>>`.
+  - `RequestOf<E>` and `ReplyOf<E>` read those types off an endpoint alias.
+  - `.handle(f)` links the handler's types to the endpoint's through
+    `Specifies`, so type information only flows from the endpoint to the
+    handler.
   - `.handle(f)` requires `F: Fn(..) + Send + Sync + 'static` and a
     `Future + Send + 'static`, and boxes the future internally.
   - Plain `async fn`s and closures both work. Closures are how handlers share
     state.
 - **`Request<In>`** has public fields `path`, `query`, `headers` and
   `payload`, holding the decoded values.
+- **`Responses::new(value)`** takes the value a declaration takes: the body,
+  or `WithHeaders(body, headers)` for a declaration with headers.
 - **`ruse::Result<T, E = Errors<()>>`** is `core::result::Result` with "no
   errors" as the default.
 - **`.handle(f)` returns `ErasedEndpoint`.** `Router::with` takes it. An
@@ -123,15 +157,16 @@ async fn get_user(req: Request<GetUserIn>) -> Result<Responses<(User,)>, Errors<
 ### Unions
 
 `Responses<L>` and `Errors<L>` are unions over the declared tuple `L`.
-Membership is checked with an index-marker trait:
+Membership is checked with an index-marker trait, against the value each
+declaration takes (`Declare::Value`):
 
 ```rust
 pub struct Here;
 pub struct There<I>(PhantomData<I>);
 pub trait Contains<T, I> {}
 
-impl<A, B> Contains<A, Here> for (A, B) {}
-impl<A, B> Contains<B, There<Here>> for (A, B) {}
+impl<A: Declare, B: Declare> Contains<A::Value, Here> for (A, B) {}
+impl<A: Declare, B: Declare> Contains<B::Value, There<Here>> for (A, B) {}
 // ... one impl per position, for tuples up to 16.
 ```
 
@@ -146,8 +181,9 @@ impl<A, B> Contains<B, There<Here>> for (A, B) {}
     converts the error into `Errors<L>`, so `f().declared()?` works with plain
     `?` through the identity `From`.
 - **Compile errors** (the trait bound fails in `cargo check`):
-  - **undeclared type:** `` `(NotFound, Unauthorized): Contains<Other, _>` is
-    not satisfied ``;
+  - **undeclared type:** `` `Other` is not a declared response or error of
+    this endpoint `` (or a type mismatch against the one declaration, for a
+    single-element tuple);
   - **same type declared twice:** the index can't be inferred, so it's a
     "type annotations needed" error.
 - **At runtime** each union stores the value boxed. The encoder finds the
@@ -165,7 +201,7 @@ fields from `specta::Type`, which follows serde renames. It fails on:
 - a path whose `:params` don't match the path type's fields, either way round;
 - a path, query or headers type that isn't a flat struct of string-decodable
   fields;
-- `.payload(..)` on `GET`, `HEAD` or `OPTIONS`;
+- a payload on `GET`, `HEAD` or `OPTIONS`;
 - the same status code declared twice in one endpoint;
 - the same body type declared twice in one endpoint (compared by `TypeId`);
 - duplicate method-and-path routes, or duplicate identifiers.
@@ -243,7 +279,8 @@ implements `IntoListener`: `&str`, `(Ipv4Addr, u16)`, `(Ipv6Addr, u16)`,
 
 ## Out of scope (see `PLAN-NEXT.md`)
 
-- form, text, bytes and multipart bodies; several payloads per endpoint;
+- form, text and multipart bodies, byte payloads; several payloads per
+  endpoint;
   streaming and SSE;
 - middleware, security, `State<T>`, groups, prefixes, `nest`, `merge` and
   custom fallbacks;
