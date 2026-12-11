@@ -113,17 +113,14 @@ fn only_referenced_components_are_exported() {
     }
 }
 
-async fn no_content(_request: ruse::Request<ruse::Input<()>>) -> ruse::Result<ruse::Responses<()>> {
+async fn no_content(_request: ruse::Request<ruse::Input>) -> ruse::Result<ruse::Responses<()>> {
     Ok(ruse::Responses::empty())
 }
 
 #[test]
 fn an_endpoint_without_responses_is_204() {
-    let router = ruse::Router::new().with(
-        ruse::Endpoint::delete("removeThing", "/things")
-            .responses(())
-            .handle(no_content),
-    );
+    let router = ruse::Router::new()
+        .with(ruse::Endpoint::<ruse::Input>::delete("removeThing", "/things").handle(no_content));
     let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0"))
         .unwrap()
         .into_value();
@@ -152,8 +149,7 @@ fn parameter_names_follow_serde_renames() {
     }
 
     let router = ruse::Router::new().with(
-        ruse::Endpoint::get("renamed", "/users/:user-id")
-            .path::<RenamedPath>()
+        ruse::Endpoint::<ruse::Input<RenamedPath>>::get("renamed", "/users/:user-id")
             .handle(handler),
     );
     let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0"))

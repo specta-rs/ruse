@@ -1,14 +1,14 @@
 //! Typed unions over an endpoint's declared responses and errors.
 //!
-//! [`Responses<L>`] and [`Errors<L>`] only accept values whose type appears in
-//! the declared tuple `L`. The check is the [`Contains`] trait, implemented
-//! once per tuple position in the generated `tuples.rs` file.
+//! [`Responses<L>`] and [`Errors<L>`] only accept values that one of the
+//! declarations in the tuple `L` takes. The check is the [`Contains`] trait,
+//! implemented once per tuple position in the generated `tuples.rs` file.
 
 mod tuples;
 
 use std::{any::Any, fmt, marker::PhantomData};
 
-use crate::Result;
+use crate::{Result, body::ResponseMeta};
 
 /// Marks position `0` in a declared tuple.
 #[derive(Clone, Copy, Debug)]
@@ -21,12 +21,44 @@ pub struct Here;
 #[derive(Clone, Copy, Debug)]
 pub struct There<I>(PhantomData<I>);
 
-/// `T` appears in the tuple `Self` at the position marked by `I`.
+/// The declaration at the position marked by `I` in the tuple `Self` takes
+/// values of type `T`.
+///
+/// For `response::Ok<User>` that's `User`, and for
+/// `response::Created<User, Location>` it's `WithHeaders<User, Location>`.
 ///
 /// The implementations live in the generated `tuples.rs` file, one per
 /// position for tuples up to 16 elements. `I` exists to make a type declared
 /// twice ambiguous, not to identify the position at runtime.
+#[diagnostic::on_unimplemented(
+    message = "`{T}` is not a declared response or error of this endpoint",
+    label = "not declared",
+    note = "the declarations are `{Self}`",
+    note = "a response declared with headers takes `WithHeaders(body, headers)`"
+)]
 pub trait Contains<T, I> {}
+
+/// A tuple of `Response` declarations.
+///
+/// The endpoint stores a value of the tuple, whose elements carry each
+/// declaration's annotations. Implemented by the generated tuple file. Users
+/// never implement it by hand.
+#[doc(hidden)]
+pub trait ResponseSet: Copy + 'static {
+    /// The tuple with no annotations on any declaration.
+    const EMPTY: Self;
+
+    /// The runtime metadata of each declaration, in declaration order.
+    fn metas(&self) -> Vec<ResponseMeta>;
+}
+
+impl ResponseSet for () {
+    const EMPTY: Self = ();
+
+    fn metas(&self) -> Vec<ResponseMeta> {
+        Vec::new()
+    }
+}
 
 /// The type-erased storage shared by [`Responses`] and [`Errors`].
 struct Union {
@@ -39,15 +71,15 @@ impl Union {
     }
 }
 
-/// A successful response whose body is one of the endpoint's declared types.
+/// A successful response whose value one of the endpoint's declarations takes.
 ///
 /// A value is stored boxed; the encoder finds its declaration by `TypeId`.
 pub struct Responses<L>(Union, PhantomData<fn() -> L>);
 
 impl<L> Responses<L> {
-    /// Wraps a declared response body.
+    /// Wraps a declared response value.
     ///
-    /// The body type must appear in `L` exactly once. A type that isn't
+    /// Exactly one declaration in `L` must take `T`. A type that isn't
     /// declared, or is declared twice, fails to compile.
     pub fn new<T, I>(value: T) -> Self
     where
@@ -76,15 +108,15 @@ impl<L> fmt::Debug for Responses<L> {
     }
 }
 
-/// An error response whose body is one of the endpoint's declared error types.
+/// An error response whose value one of the endpoint's error declarations takes.
 ///
 /// A value is stored boxed; the encoder finds its declaration by `TypeId`.
 pub struct Errors<L>(Union, PhantomData<fn() -> L>);
 
 impl<L> Errors<L> {
-    /// Wraps a declared error body.
+    /// Wraps a declared error value.
     ///
-    /// The body type must appear in `L` exactly once. A type that isn't
+    /// Exactly one declaration in `L` must take `T`. A type that isn't
     /// declared, or is declared twice, fails to compile.
     pub fn new<T, I>(value: T) -> Self
     where

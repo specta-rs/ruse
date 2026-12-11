@@ -1,0 +1,31 @@
+error[E0308]: mismatched types
+  --> tests/ui/annotations_mismatch.rs:12:51
+   |
+12 |     Endpoint::get("getUser", "/users").responses((response::Created::<User>::new(),));
+   |                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `200`, found `201`
+   |
+   = note: expected struct `Response<Code<200>, User>`
+              found struct `Response<Code<201>, User>`
+
+error[E0308]: mismatched types
+  --> tests/ui/annotations_mismatch.rs:16:50
+   |
+16 |     Endpoint::get("getUser", "/users").responses((Response::new(), Response::new()));
+   |                                        --------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a tuple with 1 element, found one with 2 elements
+   |                                        |
+   |                                        arguments to this method are incorrect
+   |
+   = note: expected tuple `(Response<ruse::status::Code<200>, User>,)`
+              found tuple `(Response<ruse::status::Code<200>, User>, Response<_, _, _>)`
+help: the return type of this call is `(Response<ruse::status::Code<200>, User>, Response<_, _, _>)` due to the type of the argument passed
+  --> tests/ui/annotations_mismatch.rs:16:5
+   |
+16 |     Endpoint::get("getUser", "/users").responses((Response::new(), Response::new()));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^----------------------------------^
+   |                                                  |
+   |                                                  this argument influences the return type of `responses`
+note: method defined here
+  --> src/endpoint.rs
+   |
+   |     pub const fn responses(mut self, responses: Out) -> Self {
+   |                  ^^^^^^^^^

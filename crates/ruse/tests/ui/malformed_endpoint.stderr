@@ -1,0 +1,32 @@
+error[E0277]: `User` is not a response declaration
+  --> tests/ui/malformed_endpoint.rs:11:44
+   |
+11 | const ENDPOINT: Endpoint<Input, (User,)> = Endpoint::get("getUser", "/users");
+   |                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a `Response<Status, Body, Headers>`
+   |
+help: the trait `ruse::response::Declare` is not implemented for `User`
+  --> tests/ui/malformed_endpoint.rs:6:1
+   |
+ 6 | struct User {
+   | ^^^^^^^^^^^
+   = note: `Out` and `Err` list declarations such as `response::Ok<User>`, not body types
+help: the trait `ruse::response::Declare` is implemented for `Response<S, B, H>`
+  --> src/response.rs
+   |
+   | / impl<S, B, H> Declare for Response<S, B, H>
+   | | where
+   | |     S: StatusFor<B> + 'static,
+   | |     B: 'static,
+   | |     H: Attach<B> + 'static,
+   | |___________________________^
+   = note: required for `(User,)` to implement `ruse::ResponseSet`
+note: required by a bound in `Endpoint::<In, Out, Err>::get`
+  --> src/endpoint.rs
+   |
+   | impl<In, Out, Err> Endpoint<In, Out, Err>
+...
+   |     Out: ResponseSet,
+   |          ^^^^^^^^^^^ required by this bound in `Endpoint::<In, Out, Err>::get`
+...
+   |     pub const fn get(id: &'static str, path: &'static str) -> Self {
+   |

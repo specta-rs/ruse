@@ -2,9 +2,7 @@
 
 use std::{fmt::Write, sync::Arc};
 
-use ruse::{
-    Endpoint, ErasedEndpoint, Input, Request, Response, Responses, StatusCode, WithHeaders,
-};
+use ruse::{Endpoint, ErasedEndpoint, Input, Response, Responses, WithHeaders, response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -12,7 +10,13 @@ use specta::Type;
 
 use crate::{OpenAPI, Spec};
 
-type JsonEndpointIn = Input<(), (), ConditionalHeaders>;
+type JsonEndpointApi = Endpoint<
+    Input<(), (), ConditionalHeaders>,
+    (
+        response::Ok<Value, EntityHeaders>,
+        response::NotModified<(), EntityHeaders>,
+    ),
+>;
 
 /// The request header used to revalidate a cached document.
 #[derive(Deserialize, Type)]
@@ -42,18 +46,13 @@ pub fn json_endpoint(path: &'static str, spec: Spec) -> ErasedEndpoint {
     let encoded = serde_json::to_vec(body.as_ref()).expect("a Spec is always serializable");
     let etag = Arc::new(format!("\"{}\"", hex(&Sha256::digest(&encoded))));
 
-    Endpoint::get("ruseOpenAPISpec", path)
-        .headers::<ConditionalHeaders>()
+    JsonEndpointApi::get("ruseOpenAPISpec", path)
         .annotate(OpenAPI::Exclude(true))
         .responses((
-            Response::ok::<Value>()
-                .headers::<EntityHeaders>()
-                .header("cache-control", "no-cache"),
-            Response::status::<()>(StatusCode::NOT_MODIFIED)
-                .headers::<EntityHeaders>()
-                .header("cache-control", "no-cache"),
+            Response::new().header("cache-control", "no-cache"),
+            Response::new().header("cache-control", "no-cache"),
         ))
-        .handle(move |request: Request<JsonEndpointIn>| {
+        .handle(move |request| {
             let body = Arc::clone(&body);
             let etag = Arc::clone(&etag);
             async move {

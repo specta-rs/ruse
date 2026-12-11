@@ -6,7 +6,7 @@ use crate::{
     annotation::Annotations,
     body::ResponseMeta,
     codec::{self, DecodeError, DecodeLocation},
-    input::{InputMeta, InputType},
+    input::{InputMeta, InputType, PayloadPart},
     method::Method,
     union::{Errors, Responses},
 };
@@ -254,9 +254,7 @@ fn decode_request<In: InputType>(
         codec::from_pairs::<In::Headers>(request.headers),
         DecodeLocation::Headers,
     )?;
-    // A request without a payload still decodes `()` from `null`.
-    let body: &[u8] = if has_payload { &request.body } else { b"null" };
-    let payload = decode_part(codec::from_json::<In::Payload>(body), DecodeLocation::Body)?;
+    let payload = decode_part(In::Payload::decode(&request.body), DecodeLocation::Body)?;
 
     Ok(Request::new(path, query, headers, payload))
 }

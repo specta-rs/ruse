@@ -145,6 +145,14 @@ impl BodyMeta {
         self.type_id
     }
 
+    /// Returns a copy served with `content_type` instead.
+    pub(crate) const fn with_content_type(self, content_type: &'static str) -> Self {
+        Self {
+            content_type,
+            ..self
+        }
+    }
+
     /// The content type the body is served with.
     pub const fn content_type(self) -> &'static str {
         self.content_type
@@ -193,19 +201,12 @@ pub struct PayloadMeta {
 }
 
 impl PayloadMeta {
-    /// A JSON payload of type `T`.
-    pub(crate) const fn of<T: Type + 'static>() -> Self {
+    /// A JSON payload of type `T` with its annotations.
+    #[allow(clippy::large_types_passed_by_value)]
+    pub(crate) const fn new<T: Type + 'static>(annotations: Annotations) -> Self {
         Self {
             body: BodyMeta::of::<T>(),
-            annotations: Annotations::EMPTY,
-        }
-    }
-
-    /// Returns a copy with `annotation` appended.
-    pub(crate) const fn annotate(self, annotation: crate::Annotation) -> Self {
-        Self {
-            body: self.body,
-            annotations: self.annotations.push(annotation),
+            annotations,
         }
     }
 
@@ -264,41 +265,5 @@ impl ResponseMeta {
         self.status != StatusCode::NO_CONTENT
             && self.status != StatusCode::NOT_MODIFIED
             && self.body.type_id() != TypeId::of::<()>()
-    }
-}
-
-/// Maps a tuple of response body types to the tuple of declarations for those
-/// bodies.
-///
-/// Implemented by the generated tuple file. Users never implement it by hand.
-#[doc(hidden)]
-pub trait BodyList {
-    /// The tuple of [`Response`](crate::Response) declarations matching these
-    /// bodies.
-    type Responses: ResponseList + Copy;
-}
-
-impl BodyList for () {
-    type Responses = ();
-}
-
-/// Maps a tuple of [`Response`](crate::Response) declarations to the tuple of
-/// body types they declare.
-///
-/// Implemented by the generated tuple file. Users never implement it by hand.
-#[doc(hidden)]
-pub trait ResponseList {
-    /// The tuple of body types.
-    type Bodies: BodyList;
-
-    /// The runtime metadata of each declaration, in declaration order.
-    fn metas(&self) -> Vec<ResponseMeta>;
-}
-
-impl ResponseList for () {
-    type Bodies = ();
-
-    fn metas(&self) -> Vec<ResponseMeta> {
-        Vec::new()
     }
 }

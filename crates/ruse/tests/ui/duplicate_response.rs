@@ -1,4 +1,4 @@
-use ruse::{Endpoint, Input, Request, Response, Responses, Result};
+use ruse::{Endpoint, Input, Request, Responses, Result, response};
 use serde::Serialize;
 use specta::Type;
 
@@ -16,17 +16,13 @@ struct NotFound;
 #[derive(Serialize, Type)]
 struct Unauthorized;
 
-type In = Input<()>;
+type Out = (response::Ok<User>, response::Created<User>);
 
-const ENDPOINT: Endpoint<In, (User, User)> = Endpoint::get("getUser", "/users")
-    .responses((
-        Response::ok::<User>(),
-        Response::created::<User>(),
-    ));
+const ENDPOINT: Endpoint<Input, Out> = Endpoint::get("getUser", "/users");
 
-async fn handler(_req: Request<In>) -> Result<Responses<(User, User)>> {
+async fn handler(_req: Request<Input>) -> Result<Responses<Out>> {
     let user = User { id: 1 };
-    let _responses: Responses<(User, User)> = Responses::new(user);
+    let _responses: Responses<Out> = Responses::new(user);
     todo!()
 }
 

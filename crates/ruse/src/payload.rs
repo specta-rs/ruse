@@ -1,42 +1,46 @@
 use std::marker::PhantomData;
 
-use specta::Type;
+use crate::annotation::{Annotation, Annotations};
 
-use crate::{annotation::Annotation, body::PayloadMeta};
-
-/// A request payload declaration.
+/// Annotations for an endpoint's payload.
 ///
-/// [`Payload::json`] declares a JSON body. The payload is metadata only; the
-/// handler receives the decoded value in
+/// The payload type is declared by the endpoint's [`Input`](crate::Input);
+/// this value only carries annotations into
+/// [`Endpoint::payload`](crate::Endpoint::payload), and `B` is inferred from
+/// the endpoint. The handler receives the decoded value in
 /// [`Request::payload`](crate::Request).
-pub struct Payload<B = ()> {
-    meta: PayloadMeta,
+pub struct Payload<B> {
+    annotations: Annotations,
     _marker: PhantomData<fn() -> B>,
 }
 
-impl Payload<()> {
-    /// Declares a JSON payload decoded into `B`.
-    pub const fn json<B: Type + 'static>() -> Payload<B> {
-        Payload {
-            meta: PayloadMeta::of::<B>(),
+impl<B> Payload<B> {
+    /// No annotations.
+    pub const fn new() -> Self {
+        Self {
+            annotations: Annotations::EMPTY,
             _marker: PhantomData,
         }
     }
-}
 
-impl<B> Payload<B> {
-    /// Attaches an annotation to this payload.
+    /// Attaches an annotation to the payload.
     #[must_use]
     pub const fn annotate(self, annotation: Annotation) -> Self {
         Self {
-            meta: self.meta.annotate(annotation),
+            annotations: self.annotations.push(annotation),
             _marker: PhantomData,
         }
     }
 
-    /// The payload's runtime metadata.
-    pub(crate) const fn meta(&self) -> PayloadMeta {
-        self.meta
+    /// The annotations attached so far.
+    pub(crate) const fn annotations(&self) -> Annotations {
+        self.annotations
+    }
+}
+
+impl<B> Default for Payload<B> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -50,6 +54,8 @@ impl<B> Clone for Payload<B> {
 
 impl<B> std::fmt::Debug for Payload<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Payload").field("meta", &self.meta).finish()
+        f.debug_struct("Payload")
+            .field("annotations", &self.annotations)
+            .finish()
     }
 }

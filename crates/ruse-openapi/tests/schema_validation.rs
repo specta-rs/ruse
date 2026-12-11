@@ -37,35 +37,28 @@ fn the_reference_document_is_valid() {
 
 #[test]
 fn a_minimal_document_is_valid() {
-    async fn handler(
-        _request: ruse::Request<ruse::Input<()>>,
-    ) -> ruse::Result<ruse::Responses<()>> {
+    async fn handler(_request: ruse::Request<ruse::Input>) -> ruse::Result<ruse::Responses<()>> {
         Ok(ruse::Responses::empty())
     }
 
-    let router = ruse::Router::new().with(
-        ruse::Endpoint::get("ping", "/ping")
-            .responses(())
-            .handle(handler),
-    );
+    let router = ruse::Router::new()
+        .with(ruse::Endpoint::<ruse::Input>::get("ping", "/ping").handle(handler));
     assert_valid(&spec(&router));
 }
 
 #[test]
 fn a_byte_response_uses_its_content_type() {
-    async fn handler(
-        _request: ruse::Request<ruse::Input<()>>,
-    ) -> ruse::Result<ruse::Responses<(String,)>> {
-        Ok(ruse::Responses::new(String::from("hello")))
+    type FileOut = (ruse::response::Ok<ruse::Bytes<String>>,);
+
+    async fn handler(_request: ruse::Request<ruse::Input>) -> ruse::Reply<FileOut> {
+        Ok(ruse::Responses::new(ruse::Bytes(String::from("hello"))))
     }
 
     let router = ruse::Router::new().with(
-        ruse::Endpoint::get("file", "/file")
-            .responses((ruse::Response::bytes::<String>(
-                ruse::StatusCode::OK,
-                "text/plain; charset=utf-8",
-            )
-            .header("cache-control", "public, max-age=60"),))
+        ruse::Endpoint::<ruse::Input, FileOut>::get("file", "/file")
+            .responses((ruse::Response::new()
+                .content_type("text/plain; charset=utf-8")
+                .header("cache-control", "public, max-age=60"),))
             .handle(handler),
     );
     let document = spec(&router);
@@ -99,8 +92,8 @@ fn a_generic_response_is_valid() {
     }
 
     async fn handler(
-        _request: ruse::Request<ruse::Input<()>>,
-    ) -> ruse::Result<ruse::Responses<(Page<Item>,)>> {
+        _request: ruse::Request<ruse::Input>,
+    ) -> ruse::Result<ruse::Responses<(ruse::response::Ok<Page<Item>>,)>> {
         Ok(ruse::Responses::new(Page {
             items: Vec::new(),
             total: 0,
@@ -108,9 +101,11 @@ fn a_generic_response_is_valid() {
     }
 
     let router = ruse::Router::new().with(
-        ruse::Endpoint::get("listItems", "/items")
-            .responses((ruse::Response::ok::<Page<Item>>(),))
-            .handle(handler),
+        ruse::Endpoint::<ruse::Input, (ruse::response::Ok<Page<Item>>,)>::get(
+            "listItems",
+            "/items",
+        )
+        .handle(handler),
     );
     let document = spec(&router);
 

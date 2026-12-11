@@ -11,9 +11,9 @@
 //! ```
 
 use crate::{
-    body::{BodyList, ResponseList, ResponseMeta},
-    response::Response,
-    union::{Contains, Here, There},
+    body::ResponseMeta,
+    response::Declare,
+    union::{Contains, Here, ResponseSet, There},
 };
 
 /// `There<Here>`, the marker for position 1.
@@ -47,12 +47,8 @@ type Pos14 = There<Pos13>;
 /// `There<Pos14>`, the marker for position 15.
 type Pos15 = There<Pos14>;
 
-impl<A0> BodyList for (A0,) {
-    type Responses = (Response<A0>,);
-}
-
-impl<A0> ResponseList for (Response<A0>,) {
-    type Bodies = (A0,);
+impl<A0: Declare> ResponseSet for (A0,) {
+    const EMPTY: Self = (A0::EMPTY,);
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta()]
@@ -60,14 +56,10 @@ impl<A0> ResponseList for (Response<A0>,) {
 }
 
 #[rustfmt::skip]
-impl<A0> Contains<A0, Here> for (A0,) {}
+impl<A0: Declare> Contains<A0::Value, Here> for (A0,) {}
 
-impl<A0, A1> BodyList for (A0, A1) {
-    type Responses = (Response<A0>, Response<A1>);
-}
-
-impl<A0, A1> ResponseList for (Response<A0>, Response<A1>) {
-    type Bodies = (A0, A1);
+impl<A0: Declare, A1: Declare> ResponseSet for (A0, A1) {
+    const EMPTY: Self = (A0::EMPTY, A1::EMPTY);
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta(), self.1.meta()]
@@ -75,17 +67,13 @@ impl<A0, A1> ResponseList for (Response<A0>, Response<A1>) {
 }
 
 #[rustfmt::skip]
-impl<A0, A1> Contains<A0, Here> for (A0, A1) {}
+impl<A0: Declare, A1: Declare> Contains<A0::Value, Here> for (A0, A1) {}
 
 #[rustfmt::skip]
-impl<A0, A1> Contains<A1, Pos1> for (A0, A1) {}
+impl<A0: Declare, A1: Declare> Contains<A1::Value, Pos1> for (A0, A1) {}
 
-impl<A0, A1, A2> BodyList for (A0, A1, A2) {
-    type Responses = (Response<A0>, Response<A1>, Response<A2>);
-}
-
-impl<A0, A1, A2> ResponseList for (Response<A0>, Response<A1>, Response<A2>) {
-    type Bodies = (A0, A1, A2);
+impl<A0: Declare, A1: Declare, A2: Declare> ResponseSet for (A0, A1, A2) {
+    const EMPTY: Self = (A0::EMPTY, A1::EMPTY, A2::EMPTY);
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta(), self.1.meta(), self.2.meta()]
@@ -93,20 +81,16 @@ impl<A0, A1, A2> ResponseList for (Response<A0>, Response<A1>, Response<A2>) {
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2> Contains<A0, Here> for (A0, A1, A2) {}
+impl<A0: Declare, A1: Declare, A2: Declare> Contains<A0::Value, Here> for (A0, A1, A2) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2> Contains<A1, Pos1> for (A0, A1, A2) {}
+impl<A0: Declare, A1: Declare, A2: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2> Contains<A2, Pos2> for (A0, A1, A2) {}
+impl<A0: Declare, A1: Declare, A2: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2) {}
 
-impl<A0, A1, A2, A3> BodyList for (A0, A1, A2, A3) {
-    type Responses = (Response<A0>, Response<A1>, Response<A2>, Response<A3>);
-}
-
-impl<A0, A1, A2, A3> ResponseList for (Response<A0>, Response<A1>, Response<A2>, Response<A3>) {
-    type Bodies = (A0, A1, A2, A3);
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare> ResponseSet for (A0, A1, A2, A3) {
+    const EMPTY: Self = (A0::EMPTY, A1::EMPTY, A2::EMPTY, A3::EMPTY);
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta(), self.1.meta(), self.2.meta(), self.3.meta()]
@@ -114,37 +98,21 @@ impl<A0, A1, A2, A3> ResponseList for (Response<A0>, Response<A1>, Response<A2>,
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3> Contains<A0, Here> for (A0, A1, A2, A3) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3> Contains<A1, Pos1> for (A0, A1, A2, A3) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3> Contains<A2, Pos2> for (A0, A1, A2, A3) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3> Contains<A3, Pos3> for (A0, A1, A2, A3) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3) {}
 
-impl<A0, A1, A2, A3, A4> BodyList for (A0, A1, A2, A3, A4) {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-    );
-}
-
-impl<A0, A1, A2, A3, A4> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-    )
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare> ResponseSet
+    for (A0, A1, A2, A3, A4)
 {
-    type Bodies = (A0, A1, A2, A3, A4);
+    const EMPTY: Self = (A0::EMPTY, A1::EMPTY, A2::EMPTY, A3::EMPTY, A4::EMPTY);
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![
@@ -158,42 +126,31 @@ impl<A0, A1, A2, A3, A4> ResponseList
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4> Contains<A0, Here> for (A0, A1, A2, A3, A4) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4> Contains<A1, Pos1> for (A0, A1, A2, A3, A4) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4> Contains<A2, Pos2> for (A0, A1, A2, A3, A4) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4> Contains<A3, Pos3> for (A0, A1, A2, A3, A4) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4> Contains<A4, Pos4> for (A0, A1, A2, A3, A4) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4) {}
 
-impl<A0, A1, A2, A3, A4, A5> BodyList for (A0, A1, A2, A3, A4, A5) {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-    );
-}
-
-impl<A0, A1, A2, A3, A4, A5> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-    )
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare> ResponseSet
+    for (A0, A1, A2, A3, A4, A5)
 {
-    type Bodies = (A0, A1, A2, A3, A4, A5);
+    const EMPTY: Self = (
+        A0::EMPTY,
+        A1::EMPTY,
+        A2::EMPTY,
+        A3::EMPTY,
+        A4::EMPTY,
+        A5::EMPTY,
+    );
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![
@@ -208,47 +165,35 @@ impl<A0, A1, A2, A3, A4, A5> ResponseList
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4, A5) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4, A5) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4, A5) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4, A5) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4, A5) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare> Contains<A5::Value, Pos5> for (A0, A1, A2, A3, A4, A5) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6> BodyList for (A0, A1, A2, A3, A4, A5, A6) {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-    );
-}
-
-impl<A0, A1, A2, A3, A4, A5, A6> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-    )
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare>
+    ResponseSet for (A0, A1, A2, A3, A4, A5, A6)
 {
-    type Bodies = (A0, A1, A2, A3, A4, A5, A6);
+    const EMPTY: Self = (
+        A0::EMPTY,
+        A1::EMPTY,
+        A2::EMPTY,
+        A3::EMPTY,
+        A4::EMPTY,
+        A5::EMPTY,
+        A6::EMPTY,
+    );
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![
@@ -264,52 +209,47 @@ impl<A0, A1, A2, A3, A4, A5, A6> ResponseList
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4, A5, A6) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4, A5, A6) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4, A5, A6) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4, A5, A6) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4, A5, A6) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare> Contains<A5::Value, Pos5> for (A0, A1, A2, A3, A4, A5, A6) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare> Contains<A6::Value, Pos6> for (A0, A1, A2, A3, A4, A5, A6) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7) {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-    );
-}
-
-impl<A0, A1, A2, A3, A4, A5, A6, A7> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-    )
+impl<
+    A0: Declare,
+    A1: Declare,
+    A2: Declare,
+    A3: Declare,
+    A4: Declare,
+    A5: Declare,
+    A6: Declare,
+    A7: Declare,
+> ResponseSet for (A0, A1, A2, A3, A4, A5, A6, A7)
 {
-    type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7);
+    const EMPTY: Self = (
+        A0::EMPTY,
+        A1::EMPTY,
+        A2::EMPTY,
+        A3::EMPTY,
+        A4::EMPTY,
+        A5::EMPTY,
+        A6::EMPTY,
+        A7::EMPTY,
+    );
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![
@@ -326,57 +266,52 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7> ResponseList
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare> Contains<A5::Value, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare> Contains<A6::Value, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare> Contains<A7::Value, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-    );
-}
-
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-    )
+impl<
+    A0: Declare,
+    A1: Declare,
+    A2: Declare,
+    A3: Declare,
+    A4: Declare,
+    A5: Declare,
+    A6: Declare,
+    A7: Declare,
+    A8: Declare,
+> ResponseSet for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
 {
-    type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8);
+    const EMPTY: Self = (
+        A0::EMPTY,
+        A1::EMPTY,
+        A2::EMPTY,
+        A3::EMPTY,
+        A4::EMPTY,
+        A5::EMPTY,
+        A6::EMPTY,
+        A7::EMPTY,
+        A8::EMPTY,
+    );
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![
@@ -394,62 +329,57 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> ResponseList
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare> Contains<A5::Value, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare> Contains<A6::Value, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare> Contains<A7::Value, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare> Contains<A8::Value, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> BodyList for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-    );
-}
-
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-    )
+impl<
+    A0: Declare,
+    A1: Declare,
+    A2: Declare,
+    A3: Declare,
+    A4: Declare,
+    A5: Declare,
+    A6: Declare,
+    A7: Declare,
+    A8: Declare,
+    A9: Declare,
+> ResponseSet for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9)
 {
-    type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9);
+    const EMPTY: Self = (
+        A0::EMPTY,
+        A1::EMPTY,
+        A2::EMPTY,
+        A3::EMPTY,
+        A4::EMPTY,
+        A5::EMPTY,
+        A6::EMPTY,
+        A7::EMPTY,
+        A8::EMPTY,
+        A9::EMPTY,
+    );
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![
@@ -468,69 +398,62 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> ResponseList
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare> Contains<A5::Value, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare> Contains<A6::Value, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare> Contains<A7::Value, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare> Contains<A8::Value, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare> Contains<A9::Value, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> BodyList
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
+impl<
+    A0: Declare,
+    A1: Declare,
+    A2: Declare,
+    A3: Declare,
+    A4: Declare,
+    A5: Declare,
+    A6: Declare,
+    A7: Declare,
+    A8: Declare,
+    A9: Declare,
+    A10: Declare,
+> ResponseSet for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10)
 {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
+    const EMPTY: Self = (
+        A0::EMPTY,
+        A1::EMPTY,
+        A2::EMPTY,
+        A3::EMPTY,
+        A4::EMPTY,
+        A5::EMPTY,
+        A6::EMPTY,
+        A7::EMPTY,
+        A8::EMPTY,
+        A9::EMPTY,
+        A10::EMPTY,
     );
-}
-
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
-    )
-{
-    type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10);
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![
@@ -550,74 +473,67 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> ResponseList
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare> Contains<A5::Value, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare> Contains<A6::Value, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare> Contains<A7::Value, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare> Contains<A8::Value, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare> Contains<A9::Value, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare> Contains<A10::Value, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> BodyList
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
+impl<
+    A0: Declare,
+    A1: Declare,
+    A2: Declare,
+    A3: Declare,
+    A4: Declare,
+    A5: Declare,
+    A6: Declare,
+    A7: Declare,
+    A8: Declare,
+    A9: Declare,
+    A10: Declare,
+    A11: Declare,
+> ResponseSet for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11)
 {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
-        Response<A11>,
+    const EMPTY: Self = (
+        A0::EMPTY,
+        A1::EMPTY,
+        A2::EMPTY,
+        A3::EMPTY,
+        A4::EMPTY,
+        A5::EMPTY,
+        A6::EMPTY,
+        A7::EMPTY,
+        A8::EMPTY,
+        A9::EMPTY,
+        A10::EMPTY,
+        A11::EMPTY,
     );
-}
-
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
-        Response<A11>,
-    )
-{
-    type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11);
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![
@@ -638,79 +554,72 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> ResponseList
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A5::Value, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A6::Value, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A7::Value, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A8::Value, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A9::Value, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A10::Value, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11> Contains<A11, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare> Contains<A11::Value, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> BodyList
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
+impl<
+    A0: Declare,
+    A1: Declare,
+    A2: Declare,
+    A3: Declare,
+    A4: Declare,
+    A5: Declare,
+    A6: Declare,
+    A7: Declare,
+    A8: Declare,
+    A9: Declare,
+    A10: Declare,
+    A11: Declare,
+    A12: Declare,
+> ResponseSet for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12)
 {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
-        Response<A11>,
-        Response<A12>,
+    const EMPTY: Self = (
+        A0::EMPTY,
+        A1::EMPTY,
+        A2::EMPTY,
+        A3::EMPTY,
+        A4::EMPTY,
+        A5::EMPTY,
+        A6::EMPTY,
+        A7::EMPTY,
+        A8::EMPTY,
+        A9::EMPTY,
+        A10::EMPTY,
+        A11::EMPTY,
+        A12::EMPTY,
     );
-}
-
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
-        Response<A11>,
-        Response<A12>,
-    )
-{
-    type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12);
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![
@@ -732,84 +641,77 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> ResponseList
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A5::Value, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A6::Value, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A7::Value, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A8::Value, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A9::Value, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A10::Value, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A11, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A11::Value, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12> Contains<A12, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare> Contains<A12::Value, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> BodyList
-    for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
+impl<
+    A0: Declare,
+    A1: Declare,
+    A2: Declare,
+    A3: Declare,
+    A4: Declare,
+    A5: Declare,
+    A6: Declare,
+    A7: Declare,
+    A8: Declare,
+    A9: Declare,
+    A10: Declare,
+    A11: Declare,
+    A12: Declare,
+    A13: Declare,
+> ResponseSet for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13)
 {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
-        Response<A11>,
-        Response<A12>,
-        Response<A13>,
+    const EMPTY: Self = (
+        A0::EMPTY,
+        A1::EMPTY,
+        A2::EMPTY,
+        A3::EMPTY,
+        A4::EMPTY,
+        A5::EMPTY,
+        A6::EMPTY,
+        A7::EMPTY,
+        A8::EMPTY,
+        A9::EMPTY,
+        A10::EMPTY,
+        A11::EMPTY,
+        A12::EMPTY,
+        A13::EMPTY,
     );
-}
-
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
-        Response<A11>,
-        Response<A12>,
-        Response<A13>,
-    )
-{
-    type Bodies = (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13);
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![
@@ -832,48 +734,64 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> ResponseList
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A5::Value, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A6::Value, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A7::Value, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A8::Value, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A9::Value, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A10::Value, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A11, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A11::Value, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A12, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A12::Value, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13> Contains<A13, Pos13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare> Contains<A13::Value, Pos13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> BodyList
+impl<
+    A0: Declare,
+    A1: Declare,
+    A2: Declare,
+    A3: Declare,
+    A4: Declare,
+    A5: Declare,
+    A6: Declare,
+    A7: Declare,
+    A8: Declare,
+    A9: Declare,
+    A10: Declare,
+    A11: Declare,
+    A12: Declare,
+    A13: Declare,
+    A14: Declare,
+> ResponseSet
     for (
         A0,
         A1,
@@ -892,60 +810,22 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> BodyList
         A14,
     )
 {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
-        Response<A11>,
-        Response<A12>,
-        Response<A13>,
-        Response<A14>,
-    );
-}
-
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
-        Response<A11>,
-        Response<A12>,
-        Response<A13>,
-        Response<A14>,
-    )
-{
-    type Bodies = (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
+    const EMPTY: Self = (
+        A0::EMPTY,
+        A1::EMPTY,
+        A2::EMPTY,
+        A3::EMPTY,
+        A4::EMPTY,
+        A5::EMPTY,
+        A6::EMPTY,
+        A7::EMPTY,
+        A8::EMPTY,
+        A9::EMPTY,
+        A10::EMPTY,
+        A11::EMPTY,
+        A12::EMPTY,
+        A13::EMPTY,
+        A14::EMPTY,
     );
 
     fn metas(&self) -> Vec<ResponseMeta> {
@@ -970,51 +850,68 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> ResponseLi
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A5::Value, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A6::Value, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A7::Value, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A8::Value, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A9::Value, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A10::Value, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A11, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A11::Value, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A12, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A12::Value, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A13, Pos13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A13::Value, Pos13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14> Contains<A14, Pos14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare> Contains<A14::Value, Pos14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) {}
 
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> BodyList
+impl<
+    A0: Declare,
+    A1: Declare,
+    A2: Declare,
+    A3: Declare,
+    A4: Declare,
+    A5: Declare,
+    A6: Declare,
+    A7: Declare,
+    A8: Declare,
+    A9: Declare,
+    A10: Declare,
+    A11: Declare,
+    A12: Declare,
+    A13: Declare,
+    A14: Declare,
+    A15: Declare,
+> ResponseSet
     for (
         A0,
         A1,
@@ -1034,63 +931,23 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> BodyL
         A15,
     )
 {
-    type Responses = (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
-        Response<A11>,
-        Response<A12>,
-        Response<A13>,
-        Response<A14>,
-        Response<A15>,
-    );
-}
-
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> ResponseList
-    for (
-        Response<A0>,
-        Response<A1>,
-        Response<A2>,
-        Response<A3>,
-        Response<A4>,
-        Response<A5>,
-        Response<A6>,
-        Response<A7>,
-        Response<A8>,
-        Response<A9>,
-        Response<A10>,
-        Response<A11>,
-        Response<A12>,
-        Response<A13>,
-        Response<A14>,
-        Response<A15>,
-    )
-{
-    type Bodies = (
-        A0,
-        A1,
-        A2,
-        A3,
-        A4,
-        A5,
-        A6,
-        A7,
-        A8,
-        A9,
-        A10,
-        A11,
-        A12,
-        A13,
-        A14,
-        A15,
+    const EMPTY: Self = (
+        A0::EMPTY,
+        A1::EMPTY,
+        A2::EMPTY,
+        A3::EMPTY,
+        A4::EMPTY,
+        A5::EMPTY,
+        A6::EMPTY,
+        A7::EMPTY,
+        A8::EMPTY,
+        A9::EMPTY,
+        A10::EMPTY,
+        A11::EMPTY,
+        A12::EMPTY,
+        A13::EMPTY,
+        A14::EMPTY,
+        A15::EMPTY,
     );
 
     fn metas(&self) -> Vec<ResponseMeta> {
@@ -1116,49 +973,49 @@ impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Respo
 }
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A0, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A0::Value, Here> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A1, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A1::Value, Pos1> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A2, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A2::Value, Pos2> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A3, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A3::Value, Pos3> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A4, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A4::Value, Pos4> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A5, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A5::Value, Pos5> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A6, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A6::Value, Pos6> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A7, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A7::Value, Pos7> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A8, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A8::Value, Pos8> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A9, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A9::Value, Pos9> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A10, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A10::Value, Pos10> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A11, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A11::Value, Pos11> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A12, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A12::Value, Pos12> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A13, Pos13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A13::Value, Pos13> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A14, Pos14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A14::Value, Pos14> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
 
 #[rustfmt::skip]
-impl<A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15> Contains<A15, Pos15> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
+impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declare, A6: Declare, A7: Declare, A8: Declare, A9: Declare, A10: Declare, A11: Declare, A12: Declare, A13: Declare, A14: Declare, A15: Declare> Contains<A15::Value, Pos15> for (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) {}
