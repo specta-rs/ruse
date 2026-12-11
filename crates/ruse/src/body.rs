@@ -16,8 +16,22 @@ fn encode_json<T: Serialize + 'static>(
     serde_json::to_vec(value)
 }
 
+/// Copies a body value's bytes with its concrete type recovered from `Any`.
+#[allow(clippy::unnecessary_wraps)] // Matches the erased encoder signature.
+fn encode_bytes<T: AsRef<[u8]> + 'static>(
+    value: &(dyn Any + Send),
+) -> Result<Vec<u8>, serde_json::Error> {
+    let value = value
+        .downcast_ref::<T>()
+        .expect("response body type matches its declaration");
+    Ok(value.as_ref().to_vec())
+}
+
 /// The erased function that serializes a response body.
 type BodyEncoder = fn(&(dyn Any + Send)) -> Result<Vec<u8>, serde_json::Error>;
+
+/// The content type of JSON bodies.
+const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// The erased function that serializes a response's typed headers.
 pub(crate) type HeaderEncoder = fn(&(dyn Any + Send)) -> Vec<(String, String)>;
@@ -36,6 +50,7 @@ pub struct BodyMeta {
     definition: fn(&mut Types) -> DataType,
     register: fn(Types) -> Types,
     encode: Option<BodyEncoder>,
+    content_type: &'static str,
 }
 
 impl BodyMeta {
@@ -49,6 +64,7 @@ impl BodyMeta {
             definition: <T as Type>::definition,
             register: Types::register::<T>,
             encode: None,
+            content_type: JSON_CONTENT_TYPE,
         }
     }
 
@@ -59,12 +75,32 @@ impl BodyMeta {
             definition: <T as Type>::definition,
             register: Types::register::<T>,
             encode: Some(encode_json::<T>),
+            content_type: JSON_CONTENT_TYPE,
+        }
+    }
+
+    /// Captures `T`'s identity, definition and byte encoder.
+    ///
+    /// The body is served as-is with `content_type`, so `T` has to expose
+    /// its bytes.
+    pub(crate) const fn bytes<T: Type + AsRef<[u8]> + 'static>(content_type: &'static str) -> Self {
+        Self {
+            type_id: TypeId::of::<T>(),
+            definition: <T as Type>::definition,
+            register: Types::register::<T>,
+            encode: Some(encode_bytes::<T>),
+            content_type,
         }
     }
 
     /// The [`TypeId`] of the body type.
     pub const fn type_id(self) -> TypeId {
         self.type_id
+    }
+
+    /// The content type the body is served with.
+    pub const fn content_type(self) -> &'static str {
+        self.content_type
     }
 
     /// Builds the body type's `specta` definition.
@@ -94,6 +130,7 @@ impl fmt::Debug for BodyMeta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BodyMeta")
             .field("type_id", &self.type_id)
+            .field("content_type", &self.content_type)
             .finish_non_exhaustive()
     }
 }

@@ -261,6 +261,14 @@ fn identifiers_cannot_repeat() {
 }
 
 #[test]
+fn merged_routers_are_validated_together() {
+    let first = Router::new().with(Endpoint::get("same", "/a").handle(unit));
+    let second = Router::new().with(Endpoint::post("same", "/b").handle(unit));
+    let error = first.merge(second).validate().unwrap_err();
+    assert_eq!(error.kind(), ValidationErrorKind::DuplicateIdentifier);
+}
+
+#[test]
 fn a_valid_router_passes() {
     let router = Router::new()
         .with(

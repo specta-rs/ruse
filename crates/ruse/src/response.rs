@@ -169,6 +169,28 @@ impl Response<()> {
             _marker: PhantomData,
         }
     }
+
+    /// Declares a response whose body is raw bytes.
+    ///
+    /// Unlike the JSON constructors, `bytes` sends the value exactly as
+    /// `AsRef<[u8]>` returns it, with `content_type` as the response's
+    /// `Content-Type`. `String` is usually the body type.
+    ///
+    /// Typed headers are not supported together with a byte body, because
+    /// [`headers`](Self::headers) encodes the body as JSON.
+    pub const fn bytes<A>(status: StatusCode, content_type: &'static str) -> Response<A>
+    where
+        A: Type + AsRef<[u8]> + 'static,
+    {
+        Response {
+            status,
+            body: BodyMeta::bytes::<A>(content_type),
+            headers: None,
+            header_encoder: no_headers,
+            annotations: Annotations::EMPTY,
+            _marker: PhantomData,
+        }
+    }
 }
 
 impl<A> Response<A> {

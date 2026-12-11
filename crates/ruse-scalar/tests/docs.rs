@@ -1,0 +1,64 @@
+//! The docs router driven through the core router.
+
+use http::{HeaderMap, Request as HttpRequest, StatusCode};
+
+async fn send(router: &ruse::Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let request = HttpRequest::builder().uri(uri).body(Vec::new()).unwrap();
+    let response = router.handle(request).await;
+    (
+        response.status(),
+        response.headers().clone(),
+        response.body().clone(),
+    )
+}
+
+#[cfg(not(feature = "cdn"))]
+#[tokio::test]
+async fn serves_the_page_and_the_bundled_script() {
+    let router = ruse_scalar::Docs::new("/docs", "/openapi.json")
+        .title("Basic <API>")
+        .theme("purple")
+        .router();
+
+    let (status, headers, body) = send(&router, "/docs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("content-type").unwrap(),
+        "text/html; charset=utf-8"
+    );
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains("<title>Basic &lt;API&gt;</title>"));
+    assert!(html.contains(r#"<script src="/docs/scalar.js"></script>"#));
+    assert!(html.contains(r#""url":"/openapi.json""#));
+    assert!(html.contains(r#""theme":"purple""#));
+    assert!(html.contains("Scalar.createApiReference('#app', "));
+    assert!(!html.contains("cdn.jsdelivr.net"));
+
+    let (status, headers, body) = send(&router, "/docs/scalar.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("content-type").unwrap(),
+        "application/javascript; charset=utf-8"
+    );
+    assert!(body.starts_with(b"(function(){try{"));
+    let expected =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/standalone.js")).unwrap();
+    assert_eq!(body, expected);
+}
+
+#[tokio::test]
+async fn normalizes_a_trailing_slash_and_escapes_the_configuration() {
+    let router = ruse_scalar::Docs::new("/docs/", "/openapi.json?x=</script>").router();
+
+    let (status, _, body) = send(&router, "/docs").await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains(r#""url":"/openapi.json?x=<\/script>""#));
+}
+
+#[tokio::test]
+async fn the_docs_endpoints_are_left_out_of_the_spec() {
+    let router = ruse_scalar::docs("/docs", "/openapi.json");
+    let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
+    assert_eq!(spec.as_value()["paths"], serde_json::json!({}));
+}

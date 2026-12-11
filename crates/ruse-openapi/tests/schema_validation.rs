@@ -52,6 +52,32 @@ fn a_minimal_document_is_valid() {
 }
 
 #[test]
+fn a_byte_response_uses_its_content_type() {
+    async fn handler(
+        _request: ruse::Request<ruse::Input<()>>,
+    ) -> ruse::Result<ruse::Responses<(String,)>> {
+        Ok(ruse::Responses::new(String::from("hello")))
+    }
+
+    let router = ruse::Router::new().with(
+        ruse::Endpoint::get("file", "/file")
+            .responses((ruse::Response::bytes::<String>(
+                ruse::StatusCode::OK,
+                "text/plain; charset=utf-8",
+            ),))
+            .handle(handler),
+    );
+    let document = spec(&router);
+
+    assert_valid(&document);
+    assert_eq!(
+        document["paths"]["/file"]["get"]["responses"]["200"]["content"]["text/plain; charset=utf-8"]
+            ["schema"]["type"],
+        "string"
+    );
+}
+
+#[test]
 fn a_generic_response_is_valid() {
     use serde::Serialize;
     use specta::Type;

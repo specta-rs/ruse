@@ -380,10 +380,12 @@ fn request_body(part: &PayloadMeta, types: &Types) -> Result<Value, Error> {
     if let Some(description) = description(&part.annotations()) {
         request_body.insert("description".into(), Value::String(description.into()));
     }
-    request_body.insert(
-        "content".into(),
-        json!({"application/json": {"schema": schema::schema_for(&schema::data_type_of(body), types)?}}),
+    let mut content = Map::new();
+    content.insert(
+        body.content_type().to_owned(),
+        json!({"schema": schema::schema_for(&schema::data_type_of(body), types)?}),
     );
+    request_body.insert("content".into(), Value::Object(content));
     Ok(Value::Object(request_body))
 }
 
@@ -471,10 +473,12 @@ fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {
 
     if meta.has_body() {
         let body = meta.body();
-        response.insert(
-            "content".into(),
-            json!({"application/json": {"schema": schema::schema_for(&schema::data_type_of(body), types)?}}),
+        let mut content = Map::new();
+        content.insert(
+            body.content_type().to_owned(),
+            json!({"schema": schema::schema_for(&schema::data_type_of(body), types)?}),
         );
+        response.insert("content".into(), Value::Object(content));
     }
 
     Ok(Value::Object(response))

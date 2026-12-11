@@ -140,6 +140,10 @@ const TEAPOT: Endpoint<Input<()>, (Teapot,)> = Endpoint::get("teapot", "/teapot"
 const NO_CONTENT_BODY: Endpoint<Input<()>, (User,)> =
     Endpoint::get("noContentBody", "/no-content").responses((Response::no_content::<User>(),));
 
+const BYTES: Endpoint<Input<()>, (String,)> = Endpoint::get("bytes", "/bytes").responses((
+    Response::bytes::<String>(StatusCode::OK, "text/plain; charset=utf-8"),
+));
+
 async fn get_user(req: Request<GetUserIn>) -> Result<Responses<(User,)>, Errors<(NotFound,)>> {
     if req.path.id == 0 {
         return Err(Errors::new(NotFound { id: 0 }));
@@ -210,6 +214,10 @@ async fn no_content_body(_req: Request<Input<()>>) -> Result<Responses<(User,)>>
     }))
 }
 
+async fn bytes(_req: Request<Input<()>>) -> Result<Responses<(String,)>> {
+    Ok(Responses::new(String::from("hello")))
+}
+
 fn router() -> Router {
     Router::new()
         .with(GET_USER.handle(get_user))
@@ -221,6 +229,7 @@ fn router() -> Router {
         .with(PROTECTED.handle(protected))
         .with(TEAPOT.handle(teapot))
         .with(NO_CONTENT_BODY.handle(no_content_body))
+        .with(BYTES.handle(bytes))
 }
 
 struct Reply {
@@ -545,6 +554,37 @@ async fn every_method_constructor_routes_its_method() {
             StatusCode::NO_CONTENT,
             "{method} {path} did not route"
         );
+    }
+}
+
+#[tokio::test]
+async fn encodes_a_byte_response_verbatim() {
+    let reply = send(&router(), "GET", "/bytes", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.headers.get("content-type").unwrap(),
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(reply.body, b"hello");
+}
+
+#[tokio::test]
+async fn merged_routers_serve_both_sides() {
+    let left = Router::new().with(
+        Endpoint::get("left", "/left")
+            .responses((Response::ok::<()>(),))
+            .handle(empty),
+    );
+    let right = Router::new().with(
+        Endpoint::get("right", "/right")
+            .responses((Response::ok::<()>(),))
+            .handle(empty),
+    );
+    let router = left.merge(right);
+
+    for path in ["/left", "/right"] {
+        let reply = send(&router, "GET", path, &[], &[]).await;
+        assert_eq!(reply.status, StatusCode::OK);
     }
 }
 

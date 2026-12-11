@@ -37,6 +37,17 @@ impl Router {
         self
     }
 
+    /// Adds every endpoint from `other` after this router's own.
+    ///
+    /// Validation still runs across the whole result, so duplicate identifiers
+    /// and routes are rejected just as if they had been added with
+    /// [`with`](Self::with).
+    #[must_use]
+    pub fn merge(mut self, other: Self) -> Self {
+        self.endpoints.extend(other.endpoints);
+        self
+    }
+
     /// The endpoints in the order they were added.
     ///
     /// The runtime metadata of each endpoint is available here, which is what

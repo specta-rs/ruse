@@ -189,7 +189,10 @@ fn encode_response(meta: &ResponseMeta, value: &(dyn std::any::Any + Send)) -> R
     let body = if meta.has_body() {
         match meta.body.encode(value) {
             Some(Ok(body)) => {
-                headers.push(("content-type".to_owned(), "application/json".to_owned()));
+                headers.push((
+                    "content-type".to_owned(),
+                    meta.body.content_type().to_owned(),
+                ));
                 body
             }
             Some(Err(_)) | None => return RawResponse::new(StatusCode::INTERNAL_SERVER_ERROR),

@@ -122,12 +122,12 @@ type GetUserIn = Input<UserPath, (), CommonHeaders>;
 pub const GET_USER: Endpoint<GetUserIn, (User,), (UserNotFound,)> =
     // The identifier becomes the OpenAPI `operationId`.
     Endpoint::get("getUser", "/users/:id")
-        .path::<UserPath>()
-        .headers::<CommonHeaders>()
-        .responses((Response::ok::<User>().annotate(OpenAPI::Description("The user")),))
-        .errors((Response::of::<UserNotFound>(),)) // 404 from `HttpStatus`
-        .annotate(OpenAPI::Summary("Fetch a user by id"))
-        .annotate(OpenAPI::Tags(&["users"]));
+            .path::<UserPath>()
+            .headers::<CommonHeaders>()
+            .responses((Response::ok::<User>().annotate(OpenAPI::Description("The user")),))
+            .errors((Response::of::<UserNotFound>(),)) // 404 from `HttpStatus`
+            .annotate(OpenAPI::Summary("Fetch a user by id"))
+            .annotate(OpenAPI::Tags(&["users"]));
 
 type ListUsersIn = Input<(), ListUsersQuery>;
 
@@ -279,7 +279,11 @@ async fn main() {
 
     // Validates the router and generates the spec from the definitions above.
     let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
-    let router = router.with(ruse_openapi::json_endpoint("/openapi.json", spec));
+    // Scalar serves the interactive docs at `/docs`, reading the spec from
+    // `/openapi.json`.
+    let router = router
+        .with(ruse_openapi::json_endpoint("/openapi.json", spec))
+        .merge(ruse_scalar::docs("/docs", "/openapi.json"));
 
     // `serve` validates the router too, then serves it.
     ruse_hyper::serve("0.0.0.0:3000", router).await.unwrap();

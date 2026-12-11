@@ -130,7 +130,8 @@ be skipped.
   ExternalDocs and AdditionalSchemas.
 - [ ] `Override` (merges JSON into the output) and `Transform`
   (`fn(&mut Spec)`) at router, group and endpoint level.
-- [ ] Scalar (with a CDN option and themes) and Swagger UIs.
+- [x] Scalar, with bundled and CDN modes and themes.
+- [ ] Swagger UI.
 
 ## 7. Client and testing
 - [ ] `ruse-client`:

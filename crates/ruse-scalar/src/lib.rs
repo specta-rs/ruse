@@ -1,0 +1,323 @@
+//! The [Scalar](https://scalar.com) API reference UI for Ruse.
+//!
+//! [`docs`] builds a [`Router`] that serves the UI and, by default, the Scalar
+//! browser bundle itself. Merge it into your router after adding the `OpenAPI`
+//! document endpoint:
+//!
+//! ```no_run
+//! # use ruse::Router;
+//! # fn run(router: Router) {
+//! let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
+//! let router = router
+//!     .with(ruse_openapi::json_endpoint("/openapi.json", spec))
+//!     .merge(ruse_scalar::docs("/docs", "/openapi.json"));
+//! # }
+//! ```
+//!
+//! # Bundled or CDN
+//!
+//! By default the pinned Scalar browser bundle is compiled into the binary.
+//! The docs router serves it from the same origin, so the UI works without
+//! network access and without a CDN.
+//!
+//! The `cdn` feature loads the bundle from jsDelivr instead, and the bundle is
+//! not compiled into the binary at all:
+//!
+//! ```toml
+//! [dependencies]
+//! ruse-scalar = { version = "0.1.0", features = ["cdn"] }
+//! ```
+//!
+//! The CDN URL is pinned to an exact version and carries a SHA-384 subresource
+//! integrity hash, so a changed bundle is rejected by the browser.
+#![forbid(unsafe_code)]
+
+use std::borrow::Cow;
+
+use ruse::{Endpoint, ErasedEndpoint, Input, Request, Response, Responses, Router, StatusCode};
+use ruse_openapi::OpenAPI;
+use serde_json::{Map, Value};
+use specta::{Type, Types, datatype::DataType};
+
+mod generated;
+
+/// The content type of the generated HTML page.
+const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
+
+/// The content type of the bundled Scalar script.
+#[cfg(not(feature = "cdn"))]
+const JAVASCRIPT_CONTENT_TYPE: &str = "application/javascript; charset=utf-8";
+
+/// The pinned Scalar browser bundle.
+#[cfg(not(feature = "cdn"))]
+const STANDALONE: &str = include_str!("../assets/standalone.js");
+
+/// Serves the Scalar API reference at `path`, reading the document from
+/// `spec_url`.
+///
+/// Add the `OpenAPI` document endpoint first, then merge this router:
+///
+/// ```no_run
+/// # use ruse::Router;
+/// # fn run(router: Router, spec: ruse_openapi::Spec) {
+/// let router = router
+///     .with(ruse_openapi::json_endpoint("/openapi.json", spec))
+///     .merge(ruse_scalar::docs("/docs", "/openapi.json"));
+/// # }
+/// ```
+///
+/// `path` is the page's route and must start with `/`. In bundled mode the
+/// script is served from `${path}/scalar.js` and is kept out of the `OpenAPI`
+/// document.
+#[must_use]
+pub fn docs(path: &'static str, spec_url: impl Into<String>) -> Router {
+    Docs::new(path, spec_url).router()
+}
+
+/// A configurable Scalar API reference.
+///
+/// [`docs`] is the short form; use this builder to change the page title or
+/// theme:
+///
+/// ```no_run
+/// # fn run() {
+/// let router = ruse_scalar::Docs::new("/docs", "/openapi.json")
+///     .title("Basic API")
+///     .theme("purple")
+///     .router();
+/// # }
+/// ```
+#[derive(Clone, Debug)]
+pub struct Docs {
+    path: &'static str,
+    spec_url: String,
+    title: String,
+    theme: Option<String>,
+}
+
+impl Docs {
+    /// Creates a Scalar UI for `spec_url`, served at `path`.
+    pub fn new(path: &'static str, spec_url: impl Into<String>) -> Self {
+        Self {
+            path,
+            spec_url: spec_url.into(),
+            title: String::from("API Reference"),
+            theme: None,
+        }
+    }
+
+    /// Sets the HTML page title.
+    #[must_use]
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// Sets the Scalar theme, for example `"purple"` or `"moon"`.
+    ///
+    /// The theme is passed through to Scalar as-is.
+    #[must_use]
+    pub fn theme(mut self, theme: impl Into<String>) -> Self {
+        self.theme = Some(theme.into());
+        self
+    }
+
+    /// Builds the router that serves the page and, in bundled mode, the script.
+    #[must_use]
+    pub fn router(self) -> Router {
+        assert!(
+            self.path.starts_with('/'),
+            "the Scalar docs path must start with `/`"
+        );
+        let path = normalize_path(self.path);
+        let docs_id = leak(format!("ruseScalarDocs{path}"));
+        let html = self.html(&script_tag(path));
+        let router = Router::new().with(html_endpoint(docs_id, path, html));
+
+        #[cfg(not(feature = "cdn"))]
+        {
+            let asset_path = leak(asset_path(path));
+            let asset_id = leak(format!("ruseScalarBundle{path}"));
+            router.with(script_endpoint(asset_id, asset_path))
+        }
+        #[cfg(feature = "cdn")]
+        {
+            router
+        }
+    }
+
+    /// Builds the page's HTML, with the document configuration serialized as
+    /// JSON so quotes and line breaks cannot escape the script.
+    fn html(&self, script: &str) -> Asset {
+        let mut configuration = Map::new();
+        configuration.insert("url".into(), Value::String(self.spec_url.clone()));
+        if let Some(theme) = &self.theme {
+            configuration.insert("theme".into(), Value::String(theme.clone()));
+        }
+        let configuration = serde_json::to_string(&Value::Object(configuration))
+            .expect("the Scalar configuration is always serializable");
+        let configuration = configuration
+            .replace("</", "<\\/")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let title = escape_html(&self.title);
+
+        Asset(Cow::Owned(format!(
+            "<!doctype html>\n\
+             <html lang=\"en\">\n\
+             <head>\n\
+             <meta charset=\"utf-8\">\n\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+             <title>{title}</title>\n\
+             </head>\n\
+             <body>\n\
+             <div id=\"app\"></div>\n\
+             {script}\n\
+             <script>Scalar.createApiReference('#app', {configuration});</script>\n\
+             </body>\n\
+             </html>\n"
+        )))
+    }
+}
+
+/// The Scalar browser bundle, or the page's HTML, as a response body.
+///
+/// It is a `Cow` so the bundled script is borrowed from the binary instead of
+/// being copied for every request.
+#[derive(Clone, Debug)]
+struct Asset(Cow<'static, str>);
+
+impl Type for Asset {
+    fn definition(types: &mut Types) -> DataType {
+        <String as Type>::definition(types)
+    }
+}
+
+impl AsRef<[u8]> for Asset {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+fn html_endpoint(id: &'static str, path: &'static str, html: Asset) -> ErasedEndpoint {
+    Endpoint::get(id, path)
+        .annotate(OpenAPI::Exclude(true))
+        .responses((Response::bytes::<Asset>(StatusCode::OK, HTML_CONTENT_TYPE),))
+        .handle(move |_request: Request<Input<()>>| {
+            let html = html.clone();
+            async move { Ok(Responses::new(html)) }
+        })
+}
+
+#[cfg(not(feature = "cdn"))]
+fn script_endpoint(id: &'static str, path: &'static str) -> ErasedEndpoint {
+    Endpoint::get(id, path)
+        .annotate(OpenAPI::Exclude(true))
+        .responses((Response::bytes::<Asset>(
+            StatusCode::OK,
+            JAVASCRIPT_CONTENT_TYPE,
+        ),))
+        .handle(move |_request: Request<Input<()>>| async move {
+            Ok(Responses::new(Asset(Cow::Borrowed(STANDALONE))))
+        })
+}
+
+#[cfg(not(feature = "cdn"))]
+fn script_tag(docs_path: &str) -> String {
+    format!(
+        "<script src=\"{}\"></script>",
+        escape_html(&asset_path(docs_path))
+    )
+}
+
+#[cfg(feature = "cdn")]
+fn script_tag(_docs_path: &str) -> String {
+    format!(
+        "<script src=\"{}\" integrity=\"{}\" crossorigin=\"anonymous\"></script>",
+        escape_html(generated::CDN_URL),
+        escape_html(generated::CDN_INTEGRITY)
+    )
+}
+
+fn normalize_path(path: &'static str) -> &'static str {
+    let path = path.trim_end_matches('/');
+    if path.is_empty() { "/" } else { path }
+}
+
+#[cfg(not(feature = "cdn"))]
+fn asset_path(path: &str) -> String {
+    if path == "/" {
+        String::from("/scalar.js")
+    } else {
+        format!("{path}/scalar.js")
+    }
+}
+
+fn leak(value: String) -> &'static str {
+    Box::leak(value.into_boxed_str())
+}
+
+fn escape_html(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(not(feature = "cdn"))]
+    mod bundled {
+        use base64::Engine;
+        use sha2::{Digest, Sha384};
+
+        use super::super::{STANDALONE, generated};
+
+        #[test]
+        fn the_bundled_script_matches_the_cdn_integrity_hash() {
+            let expected = generated::CDN_INTEGRITY
+                .strip_prefix("sha384-")
+                .expect("the integrity hash is SHA-384");
+            let actual = base64::engine::general_purpose::STANDARD
+                .encode(Sha384::digest(STANDALONE.as_bytes()));
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[cfg(feature = "cdn")]
+    mod cdn {
+        use http::StatusCode;
+
+        use super::super::{docs, generated};
+
+        #[tokio::test]
+        async fn serves_the_page_with_the_cdn_script() {
+            let router = docs("/docs", "/openapi.json");
+
+            let request = http::Request::builder()
+                .uri("/docs")
+                .body(Vec::new())
+                .unwrap();
+            let response = router.handle(request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let html = String::from_utf8(response.into_body()).unwrap();
+            assert!(html.contains(generated::CDN_URL));
+            assert!(html.contains(generated::CDN_INTEGRITY));
+            assert!(html.contains(r#"crossorigin="anonymous""#));
+
+            let request = http::Request::builder()
+                .uri("/docs/scalar.js")
+                .body(Vec::new())
+                .unwrap();
+            assert_eq!(router.handle(request).await.status(), StatusCode::NOT_FOUND);
+        }
+    }
+}
