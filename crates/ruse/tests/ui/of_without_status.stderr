@@ -1,0 +1,28 @@
+error[E0277]: `Of` doesn't give a status to a `User` response
+  --> tests/ui/of_without_status.rs:13:58
+   |
+13 | const ENDPOINT: Endpoint<Input, (response::Of<User>,)> = Endpoint::get("getUser", "/users");
+   |                                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no status for `User`
+   |
+   = help: the trait `ruse::status::StatusFor<User>` is not implemented for `Of`
+   = note: `status::Of` takes the status from `User`'s `HttpStatus` impl; implement it, or name the status as in `response::NotFound<User>`
+   = note: any other status type implements `status::Status`
+help: the trait `ruse::status::StatusFor<B>` is conditionally implemented for `Of`
+  --> src/status.rs
+   |
+   | impl<B: HttpStatus> StatusFor<B> for Of {
+   | ^^^^^^^^----------^^^^^^^^^^^^^^^^^^^^^
+   |         |
+   |         unsatisfied requirement introduced here: `User: HttpStatus`
+   = note: required for `Response<Of, User>` to implement `ruse::response::Declare`
+   = note: required for `(Response<Of, User>,)` to implement `ruse::ResponseSet`
+note: required by a bound in `Endpoint::<In, Out, Err>::get`
+  --> src/endpoint.rs
+   |
+   | impl<In, Out, Err> Endpoint<In, Out, Err>
+...
+   |     Out: ResponseSet,
+   |          ^^^^^^^^^^^ required by this bound in `Endpoint::<In, Out, Err>::get`
+...
+   |     pub const fn get(id: &'static str, path: &'static str) -> Self {
+   |
