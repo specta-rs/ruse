@@ -236,6 +236,10 @@ impl Router {
     /// [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error), its
     /// group's, then a merged or nested router's. `413` and `415` are
     /// unaffected.
+    ///
+    /// Each endpoint the default applies to must declare the replacement in
+    /// its `Err`, like the endpoint's own. A client can otherwise not tell
+    /// what the status and body mean, and validation rejects the router.
     #[must_use]
     pub fn on_decode_error<T>(self) -> Self
     where

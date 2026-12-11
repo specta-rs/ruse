@@ -3,8 +3,8 @@
 use http::{HeaderMap, HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode};
 use ruse::{
     Annotation, Body, Bytes, DecodeError, DecodeLocation, Endpoint, Errors, Headers, HttpStatus,
-    Json, Path, Payload, Query, ReplyOf, Request, RequestOf, Response, Responses, Result, Router,
-    WithHeaders, response, status,
+    Json, NoPayload, Path, Payload, Query, ReplyOf, Request, RequestOf, Response, Responses,
+    Result, Router, WithHeaders, client::Args, response, status,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -18,6 +18,30 @@ struct UserPath {
 struct ListQuery {
     page: Option<u32>,
     tag: Vec<String>,
+}
+
+/// Every field kind a query can have, for the absent-list rule: a list is
+/// empty when its key is absent, an `Option` stays `None` and a
+/// `#[serde(default)]` scalar keeps its default.
+#[derive(Debug, Serialize, Deserialize, Type)]
+struct SearchQuery {
+    term: String,
+    #[serde(default = "default_limit")]
+    limit: u32,
+    tags: Option<Vec<String>>,
+    ids: Vec<u32>,
+}
+
+const fn default_limit() -> u32 {
+    10
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+struct Search {
+    term: String,
+    limit: u32,
+    tags: Option<Vec<String>>,
+    ids: Vec<u32>,
 }
 
 #[derive(Deserialize, Type)]
@@ -100,6 +124,9 @@ type ListUsersIn = Query<ListQuery>;
 const LIST_USERS: Endpoint<ListUsersIn, (response::Ok<UserPage>,)> =
     Endpoint::get("listUsers", "/users");
 
+const SEARCH: Endpoint<Query<SearchQuery>, (response::Ok<Search>,)> =
+    Endpoint::get("search", "/search");
+
 type CreateUserApi = Endpoint<
     Json<CreateUser>,
     (
@@ -165,6 +192,15 @@ async fn list_users(req: Request<ListUsersIn>) -> Result<Responses<(response::Ok
 }
 
 #[allow(clippy::unnecessary_wraps)]
+async fn search(req: Request<Query<SearchQuery>>) -> Result<Responses<(response::Ok<Search>,)>> {
+    Ok(Responses::new(Search {
+        term: req.query.term,
+        limit: req.query.limit,
+        tags: req.query.tags,
+        ids: req.query.ids,
+    }))
+}
+
 async fn create_user(req: RequestOf<CreateUserApi>) -> ReplyOf<CreateUserApi> {
     match req.payload.name.as_str() {
         "" => Err(Errors::new(ValidationError {
@@ -225,6 +261,7 @@ fn router() -> Router {
     Router::new()
         .with(GET_USER.handle(get_user))
         .with(LIST_USERS.handle(list_users))
+        .with(SEARCH.handle(search))
         .with(CREATE_USER.handle(create_user))
         .with(DELETE_USER.handle(delete_user))
         .with(COUNT.handle(count))
@@ -310,6 +347,56 @@ async fn missing_query_option_is_none_and_url_decoding_works() {
     let page: UserPage = json(&reply);
     assert_eq!(page.page, 0);
     assert_eq!(page.tags, ["a b!"]);
+}
+
+// Regression: an empty `Vec` is sent as no key at all, so an absent list
+// must decode as `[]` rather than a missing field. A `#[serde(default)]`
+// scalar keeps its default and an `Option` stays `None`.
+#[tokio::test]
+async fn an_absent_query_list_is_empty() {
+    let reply = send(&router(), "GET", "/search?term=a", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let search: Search = json(&reply);
+    assert_eq!(search.term, "a");
+    assert_eq!(search.limit, 10);
+    assert_eq!(search.tags, None);
+    assert_eq!(search.ids, Vec::<u32>::new());
+}
+
+// Regression: a required scalar is still a missing field, so the absent-list
+// rule doesn't hide a genuinely missing value.
+#[tokio::test]
+async fn an_absent_required_query_scalar_is_a_decode_error() {
+    let reply = send(&router(), "GET", "/search?ids=1", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let error: DecodeError = json(&reply);
+    assert_eq!(error.location, DecodeLocation::Query);
+    assert!(error.message.contains("missing field `term`"), "{error}");
+}
+
+#[tokio::test]
+async fn a_client_sends_an_empty_query_list_as_no_key() {
+    let client = ruse::test::client(Router::new().with(SEARCH.handle(search)));
+    let responses = SEARCH
+        .call(
+            &client,
+            Args::new(
+                (),
+                SearchQuery {
+                    term: "a".into(),
+                    limit: 3,
+                    tags: None,
+                    ids: Vec::new(),
+                },
+                (),
+                NoPayload,
+            ),
+        )
+        .await
+        .unwrap();
+    let search = responses.take::<Search, 0>().unwrap();
+    assert_eq!(search.limit, 3);
+    assert_eq!(search.ids, Vec::<u32>::new());
 }
 
 #[tokio::test]
@@ -753,6 +840,50 @@ fn response_and_payload_annotations_reach_the_metadata() {
     assert_eq!(note(endpoint.responses()[1].annotations()), None);
     assert_eq!(note(endpoint.errors()[0].annotations()), Some("invalid"));
     assert_eq!(note(endpoint.errors()[1].annotations()), None);
+}
+
+// Regression: list annotations used to require an owned, leaked copy. They
+// now borrow a `'static` array, which keeps the constructor `const` and
+// allocates nothing.
+#[test]
+fn a_list_annotation_borrows_a_static_array() {
+    struct Keys;
+    const NAMES: [&str; 2] = ["first", "second"];
+    static STATIC_NAMES: [&str; 1] = ["static"];
+
+    let items = |annotation: Annotation| {
+        annotation
+            .as_list::<&'static str>()
+            .unwrap()
+            .copied()
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        items(Annotation::list::<Keys, _, 2>(&NAMES)),
+        ["first", "second"]
+    );
+    assert_eq!(
+        items(Annotation::list::<Keys, _, 1>(&STATIC_NAMES)),
+        ["static"]
+    );
+    assert_eq!(
+        items(Annotation::list::<Keys, _, 2>(&["a", "b"])),
+        ["a", "b"]
+    );
+
+    // An empty list is still a list, an element type mismatch yields nothing,
+    // and another kind of annotation is not a list at all.
+    let empty = Annotation::list::<Keys, &'static str, 0>(&[]);
+    assert_eq!(items(empty), Vec::<&'static str>::new());
+    assert!(
+        Annotation::list::<Keys, _, 2>(&NAMES)
+            .as_list::<u32>()
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert!(Annotation::str::<Keys>("x").as_list::<&str>().is_none());
 }
 
 #[test]

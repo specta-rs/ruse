@@ -98,21 +98,26 @@ impl From<DecodeError> for ValidationError {
     }
 }
 
-type ListUsersApi = Endpoint<Query<ListQuery>, response::Ok<Page<User>, ListHeaders>>;
+/// The `422` every endpoint in the `users` group declares: the group's
+/// `on_decode_error` replacement is an ordinary declared error.
+type ValidationErr = response::Of<ValidationError>;
+
+type ListUsersApi =
+    Endpoint<Query<ListQuery>, response::Ok<Page<User>, ListHeaders>, ValidationErr>;
 type GetUserApi = Endpoint<
     (Path<UserPath>, Headers<ApiHeaders>),
     response::Ok<User>,
-    response::Of<errors::NotFound>,
+    (response::Of<errors::NotFound>, ValidationErr),
 >;
 type CreateUserApi = Endpoint<
     Json<CreateUser>,
     response::Created<User, LocationHeader>,
-    response::Of<errors::Conflict>,
+    (response::Of<errors::Conflict>, ValidationErr),
 >;
-type DeleteUserApi = Endpoint<Path<UserPath>, response::NoContent>;
-type LoginApi = Endpoint<Form<Login>, response::Ok>;
+type DeleteUserApi = Endpoint<Path<UserPath>, response::NoContent, ValidationErr>;
+type LoginApi = Endpoint<Form<Login>, response::Ok, ValidationErr>;
 type RawApi = Endpoint<(), response::Ok<BytesBody>>;
-type FormApi = Endpoint<(), response::Ok<Form<Login>>>;
+type FormApi = Endpoint<(), response::Ok<Form<Login>>, ValidationErr>;
 type StatsApi = Endpoint<(), response::Ok<Health>>;
 type HealthApi = Endpoint<(), response::Ok<Health>>;
 type VersionApi = Endpoint<(), response::Ok<Health>>;

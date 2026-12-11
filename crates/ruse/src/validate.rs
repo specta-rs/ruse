@@ -50,6 +50,9 @@ pub enum ValidationErrorKind {
     /// response or error with a different body type, so the status would
     /// document two shapes.
     DecodeErrorStatus,
+    /// An `on_decode_error` replacement isn't declared in the endpoint's
+    /// errors, so a client can't tell what its status and body mean.
+    UndeclaredDecodeError,
     /// A prefix doesn't start with `/` or ends with `/`.
     InvalidPrefix,
     /// An endpoint needs a state type that no group, merged or nested router,
@@ -87,6 +90,7 @@ impl fmt::Display for ValidationErrorKind {
             Self::UnsupportedBody => "unsupported body",
             Self::AmbiguousPayload => "ambiguous payload",
             Self::DecodeErrorStatus => "decode error response conflicts with a declared response",
+            Self::UndeclaredDecodeError => "decode error response is not declared",
             Self::InvalidPrefix => "invalid prefix",
             Self::MissingState => "missing state",
             Self::DuplicateFallback => "duplicate fallback",
@@ -363,29 +367,47 @@ fn validate_responses(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> 
     Ok(())
 }
 
-/// Checks that a decode error replacement doesn't collide with a declaration.
+/// Checks that a decode error replacement is declared, and doesn't collide
+/// with a declaration.
+///
+/// The replacement is a response the server can send, so a client has to be
+/// able to recognise it: the endpoint's `Err` declarations must include one
+/// with the replacement's status and body type. It is then an ordinary
+/// declared error for both clients.
 fn validate_decode_error(
     endpoint: &ErasedEndpoint,
     replacement: DecodeErrorResponse,
 ) -> Result<(), ValidationError> {
     let replacement_status = replacement.status();
     let replacement_body = replacement.body().value_type();
-    let Some(declared) = endpoint
+    let conflicting = endpoint
         .responses()
         .iter()
         .chain(endpoint.errors())
         .find(|meta| {
             meta.status() == replacement_status && meta.body().value_type() != replacement_body
-        })
-    else {
+        });
+    if let Some(declared) = conflicting {
+        return Err(ValidationError::new(
+            ValidationErrorKind::DecodeErrorStatus,
+            format!(
+                "{} replaces the decode error with status {}, but also declares that status for a different body",
+                route(endpoint),
+                declared.status().as_u16()
+            ),
+        ));
+    }
+    if endpoint.errors().iter().any(|meta| {
+        meta.status() == replacement_status && meta.body().value_type() == replacement_body
+    }) {
         return Ok(());
-    };
+    }
     Err(ValidationError::new(
-        ValidationErrorKind::DecodeErrorStatus,
+        ValidationErrorKind::UndeclaredDecodeError,
         format!(
-            "{} replaces the decode error with status {}, but also declares that status for a different body",
+            "{} replaces the decode error with status {}, but its `Err` declarations have no response with that status and body type",
             route(endpoint),
-            declared.status().as_u16()
+            replacement_status.as_u16()
         ),
     ))
 }
@@ -507,6 +529,38 @@ fn flat_struct_fields(
         decoded.push((name, field_type));
     }
     Ok(decoded)
+}
+
+/// The names of a flat struct's list fields, in serde's wire form.
+///
+/// The pairs deserializer uses this so a list field with no key decodes as an
+/// empty list rather than a missing field: an empty `Vec` is sent as no key.
+/// A variable-length list is the only kind filled in. A field with a
+/// `#[serde(default)]` keeps its default (specta marks it optional), and an
+/// `Option<Vec<T>>` isn't a list, so it stays `None`.
+///
+/// A type that isn't a flat struct has no list fields.
+pub(crate) fn list_fields(schema: Schema) -> Vec<String> {
+    let mut types = Types::default();
+    let data_type = schema.data_type(&mut types);
+    let Ok(types) = types.format(&specta_serde::Format) else {
+        return Vec::new();
+    };
+    struct_fields(&data_type, &types).map_or_else(Vec::new, |fields| {
+        fields
+            .into_iter()
+            .filter(|(_, field)| !field.optional)
+            .filter(|(_, field)| {
+                field.ty.as_ref().is_some_and(|field_type| {
+                    matches!(
+                        resolve(field_type.clone(), &types),
+                        DataType::List(list) if list.length.is_none()
+                    )
+                })
+            })
+            .map(|(name, _)| name)
+            .collect()
+    })
 }
 
 /// Follows named references to the type they describe.

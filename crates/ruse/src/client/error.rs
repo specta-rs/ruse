@@ -23,9 +23,9 @@ pub enum ClientError<E> {
     /// default `DecodeError` next and reports it here.
     ///
     /// An endpoint that replaces the decode error with
-    /// [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error) gets
-    /// its replacement here instead, if the replacement is declared, or
-    /// [`Unexpected`](Self::Unexpected) otherwise.
+    /// [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error) must
+    /// declare the replacement, so it comes back as
+    /// [`Declared`](Self::Declared) instead.
     DecodeFailed(DecodeError),
     /// The server answered with a status no declaration covers.
     Unexpected {
@@ -35,6 +35,15 @@ pub enum ClientError<E> {
         headers: HeaderMap,
         /// The response body.
         body: Bytes,
+    },
+    /// A buffered response body is larger than the client's
+    /// [`max_response_size`](crate::client::Client::max_response_size).
+    ///
+    /// A streamed [`Body`](crate::Body) response isn't reported here: it's
+    /// handed over with the limit applied, so reading past it fails instead.
+    TooLarge {
+        /// The limit the response exceeded, in bytes.
+        limit: usize,
     },
     /// The transport failed, such as a connection error or a body that
     /// failed while being read.
@@ -63,6 +72,7 @@ impl<E> fmt::Debug for ClientError<E> {
                 .field("headers", headers)
                 .field("body", &body.len())
                 .finish(),
+            Self::TooLarge { limit } => f.debug_struct("TooLarge").field("limit", limit).finish(),
             Self::Transport(error) => f.debug_tuple("Transport").field(error).finish(),
             Self::Encode(message) => f.debug_tuple("Encode").field(message).finish(),
             Self::Decode(message) => f.debug_tuple("Decode").field(message).finish(),
@@ -80,6 +90,9 @@ impl<E> fmt::Display for ClientError<E> {
             }
             Self::Unexpected { status, .. } => {
                 write!(f, "the server answered with the undeclared status {status}")
+            }
+            Self::TooLarge { limit } => {
+                write!(f, "the response is larger than the {limit} byte limit")
             }
             Self::Transport(error) => write!(f, "the transport failed: {error}"),
             Self::Encode(message) => write!(f, "the request couldn't be encoded: {message}"),

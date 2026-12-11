@@ -21,16 +21,18 @@ use std::fmt;
 use bytes::{BufMut, Bytes, BytesMut};
 use http::HeaderValue;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use specta::Type;
 
 use crate::{
     body::BoxError,
-    meta::{Format, MediaType},
+    meta::{Format, MediaType, Schema},
 };
 
 #[cfg(feature = "multipart")]
 pub(crate) use pairs::Strings;
 pub(crate) use pairs::{
-    cookie_decode, from_headers, from_pairs, header_pairs, parse_query, path_decode,
+    cookie_decode, from_headers, from_headers_with, from_pairs, header_pairs, parse_query,
+    path_decode,
 };
 
 /// Where a request part failed to decode.
@@ -259,10 +261,10 @@ impl<T: Serialize> Encoder<T> for Form {
     }
 }
 
-impl<T: DeserializeOwned> Decoder<T> for Form {
+impl<T: DeserializeOwned + Type + 'static> Decoder<T> for Form {
     fn decode(body: Bytes) -> Result<T, String> {
         let body = std::str::from_utf8(&body).map_err(|error| error.to_string())?;
-        from_pairs(parse_query(body))
+        from_pairs(parse_query(body), Some(Schema::of::<T>()))
     }
 }
 

@@ -36,7 +36,7 @@
 //! the page itself is revalidated every time.
 #![forbid(unsafe_code)]
 
-use ruse::Router;
+use ruse::{Group, Router};
 use serde_json::{Map, Value};
 
 use crate::ui::{self, Asset};
@@ -173,42 +173,36 @@ impl Docs {
             "the Swagger UI docs path must start with `/`"
         );
         let path = ui::normalize_path(self.path);
-        let docs_id = ui::leak(format!("ruseSwaggerDocs{path}"));
         let html = self.html(&script_tags(path));
-        let router = Router::new().with(ui::asset_endpoint(
-            docs_id,
-            path,
+        // The group is named after the docs path, which namespaces the fixed
+        // operation ids, so several docs routers can share a document. The
+        // endpoints' paths are relative to the docs root and mounted below.
+        let docs = Group::new(path).with(ui::asset_endpoint(
+            "ruseSwaggerDocs",
+            "/",
             ui::HTML_CONTENT_TYPE,
             ui::PAGE_CACHE,
             html,
         ));
 
         #[cfg(all(feature = "swagger-bundled", not(feature = "swagger-cdn")))]
-        {
-            let css_path = ui::leak(ui::asset_path(path, "swagger-ui.css"));
-            let css_id = ui::leak(format!("ruseSwaggerStyles{path}"));
-            let bundle_path = ui::leak(ui::asset_path(path, "swagger-ui.js"));
-            let bundle_id = ui::leak(format!("ruseSwaggerBundle{path}"));
-            router
-                .with(ui::asset_endpoint(
-                    css_id,
-                    css_path,
-                    CSS_CONTENT_TYPE,
-                    ui::IMMUTABLE_CACHE,
-                    Asset(ruse::bytes::Bytes::from_static(CSS.as_bytes())),
-                ))
-                .with(ui::asset_endpoint(
-                    bundle_id,
-                    bundle_path,
-                    JAVASCRIPT_CONTENT_TYPE,
-                    ui::IMMUTABLE_CACHE,
-                    Asset(ruse::bytes::Bytes::from_static(BUNDLE.as_bytes())),
-                ))
-        }
-        #[cfg(feature = "swagger-cdn")]
-        {
-            router
-        }
+        let docs = docs
+            .with(ui::asset_endpoint(
+                "ruseSwaggerStyles",
+                "/swagger-ui.css",
+                CSS_CONTENT_TYPE,
+                ui::IMMUTABLE_CACHE,
+                Asset(ruse::bytes::Bytes::from_static(CSS.as_bytes())),
+            ))
+            .with(ui::asset_endpoint(
+                "ruseSwaggerBundle",
+                "/swagger-ui.js",
+                JAVASCRIPT_CONTENT_TYPE,
+                ui::IMMUTABLE_CACHE,
+                Asset(ruse::bytes::Bytes::from_static(BUNDLE.as_bytes())),
+            ));
+
+        ui::mount(path, Router::new().group(docs))
     }
 
     /// Builds the page's HTML, with the configuration serialized as JSON so

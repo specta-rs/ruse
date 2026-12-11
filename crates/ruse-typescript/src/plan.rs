@@ -2,12 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use ruse::{
-    BodyKind, BodyMeta, DecodeErrorResponse, ErasedEndpoint, Format, MediaType, Method, Router,
-    Schema,
-};
-
-use crate::Error;
+use ruse::{BodyKind, BodyMeta, ErasedEndpoint, Format, MediaType, Method, Router, Schema};
 
 /// One endpoint that becomes a client method.
 pub(crate) struct EndpointPlan {
@@ -33,8 +28,21 @@ pub(crate) struct EndpointPlan {
     pub(crate) responses: Vec<ResponsePlan>,
     /// The declared errors.
     pub(crate) errors: Vec<ResponsePlan>,
-    /// The response for a request that can't be decoded.
-    pub(crate) decode_error: DecodeErrorPlan,
+    /// Whether the default `400 DecodeError` is reachable.
+    ///
+    /// An `on_decode_error` replacement is a declared error, so the client
+    /// types it like any other: this is `false` when one applies.
+    pub(crate) decode_error: bool,
+}
+
+impl EndpointPlan {
+    /// Whether a success response or error declares `status`.
+    pub(crate) fn declares(&self, status: u16) -> bool {
+        self.responses
+            .iter()
+            .chain(&self.errors)
+            .any(|response| response.status == status)
+    }
 }
 
 /// How a payload is sent.
@@ -95,27 +103,6 @@ impl Encoding {
     }
 }
 
-/// The response for a request that can't be decoded.
-pub(crate) enum DecodeErrorPlan {
-    /// The default `400 DecodeError`.
-    Default,
-    /// A replacement declared with `on_decode_error`.
-    Replacement {
-        /// The replacement's status.
-        status: u16,
-        /// The replacement's body, or `None` when its status is bodyless.
-        value: Option<BodyValue>,
-    },
-}
-
-/// Why an endpoint couldn't be planned.
-enum PlanFailure {
-    /// The endpoint is valid but the client can't represent it.
-    Skip(String),
-    /// Generation cannot continue.
-    Fatal(Error),
-}
-
 /// An endpoint the client can't represent.
 pub(crate) struct SkippedEndpoint {
     /// The identifier the router uses.
@@ -130,14 +117,13 @@ pub(crate) struct SkippedEndpoint {
 
 /// Plans every endpoint, separating the ones the client supports from the
 /// rest.
-pub(crate) fn plan(router: &Router) -> Result<(Vec<EndpointPlan>, Vec<SkippedEndpoint>), Error> {
+pub(crate) fn plan(router: &Router) -> (Vec<EndpointPlan>, Vec<SkippedEndpoint>) {
     let mut plans = Vec::new();
     let mut skipped = Vec::new();
     for endpoint in router.endpoints() {
         match plan_endpoint(endpoint, router) {
             Ok(plan) => plans.push(plan),
-            Err(PlanFailure::Fatal(error)) => return Err(error),
-            Err(PlanFailure::Skip(reason)) => skipped.push(SkippedEndpoint {
+            Err(reason) => skipped.push(SkippedEndpoint {
                 operation_id: endpoint.operation_id().into_owned(),
                 method: endpoint.method().as_str(),
                 path: endpoint.path().to_owned(),
@@ -145,17 +131,18 @@ pub(crate) fn plan(router: &Router) -> Result<(Vec<EndpointPlan>, Vec<SkippedEnd
             }),
         }
     }
-    Ok((plans, skipped))
+    (plans, skipped)
 }
 
-fn plan_endpoint(endpoint: &ErasedEndpoint, router: &Router) -> Result<EndpointPlan, PlanFailure> {
+/// Plans one endpoint, or says why the client can't represent it.
+fn plan_endpoint(endpoint: &ErasedEndpoint, router: &Router) -> Result<EndpointPlan, String> {
     let input = endpoint.input();
-    let payload = plan_payload(input.payload()).map_err(PlanFailure::Skip)?;
+    let payload = plan_payload(input.payload())?;
     let head = endpoint.method() == Method::Head;
 
     let mut responses = Vec::with_capacity(endpoint.responses().len());
     for meta in endpoint.responses() {
-        responses.push(plan_response(meta, head).map_err(PlanFailure::Skip)?);
+        responses.push(plan_response(meta, head)?);
     }
     // The runtime answers `204 No Content` when an endpoint declares no
     // success responses.
@@ -169,7 +156,7 @@ fn plan_endpoint(endpoint: &ErasedEndpoint, router: &Router) -> Result<EndpointP
     }
     let mut errors = Vec::with_capacity(endpoint.errors().len());
     for meta in endpoint.errors() {
-        errors.push(plan_response(meta, head).map_err(PlanFailure::Skip)?);
+        errors.push(plan_response(meta, head)?);
     }
 
     Ok(EndpointPlan {
@@ -187,8 +174,7 @@ fn plan_endpoint(endpoint: &ErasedEndpoint, router: &Router) -> Result<EndpointP
         payload,
         responses,
         errors,
-        decode_error: plan_decode_error(router.on_decode_error_for(endpoint))
-            .map_err(PlanFailure::Fatal)?,
+        decode_error: router.on_decode_error_for(endpoint).is_none(),
     })
 }
 
@@ -292,28 +278,6 @@ fn plan_media(body: BodyMeta) -> Result<Vec<(&'static str, Encoding)>, String> {
         planned.push((media.content_type(), encoding));
     }
     Ok(planned)
-}
-
-fn plan_decode_error(replacement: Option<DecodeErrorResponse>) -> Result<DecodeErrorPlan, Error> {
-    let Some(replacement) = replacement else {
-        return Ok(DecodeErrorPlan::Default);
-    };
-    let status = replacement.status().as_u16();
-    if !replacement.has_body() {
-        return Ok(DecodeErrorPlan::Replacement {
-            status,
-            value: None,
-        });
-    }
-    let Some(schema) = replacement.body().schema() else {
-        return Err(Error::UnsupportedType {
-            message: "the decode error replacement has no schema".into(),
-        });
-    };
-    Ok(DecodeErrorPlan::Replacement {
-        status,
-        value: Some(BodyValue::Structured(schema)),
-    })
 }
 
 /// Maps a media type to the encoding the client understands.

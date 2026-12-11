@@ -730,6 +730,135 @@ async fn the_three_response_modes_agree() {
     assert_eq!(body.id, 2);
 }
 
+// -- response size limits ---------------------------------------------------
+//
+// A buffered response is read into memory, so the client limits it to
+// `DEFAULT_MAX_SIZE` unless `max_response_size` changes it. A streamed `Body`
+// response is handed over as it arrives, with the limit applied to the body
+// itself.
+
+#[tokio::test]
+async fn a_buffered_response_over_the_limit_is_too_large() {
+    let client =
+        ruse::test::client(Router::new().with(JSON.handle(json))).max_response_size(Some(8));
+    let args = || {
+        ruse::client::Args::new(
+            (),
+            (),
+            (),
+            User {
+                id: 1,
+                name: "ferris".to_owned(),
+            },
+        )
+    };
+
+    let error = JSON.call(&client, args()).await.unwrap_err();
+    assert!(
+        matches!(error, ClientError::TooLarge { limit: 8 }),
+        "got {error:?}"
+    );
+
+    // `call_with_raw` decodes too, so the same limit applies.
+    let error = JSON.call_with_raw(&client, args()).await.unwrap_err();
+    assert!(
+        matches!(error, ClientError::TooLarge { limit: 8 }),
+        "got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_buffered_response_under_the_limit_decodes() {
+    let client =
+        ruse::test::client(Router::new().with(JSON.handle(json))).max_response_size(Some(1024));
+    let user = JSON
+        .call(
+            &client,
+            ruse::client::Args::new(
+                (),
+                (),
+                (),
+                User {
+                    id: 1,
+                    name: "ferris".to_owned(),
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .take::<User, 0>()
+        .unwrap();
+    assert_eq!(user.id, 1);
+}
+
+#[tokio::test]
+async fn a_none_response_limit_disables_the_limit() {
+    let client = ruse::test::client(Router::new().with(JSON.handle(json)))
+        .max_response_size(Some(1))
+        .max_response_size(None);
+    let user = JSON
+        .call(
+            &client,
+            ruse::client::Args::new(
+                (),
+                (),
+                (),
+                User {
+                    id: 3,
+                    name: "ferris".to_owned(),
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .take::<User, 0>()
+        .unwrap();
+    assert_eq!(user.id, 3);
+}
+
+#[tokio::test]
+async fn a_streamed_body_errors_past_the_limit() {
+    let client =
+        ruse::test::client(Router::new().with(STREAM.handle(stream))).max_response_size(Some(5));
+    let body = STREAM
+        .call(&client, ruse::client::Args::default())
+        .await
+        .unwrap()
+        .take::<Body, 0>()
+        .unwrap();
+    // The first chunk is already larger than the limit.
+    let error = body.collect().await.unwrap_err();
+    assert!(
+        error.to_string().contains("larger than its limit"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn call_raw_ignores_the_limit() {
+    let client =
+        ruse::test::client(Router::new().with(JSON.handle(json))).max_response_size(Some(1));
+    let body = JSON
+        .call_raw(
+            &client,
+            ruse::client::Args::new(
+                (),
+                (),
+                (),
+                User {
+                    id: 4,
+                    name: "ferris".to_owned(),
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .into_body();
+    let bytes = body.collect().await.unwrap();
+    let user: User = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(user.id, 4);
+}
+
 // -- HEAD and bodyless responses -------------------------------------------
 //
 // A response to `HEAD` never has a body (RFC 9110 §9.3.2), so the client must

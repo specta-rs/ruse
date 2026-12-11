@@ -125,6 +125,10 @@ impl Group {
     /// A group default sits between the endpoint and the router: the
     /// endpoint's own replacement wins, then the group's, then a merged or
     /// nested router's, then the router the group was added to.
+    ///
+    /// Every endpoint in the group must declare the replacement that applies
+    /// to it in its `Err`: the group's own, or the endpoint's when it sets
+    /// one.
     #[must_use]
     pub fn on_decode_error<T>(mut self) -> Self
     where

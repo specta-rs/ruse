@@ -63,6 +63,8 @@ async fn send(
 
 type FormApi = Endpoint<Form<CreateUser>, (response::Ok<CreateUser>,)>;
 
+const FORM_API: FormApi = Endpoint::post("form", "/form");
+
 async fn echo_form(req: RequestOf<FormApi>) -> ReplyOf<FormApi> {
     // The payload arrives as the plain type, not a wrapper.
     let user: CreateUser = req.payload;
@@ -113,7 +115,7 @@ const PROBLEM: Endpoint<(), (response::Ok<User>,)> = Endpoint::get("problem", "/
 
 fn router() -> Router {
     Router::new()
-        .with(FormApi::post("form", "/form").handle(echo_form))
+        .with(FORM_API.handle(echo_form))
         .with(AcceptsApi::post("accepts", "/accepts").handle(echo_accepts))
         .with(TextApi::post("text", "/text").handle(shout))
         .with(CSV.handle(|_| async { Ok(Responses::new("a,b\n1,2\n")) }))
@@ -156,6 +158,53 @@ async fn decodes_a_form_payload_with_repeated_keys() {
             age: Some(7),
         }
     );
+}
+
+// Regression: an empty `Vec` is sent as no key at all, so an absent form
+// list must decode as `[]` rather than a missing field.
+#[tokio::test]
+async fn an_absent_form_list_is_empty() {
+    let reply = send(
+        &router(),
+        "POST",
+        "/form",
+        &[("content-type", FORM)],
+        b"name=x&age=7",
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let user: CreateUser = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(
+        user,
+        CreateUser {
+            name: "x".into(),
+            tags: Vec::new(),
+            age: Some(7),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_client_sends_an_empty_form_list_as_no_key() {
+    let client = ruse::test::client(Router::new().with(FORM_API.handle(echo_form)));
+    let responses = FORM_API
+        .call(
+            &client,
+            ruse::client::Args::new(
+                (),
+                (),
+                (),
+                CreateUser {
+                    name: "x".into(),
+                    tags: Vec::new(),
+                    age: None,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    let user = responses.take::<CreateUser, 0>().unwrap();
+    assert_eq!(user.tags, Vec::<String>::new());
 }
 
 #[tokio::test]

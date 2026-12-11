@@ -28,6 +28,7 @@ use std::{fmt, future::Future, pin::Pin};
 use crate::{
     body::{Body, BoxError},
     method::Method,
+    payload::DEFAULT_MAX_SIZE,
 };
 
 mod args;
@@ -101,6 +102,7 @@ pub struct Client<T> {
     map_request: Option<RequestMap>,
     map_response: Option<ResponseMap>,
     routes: Option<Routes>,
+    max_response_size: Option<usize>,
 }
 
 impl<T> Client<T> {
@@ -115,6 +117,7 @@ impl<T> Client<T> {
             map_request: None,
             map_response: None,
             routes: None,
+            max_response_size: Some(usize::try_from(DEFAULT_MAX_SIZE).unwrap_or(usize::MAX)),
         }
     }
 
@@ -180,6 +183,26 @@ impl<T> Client<T> {
         self
     }
 
+    /// Sets the largest response body the client decodes, in bytes.
+    ///
+    /// The default is [`DEFAULT_MAX_SIZE`] (2 MiB), the same as the default
+    /// limit for a buffered payload. [`Endpoint::call`](crate::Endpoint::call)
+    /// and `call_with_raw` fail with [`ClientError::TooLarge`] when a buffered
+    /// response is larger, and a streamed [`Body`] response is handed over
+    /// with the limit still applied, so reading past it fails.
+    ///
+    /// `None` removes the limit. Use it only when the response size is bounded
+    /// some other way: an unbounded response is read into memory.
+    ///
+    /// The limit doesn't reach [`call_raw`](crate::Endpoint::call_raw), which
+    /// returns the raw response for the caller to read. That is the escape
+    /// hatch for responses larger than the limit.
+    #[must_use]
+    pub fn max_response_size(mut self, limit: Option<usize>) -> Self {
+        self.max_response_size = limit;
+        self
+    }
+
     /// The transport the client sends with.
     pub fn transport(&self) -> &T {
         &self.transport
@@ -188,6 +211,11 @@ impl<T> Client<T> {
     /// The base URL, without a trailing slash.
     pub(crate) fn base_url_str(&self) -> &str {
         self.base_url.trim_end_matches('/')
+    }
+
+    /// The largest response body a buffered decode will read.
+    pub(crate) fn response_limit(&self) -> Option<usize> {
+        self.max_response_size
     }
 
     /// Resolves the full path an endpoint's request is sent to.
@@ -238,6 +266,7 @@ impl<T> fmt::Debug for Client<T> {
             .field("routes", &self.routes)
             .field("map_request", &self.map_request.is_some())
             .field("map_response", &self.map_response.is_some())
+            .field("max_response_size", &self.max_response_size)
             .finish_non_exhaustive()
     }
 }

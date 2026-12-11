@@ -479,7 +479,7 @@ fn decode_parts<In: InputType>(
     parts: &http::request::Parts,
 ) -> Result<DecodedParts<In>, DecodeError> {
     let path = decode_part(
-        codec::from_pairs::<In::Path>(path_params),
+        codec::from_pairs::<In::Path>(path_params, input.path()),
         DecodeLocation::Path,
     )?;
     let query_pairs = match (input.query(), parts.uri.query()) {
@@ -487,17 +487,17 @@ fn decode_parts<In: InputType>(
         _ => Vec::new(),
     };
     let query = decode_part(
-        codec::from_pairs::<In::Query>(query_pairs),
+        codec::from_pairs::<In::Query>(query_pairs, input.query()),
         DecodeLocation::Query,
     )?;
     let typed_headers = if input.headers().is_some() {
         decode_part(
-            codec::from_headers::<In::Headers>(&parts.headers),
+            codec::from_headers_with::<In::Headers>(&parts.headers, input.headers()),
             DecodeLocation::Headers,
         )?
     } else {
         decode_part(
-            codec::from_pairs::<In::Headers>(Vec::new()),
+            codec::from_pairs::<In::Headers>(Vec::new(), None),
             DecodeLocation::Headers,
         )?
     };

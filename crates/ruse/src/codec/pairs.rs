@@ -8,10 +8,31 @@ use serde::{
     Deserializer, Serialize,
     de::{self, DeserializeOwned, MapAccess, SeqAccess, Visitor},
 };
+use specta::Type;
+
+use crate::meta::Schema;
 
 /// Decodes a request part from name/value pairs.
-pub(crate) fn from_pairs<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T, String> {
-    T::deserialize(Pairs::new(pairs, false)).map_err(|error| error.to_string())
+///
+/// `schema` is `T`'s definition when the caller has it, and `None` when it
+/// doesn't. It's what names the fields that are lists, so a list field that
+/// is absent from the pairs decodes as an empty list: an empty `Vec` is sent
+/// as no key at all, so a missing key isn't an error.
+pub(crate) fn from_pairs<T: DeserializeOwned>(
+    pairs: Vec<(String, String)>,
+    schema: Option<Schema>,
+) -> Result<T, String> {
+    T::deserialize(Pairs::new(pairs, false, schema)).map_err(|error| error.to_string())
+}
+
+/// Decodes the request's typed headers from `T`'s own definition.
+///
+/// The server has the endpoint's metadata already and calls
+/// [`from_headers_with`] instead.
+pub(crate) fn from_headers<T: DeserializeOwned + Type + 'static>(
+    headers: &HeaderMap,
+) -> Result<T, String> {
+    from_headers_with(headers, Some(Schema::of::<T>()))
 }
 
 /// Decodes the request's typed headers.
@@ -22,10 +43,17 @@ pub(crate) fn from_pairs<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> R
 /// field sees the combination. A list field also splits one line on commas,
 /// trimming the whitespace after each one.
 ///
+/// A list field with no header decodes as an empty list, because a client
+/// sends an empty list as no header.
+///
 /// A value that isn't valid UTF-8 can't be decoded into a typed headers
 /// struct, so it fails the whole header part. The message names the header.
-pub(crate) fn from_headers<T: DeserializeOwned>(headers: &HeaderMap) -> Result<T, String> {
-    T::deserialize(Pairs::new(combined_headers(headers)?, true)).map_err(|error| error.to_string())
+pub(crate) fn from_headers_with<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    schema: Option<Schema>,
+) -> Result<T, String> {
+    T::deserialize(Pairs::new(combined_headers(headers)?, true, schema))
+        .map_err(|error| error.to_string())
 }
 
 /// The request's headers as one combined value per name, in a stable order.
@@ -115,8 +143,8 @@ fn percent_decode(value: &str, plus_is_space: bool) -> String {
 /// Non-string scalar values are stringified, a list is joined with `", "`
 /// (which is what the TypeScript client splits on), and nulls and nested
 /// objects are skipped because they have no single header representation.
-/// An empty list omits its header, so a client decodes it as an empty list
-/// when the field has `#[serde(default)]`.
+/// An empty list omits its header, and a client decodes that as an empty
+/// list.
 pub(crate) fn header_pairs<T: Serialize + ?Sized>(headers: &T) -> Vec<(String, String)> {
     let Ok(serde_json::Value::Object(fields)) = serde_json::to_value(headers) else {
         return Vec::new();
@@ -155,10 +183,12 @@ struct Pairs {
     entries: Vec<(String, Vec<String>)>,
     /// Whether a list value is split on commas, as typed headers are.
     split_commas: bool,
+    /// The decoded type's definition, for naming its list fields.
+    schema: Option<Schema>,
 }
 
 impl Pairs {
-    fn new(pairs: Vec<(String, String)>, split_commas: bool) -> Self {
+    fn new(pairs: Vec<(String, String)>, split_commas: bool, schema: Option<Schema>) -> Self {
         let mut entries: Vec<(String, Vec<String>)> = Vec::new();
         for (name, value) in pairs {
             match entries.iter_mut().find(|(existing, _)| *existing == name) {
@@ -169,6 +199,7 @@ impl Pairs {
         Self {
             entries,
             split_commas,
+            schema,
         }
     }
 }
@@ -181,11 +212,21 @@ impl<'de> Deserializer<'de> for Pairs {
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_map(PairsMap {
-            entries: self.entries.into_iter(),
-            current: None,
-            split_commas: self.split_commas,
-        })
+        visitor.visit_map(PairsMap::new(self.entries, Vec::new(), self.split_commas))
+    }
+
+    /// Decodes a struct, filling its absent list fields with empty lists.
+    ///
+    /// A field with a serde default is never filled in, so its default
+    /// applies, and an `Option` is left absent, so it stays `None`.
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        let absent = absent_lists(self.schema, &self.entries, fields);
+        visitor.visit_map(PairsMap::new(self.entries, absent, self.split_commas))
     }
 
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
@@ -214,14 +255,55 @@ impl<'de> Deserializer<'de> for Pairs {
 
     serde::forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf seq tuple tuple_struct enum identifier ignored_any struct
+        bytes byte_buf seq tuple tuple_struct enum identifier ignored_any
     }
+}
+
+/// The list fields `fields` declares that `entries` leaves out.
+///
+/// Only a variable-length list is filled in: an `Option` stays `None` and a
+/// field with a serde default keeps it. The `specta` definition is only read
+/// when a field is missing, so a complete request never pays for it.
+fn absent_lists(
+    schema: Option<Schema>,
+    entries: &[(String, Vec<String>)],
+    fields: &'static [&'static str],
+) -> Vec<String> {
+    let missing = |name: &str| !entries.iter().any(|(existing, _)| existing == name);
+    if fields.iter().all(|name| !missing(name)) {
+        return Vec::new();
+    }
+    let Some(schema) = schema else {
+        return Vec::new();
+    };
+    let lists = crate::validate::list_fields(schema);
+    fields
+        .iter()
+        .filter(|name| missing(name) && lists.iter().any(|list| list == *name))
+        .map(|name| (*name).to_owned())
+        .collect()
 }
 
 struct PairsMap {
     entries: std::vec::IntoIter<(String, Vec<String>)>,
+    /// The absent list fields, after every entry.
+    absent: std::vec::IntoIter<String>,
     current: Option<Vec<String>>,
+    /// Whether the key just yielded is one of `absent`.
+    current_absent: bool,
     split_commas: bool,
+}
+
+impl PairsMap {
+    fn new(entries: Vec<(String, Vec<String>)>, absent: Vec<String>, split_commas: bool) -> Self {
+        Self {
+            entries: entries.into_iter(),
+            absent: absent.into_iter(),
+            current: None,
+            current_absent: false,
+            split_commas,
+        }
+    }
 }
 
 impl<'de> MapAccess<'de> for PairsMap {
@@ -231,10 +313,17 @@ impl<'de> MapAccess<'de> for PairsMap {
     where
         K: de::DeserializeSeed<'de>,
     {
-        let Some((name, values)) = self.entries.next() else {
+        if let Some((name, values)) = self.entries.next() {
+            self.current = Some(values);
+            self.current_absent = false;
+            return seed
+                .deserialize(de::value::StringDeserializer::new(name))
+                .map(Some);
+        }
+        let Some(name) = self.absent.next() else {
             return Ok(None);
         };
-        self.current = Some(values);
+        self.current_absent = true;
         seed.deserialize(de::value::StringDeserializer::new(name))
             .map(Some)
     }
@@ -243,6 +332,10 @@ impl<'de> MapAccess<'de> for PairsMap {
     where
         V: de::DeserializeSeed<'de>,
     {
+        if self.current_absent {
+            self.current_absent = false;
+            return seed.deserialize(Absent);
+        }
         let values = self
             .current
             .take()
@@ -251,6 +344,67 @@ impl<'de> MapAccess<'de> for PairsMap {
             values,
             split_commas: self.split_commas,
         })
+    }
+}
+
+/// The value of a list field whose key is absent: the empty list.
+///
+/// [`absent_lists`] only fills in list fields, so anything else reaching here
+/// is a caller bug.
+struct Absent;
+
+impl<'de> Deserializer<'de> for Absent {
+    type Error = de::value::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
+        Err(de::Error::custom(
+            "the field is absent, and its type is not a list",
+        ))
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        visitor.visit_none()
+    }
+
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        visitor.visit_seq(AbsentSeq)
+    }
+
+    fn deserialize_tuple<V: Visitor<'de>>(
+        self,
+        _length: usize,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_seq(AbsentSeq)
+    }
+
+    fn deserialize_tuple_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _length: usize,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_seq(AbsentSeq)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf map struct enum identifier ignored_any unit unit_struct
+        newtype_struct
+    }
+}
+
+/// No elements.
+struct AbsentSeq;
+
+impl<'de> SeqAccess<'de> for AbsentSeq {
+    type Error = de::value::Error;
+
+    fn next_element_seed<T>(&mut self, _seed: T) -> Result<Option<T::Value>, Self::Error>
+    where
+        T: de::DeserializeSeed<'de>,
+    {
+        Ok(None)
     }
 }
 

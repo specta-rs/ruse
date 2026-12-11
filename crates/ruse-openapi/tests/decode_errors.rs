@@ -2,9 +2,9 @@
 
 use ruse::{
     DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Json, ReplyOf, Request, RequestOf,
-    Responses, Router, StatusCode, response,
+    Response, Responses, Router, StatusCode, response,
 };
-use ruse_openapi::{Error, Info, generate};
+use ruse_openapi::{Error, Info, OpenAPI, generate};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -85,7 +85,9 @@ struct CreateItem {
     name: String,
 }
 
-type CreateApi = Endpoint<Json<CreateItem>, response::Ok<Item>>;
+// The replacement is one of the endpoint's errors, so it is documented and
+// typed like any other.
+type CreateApi = Endpoint<Json<CreateItem>, response::Ok<Item>, response::Of<ValidationError>>;
 
 async fn create(req: RequestOf<CreateApi>) -> ReplyOf<CreateApi> {
     Ok(Responses::new(Item {
@@ -97,6 +99,11 @@ fn replacement() -> Router {
     let router = Router::new().with(
         CreateApi::post("createItem", "/items")
             .on_decode_error::<ValidationError>()
+            // The replacement is an ordinary declared error, so its
+            // annotations describe the `422`.
+            .errors(
+                Response::new().annotate(OpenAPI::Description("The request could not be decoded.")),
+            )
             .handle(create),
     );
     assert_eq!(
@@ -231,7 +238,7 @@ fn a_declared_replacement_is_not_duplicated() {
 // `Content-Type: application/json`. The response now matches the document.
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Serialize, Type)]
+#[derive(Debug, Default, Serialize, Type)]
 struct NoContentError;
 
 impl HttpStatus for NoContentError {
@@ -250,11 +257,10 @@ struct BodylessPayload {
     name: String,
 }
 
-type JsonApi = Endpoint<Json<BodylessPayload>, (response::Ok<String>,)>;
+type JsonApi =
+    Endpoint<Json<BodylessPayload>, (response::Ok<String>,), (response::Of<NoContentError>,)>;
 
-async fn json_handler(
-    _request: Request<Json<BodylessPayload>>,
-) -> ruse::Result<Responses<(response::Ok<String>,)>> {
+async fn json_handler(_request: Request<Json<BodylessPayload>>) -> ReplyOf<JsonApi> {
     Ok(Responses::new(String::new()))
 }
 
@@ -263,6 +269,7 @@ async fn a_bodyless_decode_error_replacement_is_served_bodyless() {
     let router = Router::new().with(
         JsonApi::post("post", "/post")
             .on_decode_error::<NoContentError>()
+            .errors((Response::new().no_content(),))
             .handle(json_handler),
     );
     let spec = spec(&router);

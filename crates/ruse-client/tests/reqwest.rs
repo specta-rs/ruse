@@ -117,3 +117,54 @@ async fn a_real_server_round_trips() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn the_response_limit_applies_over_a_real_server() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new().with(GET_USER.handle(get_user));
+    let table = ruse_client::Routes::of(&router);
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+
+    let client = ruse_client::client(format!("http://{address}"))
+        .routes(table)
+        .max_response_size(Some(8));
+
+    let error = GET_USER
+        .call(
+            &client,
+            ruse_client::Args::new(UserPath { id: 7 }, (), (), ruse::NoPayload),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::TooLarge { limit: 8 }),
+        "got {error:?}"
+    );
+
+    // A larger limit decodes the same response.
+    let client = client.max_response_size(Some(1024));
+    let user = GET_USER
+        .call(
+            &client,
+            ruse_client::Args::new(UserPath { id: 7 }, (), (), ruse::NoPayload),
+        )
+        .await
+        .unwrap()
+        .take::<User, 0>()
+        .unwrap();
+    assert_eq!(user.id, 7);
+
+    // Raw mode returns the response untouched.
+    let client = client.max_response_size(Some(1));
+    let raw = GET_USER
+        .call_raw(
+            &client,
+            ruse_client::Args::new(UserPath { id: 7 }, (), (), ruse::NoPayload),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raw.status(), StatusCode::OK);
+
+    server.abort();
+}

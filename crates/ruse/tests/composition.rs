@@ -3,7 +3,7 @@
 use http::{Request as HttpRequest, Response as HttpResponse, StatusCode, header};
 use ruse::{
     Annotation, Body, DecodeError, Endpoint, ErasedEndpoint, Group, HttpStatus, Json, Path,
-    Request, Responses, Router, State, ValidationErrorKind, response,
+    ReplyOf, Request, RequestOf, Responses, Router, State, ValidationErrorKind, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -407,14 +407,25 @@ struct Payload {
     name: String,
 }
 
-type PayloadApi = Endpoint<Json<Payload>>;
+/// The two replacements' declarations. A replacement must be one of the
+/// endpoint's errors, so each shape carries the one its scope resolves to.
+type InnerApi = Endpoint<Json<Payload>, (), (response::Of<InnerError>,)>;
+type OuterApi = Endpoint<Json<Payload>, (), (response::Of<OuterError>,)>;
 
-async fn payload(_req: Request<Json<Payload>>) -> ruse::Result<Responses<()>> {
+async fn inner_payload(_req: RequestOf<InnerApi>) -> ReplyOf<InnerApi> {
     Ok(Responses::empty())
 }
 
-fn faulty_payload(id: &'static str, path: &'static str) -> ErasedEndpoint {
-    PayloadApi::post(id, path).handle(payload)
+async fn outer_payload(_req: RequestOf<OuterApi>) -> ReplyOf<OuterApi> {
+    Ok(Responses::empty())
+}
+
+fn inner_payload_at(id: &'static str, path: &'static str) -> ErasedEndpoint {
+    InnerApi::post(id, path).handle(inner_payload)
+}
+
+fn outer_payload_at(id: &'static str, path: &'static str) -> ErasedEndpoint {
+    OuterApi::post(id, path).handle(outer_payload)
 }
 
 async fn bad_json(router: &Router, path: &str) -> Reply {
@@ -431,10 +442,10 @@ async fn bad_json(router: &Router, path: &str) -> Reply {
 #[tokio::test]
 async fn merged_router_decode_errors_are_scoped_to_their_endpoints() {
     let inner = Router::new()
-        .with(faulty_payload("inner", "/inner"))
+        .with(inner_payload_at("inner", "/inner"))
         .on_decode_error::<InnerError>();
     let outer = Router::new()
-        .with(faulty_payload("outer", "/outer"))
+        .with(outer_payload_at("outer", "/outer"))
         .on_decode_error::<OuterError>()
         .merge(inner);
 
@@ -452,11 +463,11 @@ async fn merged_router_decode_errors_are_scoped_to_their_endpoints() {
 async fn a_group_decode_error_sits_between_endpoint_and_router() {
     let group = Group::new("g")
         .on_decode_error::<InnerError>()
-        .with(faulty_payload("grouped", "/grouped"))
+        .with(inner_payload_at("grouped", "/grouped"))
         .with(
-            PayloadApi::post("own", "/own")
+            OuterApi::post("own", "/own")
                 .on_decode_error::<OuterError>()
-                .handle(payload),
+                .handle(outer_payload),
         );
     let router = Router::new().group(group);
     // The router default is the least specific, and the group's 418 beats it.

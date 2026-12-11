@@ -26,6 +26,13 @@
 //!
 //! On `wasm32`, reqwest uses the browser's `fetch`; streamed request bodies
 //! are buffered first because a `fetch` body can't be fed chunk by chunk.
+//!
+//! A decoded response body is limited by [`Client::max_response_size`] (2 MiB
+//! by default). On native targets reqwest streams the body, so a response
+//! over the limit is abandoned without being read into memory. On `wasm32`
+//! `fetch` hands the whole body over at once, so the limit is applied after
+//! the browser has buffered it: it still stops the response from being
+//! decoded and read further, but can't prevent `fetch` buffering it.
 #![forbid(unsafe_code)]
 
 use std::fmt;

@@ -203,7 +203,7 @@ pub const LICENSE: License = License {
 };
 
 /// The servers the annotated router declares.
-pub const SERVERS: [Server; 1] = [Server {
+pub static SERVERS: [Server; 1] = [Server {
     url: "https://api.example.com",
     description: Some("Production"),
 }];
@@ -215,7 +215,7 @@ pub const EXTERNAL_DOCS: ExternalDocs = ExternalDocs {
 };
 
 /// The additional schemas the annotated router declares.
-pub const ADDITIONAL_SCHEMAS: [Schema; 1] = [Schema::of::<AuditEvent>()];
+pub const ADDITIONAL_SCHEMAS: &[Schema] = &[Schema::of::<AuditEvent>()];
 
 async fn audit_events(_request: Request<()>) -> Result<Responses<()>> {
     Ok(Responses::empty())
@@ -246,7 +246,7 @@ pub fn annotated_router() -> Router {
         .annotate(OpenAPI::Description("The annotated example API"))
         .annotate(OpenAPI::Summary("Everything the example does"))
         .annotate(OpenAPI::License(&LICENSE))
-        .annotate(OpenAPI::Servers(SERVERS))
+        .annotate(OpenAPI::Servers(&SERVERS))
         .annotate(OpenAPI::ExternalDocs(&EXTERNAL_DOCS))
         .annotate(OpenAPI::AdditionalSchemas(ADDITIONAL_SCHEMAS))
         .annotate(OpenAPI::Override(

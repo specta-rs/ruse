@@ -41,10 +41,10 @@
 //! | { ok: false; status: number; error: unknown; response: Response }
 //! ```
 //!
-//! The default `400` is replaced by the endpoint's `on_decode_error` type when
-//! it declares one. A bodyless declaration (a `204`, a `304`, a `no_content`
-//! response, a `()` body or any `HEAD` response) has `value` or `error` set to
-//! `undefined`.
+//! An `on_decode_error` replacement is one of the endpoint's declared errors, so
+//! the client types it like any other error. A bodyless declaration (a `204`,
+//! a `304`, a `no_content` response, a `()` body or any `HEAD` response) has
+//! `value` or `error` set to `undefined`.
 //!
 //! Bodies are JSON, `application/x-www-form-urlencoded`, text or bytes, with
 //! the same path, query and header encoding as [`ruse::client`]. A `Text`
@@ -110,7 +110,7 @@ use specta_typescript::Typescript;
 #[allow(clippy::needless_pass_by_value)]
 pub fn generate(router: &Router, config: Config) -> Result<String, Error> {
     router.validate().map_err(Error::Validation)?;
-    let (plans, skipped) = plan::plan(router)?;
+    let (plans, skipped) = plan::plan(router);
     let collected = collect::collect(&plans)?;
 
     let mut prelude =

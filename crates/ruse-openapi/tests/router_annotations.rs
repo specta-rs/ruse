@@ -40,7 +40,7 @@ const EXTERNAL_DOCS: ExternalDocs = ExternalDocs {
     description: Some("The handbook"),
 };
 
-const SCHEMAS: [Schema; 1] = [Schema::of::<Webhook>()];
+const SCHEMAS: &[Schema] = &[Schema::of::<Webhook>()];
 
 async fn ok(_req: Request<()>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
@@ -55,7 +55,7 @@ fn annotated_router() -> Router {
         .annotate(OpenAPI::Description("The example API"))
         .annotate(OpenAPI::Summary("Everything the example does"))
         .annotate(OpenAPI::License(&LICENSE))
-        .annotate(OpenAPI::Servers(SERVERS))
+        .annotate(OpenAPI::Servers(&SERVERS))
         .annotate(OpenAPI::ExternalDocs(&EXTERNAL_DOCS))
         .annotate(OpenAPI::AdditionalSchemas(SCHEMAS))
         .with(endpoint("ping", "/ping"))
@@ -103,9 +103,9 @@ fn the_annotations_can_be_written_inline() {
             identifier: Some("MIT"),
             url: None,
         }))
-        .annotate(OpenAPI::Servers([Server {
+        .annotate(OpenAPI::Servers(&[Server {
             url: "https://api.example.com",
-            description: None,
+            description: Some("Production"),
         }]))
         .annotate(OpenAPI::ExternalDocs(&ExternalDocs {
             url: "https://docs.example.com",
@@ -115,7 +115,23 @@ fn the_annotations_can_be_written_inline() {
     let spec = spec(&router);
     assert_eq!(spec["info"]["license"]["name"], "MIT");
     assert_eq!(spec["servers"][0]["url"], "https://api.example.com");
+    assert_eq!(spec["servers"][0]["description"], "Production");
     assert_eq!(spec["externalDocs"]["url"], "https://docs.example.com");
+}
+
+#[test]
+fn servers_can_come_from_a_static_array() {
+    static SERVERS: [Server; 1] = [Server {
+        url: "https://static.example.com",
+        description: Some("Static"),
+    }];
+    let router = Router::new()
+        .annotate(OpenAPI::Servers(&SERVERS))
+        .with(endpoint("ping", "/ping"));
+    assert_eq!(
+        spec(&router)["servers"],
+        serde_json::json!([{"url": "https://static.example.com", "description": "Static"}])
+    );
 }
 
 #[test]
@@ -142,7 +158,7 @@ fn a_license_url_instead_of_an_identifier() {
 fn an_empty_server_list_is_omitted() {
     const NONE: [Server; 0] = [];
     let router = Router::new()
-        .annotate(OpenAPI::Servers(NONE))
+        .annotate(OpenAPI::Servers(&NONE))
         .with(endpoint("ping", "/ping"));
     assert!(spec(&router)["servers"].is_null());
 }
@@ -163,7 +179,9 @@ fn additional_schemas_are_components_even_when_nothing_references_them() {
 #[test]
 fn additional_schemas_can_be_written_inline_or_through_a_const() {
     let inline = Router::new()
-        .annotate(OpenAPI::AdditionalSchemas([Schema::of::<Webhook>()]))
+        .annotate(OpenAPI::AdditionalSchemas(
+            const { &[Schema::of::<Webhook>()] },
+        ))
         .with(endpoint("ping", "/ping"));
     assert!(
         spec(&inline)["components"]["schemas"]
@@ -185,7 +203,7 @@ fn additional_schemas_can_be_written_inline_or_through_a_const() {
 #[test]
 fn an_additional_schema_has_to_be_a_named_type() {
     let router = Router::new()
-        .annotate(OpenAPI::AdditionalSchemas([Schema::of::<u32>()]))
+        .annotate(OpenAPI::AdditionalSchemas(const { &[Schema::of::<u32>()] }))
         .with(endpoint("ping", "/ping"));
     let error = generate(&router, Info::new("Basic", "0.1.0")).unwrap_err();
     assert!(matches!(error, ruse_openapi::Error::UnsupportedType { .. }));

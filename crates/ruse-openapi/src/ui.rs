@@ -79,9 +79,17 @@ pub(crate) fn asset_path(path: &str, name: &str) -> String {
     }
 }
 
-/// Leaks a string so it can be used as an endpoint identifier or path.
-pub(crate) fn leak(value: String) -> &'static str {
-    Box::leak(value.into_boxed_str())
+/// Mounts a docs router whose endpoint paths are relative to `path`.
+///
+/// `nest` rejects a trailing slash, so the root serves the endpoints where
+/// they already are. Every other path is valid once the trailing slash is
+/// normalized away.
+pub(crate) fn mount(path: &'static str, inner: ruse::Router) -> ruse::Router {
+    if path == "/" {
+        inner
+    } else {
+        ruse::Router::new().nest(path, inner)
+    }
 }
 
 /// Escapes text for HTML text and attribute values.

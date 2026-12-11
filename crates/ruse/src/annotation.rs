@@ -17,6 +17,7 @@ enum Value {
     Bool(bool),
     Strs(&'static [&'static str]),
     Schemas(&'static [Schema]),
+    List(&'static dyn List),
     Other(&'static (dyn Any + Send + Sync)),
     JsonTransform(fn(&mut serde_json::Value)),
 }
@@ -28,9 +29,34 @@ impl fmt::Debug for Value {
             Self::Bool(value) => f.debug_tuple("Bool").field(value).finish(),
             Self::Strs(value) => f.debug_tuple("Strs").field(value).finish(),
             Self::Schemas(value) => f.debug_tuple("Schemas").field(value).finish(),
+            Self::List(_) => f.write_str("List(..)"),
             Self::Other(_) => f.write_str("Other(..)"),
             Self::JsonTransform(_) => f.write_str("JsonTransform(..)"),
         }
+    }
+}
+
+/// The object-safe view [`Annotation::list`] keeps of a `'static` array.
+///
+/// A slice is unsized, so it cannot be a `'static` value of its own and
+/// cannot be downcast. A list annotation therefore points at the array and
+/// reads its elements through this trait, which is implemented for every
+/// `[T; N]`.
+pub(crate) trait List: Send + Sync {
+    /// The number of items.
+    fn len(&self) -> usize;
+
+    /// The item at `index`, or `None` when it is out of bounds.
+    fn item(&self, index: usize) -> Option<&(dyn Any + Send + Sync)>;
+}
+
+impl<T: Any + Send + Sync, const N: usize> List for [T; N] {
+    fn len(&self) -> usize {
+        N
+    }
+
+    fn item(&self, index: usize) -> Option<&(dyn Any + Send + Sync)> {
+        <[T]>::get(self, index).map(|item| item as &(dyn Any + Send + Sync))
     }
 }
 
@@ -103,6 +129,36 @@ impl Annotation {
         }
     }
 
+    /// Creates an annotation carrying a fixed-size array of values for the
+    /// marker type `K`.
+    ///
+    /// This is [`Annotation::value`]'s list form. A slice is unsized and
+    /// cannot be read back through `Any`, so a list annotation keeps the
+    /// array itself and exposes it with [`Annotation::as_list`]. Nothing is
+    /// allocated and the constructor stays `const`.
+    ///
+    /// ```rust
+    /// # use ruse::Annotation;
+    /// struct Marker;
+    ///
+    /// const SERVERS: [&str; 2] = ["https://api.example.com", "https://staging.example.com"];
+    ///
+    /// // A `const`, a `static`, or an inline array promoted at the call site.
+    /// const ANNOTATION: Annotation = Annotation::list::<Marker, _, 2>(&SERVERS);
+    /// ```
+    ///
+    /// The element type is part of the annotation's contract, exactly like
+    /// [`Annotation::value`]: [`Annotation::as_list`] only yields items when
+    /// the reader names the same type.
+    pub const fn list<K: 'static, T: Any + Send + Sync, const N: usize>(
+        value: &'static [T; N],
+    ) -> Self {
+        Self {
+            key: TypeId::of::<K>(),
+            value: Value::List(value),
+        }
+    }
+
     /// Creates an annotation carrying `specta` schemas for the marker type
     /// `K`.
     ///
@@ -136,6 +192,7 @@ impl Annotation {
             Value::Bool(_)
             | Value::Strs(_)
             | Value::Schemas(_)
+            | Value::List(_)
             | Value::Other(_)
             | Value::JsonTransform(_) => None,
         }
@@ -148,6 +205,7 @@ impl Annotation {
             Value::Str(_)
             | Value::Strs(_)
             | Value::Schemas(_)
+            | Value::List(_)
             | Value::Other(_)
             | Value::JsonTransform(_) => None,
         }
@@ -160,6 +218,7 @@ impl Annotation {
             Value::Str(_)
             | Value::Bool(_)
             | Value::Schemas(_)
+            | Value::List(_)
             | Value::Other(_)
             | Value::JsonTransform(_) => None,
         }
@@ -172,6 +231,7 @@ impl Annotation {
             Value::Str(_)
             | Value::Bool(_)
             | Value::Strs(_)
+            | Value::List(_)
             | Value::Other(_)
             | Value::JsonTransform(_) => None,
         }
@@ -185,6 +245,7 @@ impl Annotation {
             | Value::Bool(_)
             | Value::Strs(_)
             | Value::Schemas(_)
+            | Value::List(_)
             | Value::Other(_) => None,
         }
     }
@@ -197,6 +258,25 @@ impl Annotation {
             | Value::Bool(_)
             | Value::Strs(_)
             | Value::Schemas(_)
+            | Value::List(_)
+            | Value::JsonTransform(_) => None,
+        }
+    }
+
+    /// The items if this is a [`Annotation::list`] annotation of type `T`.
+    ///
+    /// The iterator is empty when the list is, and it yields nothing when the
+    /// annotation holds another element type.
+    pub fn as_list<T: Any + Send + Sync>(self) -> Option<impl Iterator<Item = &'static T>> {
+        match self.value {
+            Value::List(list) => Some((0..list.len()).filter_map(move |index| {
+                list.item(index).and_then(|item| item.downcast_ref::<T>())
+            })),
+            Value::Str(_)
+            | Value::Bool(_)
+            | Value::Strs(_)
+            | Value::Schemas(_)
+            | Value::Other(_)
             | Value::JsonTransform(_) => None,
         }
     }

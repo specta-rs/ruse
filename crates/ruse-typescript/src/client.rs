@@ -7,7 +7,7 @@ use specta_typescript::Typescript;
 
 use crate::{
     Config, Error,
-    plan::{BodyValue, DecodeErrorPlan, Encoding, EndpointPlan, ResponsePlan},
+    plan::{BodyValue, Encoding, EndpointPlan, ResponsePlan},
     render::{self, body_type, type_of},
 };
 
@@ -469,7 +469,7 @@ fn render_method(
     for response in &plan.errors {
         render_response_case(response, false, inner + 2, types, exporter, config, out)?;
     }
-    render_decode_error_case(plan, inner + 2, types, exporter, config, out)?;
+    render_decode_error_case(plan, inner + 2, out);
     push_line(out, inner + 2, "default: {");
     push_line(out, inner + 4, "return {");
     push_line(out, inner + 6, "ok: false as const,");
@@ -610,53 +610,26 @@ fn decode_value(
     }
 }
 
-fn render_decode_error_case(
-    plan: &EndpointPlan,
-    indent: usize,
-    types: &Types,
-    exporter: &Typescript,
-    config: &Config,
-    out: &mut String,
-) -> Result<(), Error> {
-    let (status, value) = match &plan.decode_error {
-        DecodeErrorPlan::Default => (400, None),
-        DecodeErrorPlan::Replacement { status, value } => (*status, *value),
-    };
-    if declared_status(plan, status) {
-        return Ok(());
+/// Renders the default `400 DecodeError` case when nothing declares it.
+///
+/// An `on_decode_error` replacement is a declared error, so it already has a
+/// case from the error list and isn't special-cased here.
+fn render_decode_error_case(plan: &EndpointPlan, indent: usize, out: &mut String) {
+    if !plan.decode_error || plan.declares(400) {
+        return;
     }
-    push_line(out, indent, &format!("case {status}: {{"));
-    let value = match value {
-        None if matches!(&plan.decode_error, DecodeErrorPlan::Default) => {
-            "(await __response.json()) as DecodeError".to_owned()
-        }
-        None => "undefined".to_owned(),
-        Some(BodyValue::Structured(schema)) => {
-            format!(
-                "(await __response.json()) as {}",
-                type_of(exporter, types, schema, config)?
-            )
-        }
-        Some(BodyValue::Text) => "await __response.text()".to_owned(),
-        Some(BodyValue::Binary) => {
-            "new globalThis.Uint8Array(await __response.arrayBuffer())".to_owned()
-        }
-    };
+    push_line(out, indent, "case 400: {");
     push_line(out, indent + 2, "return {");
     push_line(out, indent + 4, "ok: false as const,");
-    push_line(out, indent + 4, &format!("status: {status} as const,"));
-    push_line(out, indent + 4, &format!("error: {value},"));
+    push_line(out, indent + 4, "status: 400 as const,");
+    push_line(
+        out,
+        indent + 4,
+        "error: (await __response.json()) as DecodeError,",
+    );
     push_line(out, indent + 4, "response: __response,");
     push_line(out, indent + 2, "};");
     push_line(out, indent, "}");
-    Ok(())
-}
-
-fn declared_status(plan: &EndpointPlan, status: u16) -> bool {
-    plan.responses
-        .iter()
-        .chain(&plan.errors)
-        .any(|response| response.status == status)
 }
 
 fn push_indent(out: &mut String, indent: usize) {

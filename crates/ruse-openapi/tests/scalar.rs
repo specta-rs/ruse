@@ -91,6 +91,43 @@ async fn normalizes_a_trailing_slash_and_escapes_the_configuration() {
 }
 
 #[tokio::test]
+async fn the_root_path_serves_the_page() {
+    let router = ruse_openapi::scalar::docs("/", "/openapi.json");
+
+    let (status, headers, body) = send(&router, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains("/openapi.json"));
+    assert!(html.contains("Scalar.createApiReference('#app', "));
+}
+
+#[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
+#[tokio::test]
+async fn the_root_path_serves_the_bundled_script() {
+    let router = ruse_openapi::scalar::docs("/", "/openapi.json");
+
+    let (status, headers, body) = send(&router, "/scalar.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    assert!(body.starts_with(b"(function(){try{"));
+}
+
+// Regression: the docs endpoints' operation ids used to be built with
+// `format!` and leaked. They are fixed now and namespaced by the docs path,
+// so two docs routers can share a document.
+#[test]
+fn several_docs_routers_can_share_a_router() {
+    let router = ruse_openapi::scalar::docs("/docs", "/openapi.json")
+        .merge(ruse_openapi::scalar::docs("/reference", "/openapi.json"));
+    let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
+    assert_eq!(spec.as_value()["paths"], serde_json::json!({}));
+}
+
+#[tokio::test]
 async fn the_docs_endpoints_are_left_out_of_the_spec() {
     let router = ruse_openapi::scalar::docs("/docs", "/openapi.json");
     let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();

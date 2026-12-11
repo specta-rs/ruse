@@ -12,7 +12,7 @@ use specta::Type;
 
 use crate::{
     DecodeError,
-    body::Body,
+    body::{Body, CollectError},
     client::ClientError,
     codec::{self, DecodeSet, EncodeSet},
     encoded::Encoded,
@@ -328,7 +328,10 @@ impl DecodeResponses for () {
 ///
 /// A `HEAD` response is decoded as bodyless. A `400` keeps its bytes so a
 /// declared `400` error that doesn't decode can fall back to the default
-/// [`DecodeError`] and report [`ClientError::DecodeFailed`].
+/// [`DecodeError`] and report [`ClientError::DecodeFailed`]. `limit` is the
+/// client's response size limit: a buffered body larger than it is
+/// [`ClientError::TooLarge`], and a streamed [`Body`] response is handed back
+/// with the limit applied.
 pub(crate) async fn decode_response<Out, Err>(
     responses: Out,
     errors: Err,
@@ -336,11 +339,15 @@ pub(crate) async fn decode_response<Out, Err>(
     headers: &HeaderMap,
     body: Body,
     head: bool,
+    limit: Option<usize>,
 ) -> Result<Responses<Out>, ClientError<Errors<Err>>>
 where
     Out: ResponseSet + DecodeResponses + DecodeBodyless,
     Err: ResponseSet + DecodeResponses + DecodeBodyless,
 {
+    let response_metas = responses.metas();
+    let error_metas = errors.metas();
+
     if head {
         if let Some(decoded) = DecodeBodyless::decode_bodyless(&responses, status, headers) {
             return match decoded {
@@ -359,7 +366,7 @@ where
             };
         }
         // An endpoint with no success declarations answers 204 with no body.
-        if responses.metas().is_empty() && status == StatusCode::NO_CONTENT {
+        if response_metas.is_empty() && status == StatusCode::NO_CONTENT {
             return Ok(Responses::from_boxed(Box::new(())));
         }
         return Err(ClientError::Unexpected {
@@ -369,16 +376,29 @@ where
         });
     }
 
+    // A streamed `Body` response is handed over as it arrives, so the limit
+    // is applied to the body itself. Every other declaration is buffered by
+    // its decoder, so read it here first, where the limit can be reported as
+    // `TooLarge` rather than as a decode error.
+    let matched = response_metas
+        .iter()
+        .chain(error_metas.iter())
+        .find(|meta| meta.status() == status);
+    let streamed = matched.is_some_and(|meta| meta.body().value_type() == TypeId::of::<Body>());
+    // A bodyless declaration ignores the body, so it isn't read.
+    let bodyless = matched.is_some_and(|meta| !meta.has_body());
+
     // A 400 can carry the default `DecodeError` even when a declared 400
     // error doesn't decode, so keep its bytes for the fallback.
     let (body, buffered) = if status == StatusCode::BAD_REQUEST {
-        let bytes = body
-            .collect()
-            .await
-            .map_err(|error| ClientError::Decode(error.to_string()))?;
+        let bytes = read_body(body, limit).await?;
         (Body::from(bytes.clone()), Some(bytes))
-    } else {
+    } else if streamed {
+        (limited(body, limit), None)
+    } else if bodyless {
         (body, None)
+    } else {
+        (Body::from(read_body(body, limit).await?), None)
     };
 
     let (decoded, body) = responses.decode(status, headers, body).await;
@@ -407,7 +427,7 @@ where
     }
 
     // An endpoint with no success declarations answers 204 with no body.
-    if responses.metas().is_empty() && status == StatusCode::NO_CONTENT {
+    if response_metas.is_empty() && status == StatusCode::NO_CONTENT {
         return Ok(Responses::from_boxed(Box::new(())));
     }
 
@@ -416,16 +436,33 @@ where
     }
     let bytes = match buffered {
         Some(bytes) => bytes,
-        None => body
-            .collect()
-            .await
-            .map_err(|error| ClientError::Decode(error.to_string()))?,
+        None => read_body(body, limit).await?,
     };
     Err(ClientError::Unexpected {
         status,
         headers: headers.clone(),
         body: bytes,
     })
+}
+
+/// Reads `body`, enforcing the client's response size limit.
+async fn read_body<E>(body: Body, limit: Option<usize>) -> Result<Bytes, ClientError<E>> {
+    match body.collect_limited(limit.map(|limit| limit as u64)).await {
+        Ok(bytes) => Ok(bytes),
+        // `collect_limited` only reports `TooLarge` when it has a limit.
+        Err(CollectError::TooLarge) => Err(ClientError::TooLarge {
+            limit: limit.expect("a body without a limit cannot be too large"),
+        }),
+        Err(CollectError::Read(error)) => Err(ClientError::Decode(error.to_string())),
+    }
+}
+
+/// Applies the response size limit to a body the caller reads itself.
+fn limited(body: Body, limit: Option<usize>) -> Body {
+    match limit {
+        Some(limit) => body.limited(limit as u64),
+        None => body,
+    }
 }
 
 /// Parses the default `400 DecodeError` body, when it was buffered.

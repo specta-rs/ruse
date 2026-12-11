@@ -13,7 +13,7 @@ use specta_serde::Phase;
 
 use crate::{
     Error, Spec,
-    annotations::{self, ExternalDocs, License, Server, keys},
+    annotations::{ExternalDocs, License, Server, keys},
     schema::{self, REF_PREFIX},
 };
 
@@ -94,7 +94,7 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
 
     let mut types = Types::default();
     for endpoint in included_endpoints(router) {
-        register_types(endpoint, &mut types, router.on_decode_error_for(endpoint));
+        register_types(endpoint, &mut types);
     }
     for schema in additional {
         schema.register(&mut types);
@@ -175,10 +175,12 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     });
     if let Some(servers) = router_annotations
         .get::<keys::Servers>()
-        .and_then(Annotation::as_value::<annotations::ServerList>)
-        && !servers.0.is_empty()
+        .and_then(Annotation::as_list::<Server>)
     {
-        document["servers"] = Value::Array(servers.0.iter().map(server_value).collect());
+        let servers: Vec<Value> = servers.map(server_value).collect();
+        if !servers.is_empty() {
+            document["servers"] = Value::Array(servers);
+        }
     }
     if let Some(external_docs) = router_annotations
         .get::<keys::ExternalDocs>()
@@ -350,17 +352,10 @@ fn merge_into(target: &mut Value, patch: Value) {
 }
 
 /// Registers every type the endpoint mentions in `types`.
-fn register_types(
-    endpoint: &ErasedEndpoint,
-    types: &mut Types,
-    decode_error: Option<DecodeErrorResponse>,
-) {
-    if let Some(replacement) = decode_error {
-        for schema in body_schemas(replacement.body()) {
-            schema.register(types);
-        }
-    }
-
+///
+/// A decode error replacement needs nothing extra: validation requires it to
+/// be declared in the endpoint's errors, which are registered here.
+fn register_types(endpoint: &ErasedEndpoint, types: &mut Types) {
     let input = endpoint.input();
     let payload = input.payload().into_iter().flat_map(PayloadMeta::bodies);
     let bodies = endpoint
@@ -986,28 +981,20 @@ fn responses(
             .or_insert_with(|| json!({"description": "Success"}));
     }
 
-    // Every operation can fail to decode its request, unless a replacement
-    // says otherwise. A declared response with the replacement's status is
-    // kept; validation has already checked that its body type agrees.
-    match decode_error {
-        Some(replacement) => {
-            let key = status_key(replacement.status());
-            if let std::collections::btree_map::Entry::Vacant(entry) = responses.entry(key) {
-                entry.insert(decode_error_response(replacement, types)?);
-            }
-        }
-        None => {
-            responses.entry("400".into()).or_insert_with(|| {
-                json!({
-                    "description": "The request could not be decoded.",
-                    "content": {
-                        "application/json": {
-                            "schema": {"$ref": format!("{REF_PREFIX}{DECODE_ERROR_COMPONENT}")},
-                        },
+    // Every operation can fail to decode its request. A replacement is
+    // already documented: validation requires it to be one of the endpoint's
+    // declared errors.
+    if decode_error.is_none() {
+        responses.entry("400".into()).or_insert_with(|| {
+            json!({
+                "description": "The request could not be decoded.",
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": format!("{REF_PREFIX}{DECODE_ERROR_COMPONENT}")},
                     },
-                })
-            });
-        }
+                },
+            })
+        });
     }
 
     if let Some(payload) = payload {
@@ -1036,22 +1023,6 @@ fn responses(
     }
 
     Ok(Value::Object(responses.into_iter().collect()))
-}
-
-/// The operation's replacement for the default `400 DecodeError`.
-fn decode_error_response(replacement: DecodeErrorResponse, types: &Types) -> Result<Value, Error> {
-    let mut response = Map::new();
-    response.insert(
-        "description".into(),
-        Value::String("The request could not be decoded.".into()),
-    );
-    if replacement.has_body() {
-        response.insert(
-            "content".into(),
-            content(replacement.body(), types, Phase::Serialize)?,
-        );
-    }
-    Ok(Value::Object(response))
 }
 
 fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {

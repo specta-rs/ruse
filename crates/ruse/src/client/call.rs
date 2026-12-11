@@ -50,6 +50,11 @@ where
     /// headers are still decoded from the response. A `HEAD` declaration with
     /// any other body type can't be recreated and is
     /// [`ClientError::Decode`].
+    ///
+    /// A buffered response larger than
+    /// [`Client::max_response_size`] is [`ClientError::TooLarge`]. A
+    /// streamed [`Body`] response is returned with the limit applied, so
+    /// reading past it fails.
     pub async fn call<T: Transport>(
         &self,
         client: &Client<T>,
@@ -68,6 +73,7 @@ where
             &parts.headers,
             body,
             self.method() == Method::Head,
+            client.response_limit(),
         )
         .await
     }
@@ -100,6 +106,7 @@ where
             &parts.headers,
             body,
             self.method() == Method::Head,
+            client.response_limit(),
         )
         .await?;
         Ok((responses, parts))
@@ -110,6 +117,10 @@ where
     /// No status is decoded, so a declared error, an undeclared status and a
     /// stream or `WebSocket` response all come back as they are. Only a
     /// transport, encoding or route failure returns `Err`.
+    ///
+    /// The response is returned untouched:
+    /// [`Client::max_response_size`] isn't applied, so this is the escape
+    /// hatch for a response larger than the client's limit.
     pub async fn call_raw<T: Transport>(
         &self,
         client: &Client<T>,

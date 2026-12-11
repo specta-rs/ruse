@@ -248,7 +248,12 @@ impl From<DecodeError> for EndpointError {
     }
 }
 
-type CreateApi = Endpoint<Json<CreateItem>, response::Ok<Item>>;
+/// The `422` every endpoint that replaces the decode error with
+/// [`ValidationError`] declares: a replacement must be one of the endpoint's
+/// errors, so a client can recognise the status and body.
+type ValidationErr = (response::Of<ValidationError>,);
+
+type CreateApi = Endpoint<Json<CreateItem>, response::Ok<Item>, ValidationErr>;
 
 const CREATE: CreateApi =
     Endpoint::post("createItem", "/items").on_decode_error::<ValidationError>();
@@ -259,7 +264,7 @@ async fn create(req: RequestOf<CreateApi>) -> ReplyOf<CreateApi> {
     }))
 }
 
-type PathApi = Endpoint<Path<ItemPath>, response::Ok<Item>>;
+type PathApi = Endpoint<Path<ItemPath>, response::Ok<Item>, ValidationErr>;
 
 const PATH: PathApi =
     Endpoint::get("getItemTyped", "/items/:id/typed").on_decode_error::<ValidationError>();
@@ -268,7 +273,7 @@ async fn path_handler(req: RequestOf<PathApi>) -> ReplyOf<PathApi> {
     Ok(Responses::new(Item { id: req.path.id }))
 }
 
-type QueryApi = Endpoint<Query<Search>, response::Ok<Item>>;
+type QueryApi = Endpoint<Query<Search>, response::Ok<Item>, ValidationErr>;
 
 const QUERY: QueryApi = Endpoint::get("searchItems", "/items").on_decode_error::<ValidationError>();
 
@@ -283,7 +288,7 @@ struct VersionHeaders {
     version: u32,
 }
 
-type HeadersApi = Endpoint<Headers<VersionHeaders>, response::Ok<Item>>;
+type HeadersApi = Endpoint<Headers<VersionHeaders>, response::Ok<Item>, ValidationErr>;
 
 const HEADERS: HeadersApi =
     Endpoint::get("getVersioned", "/versioned").on_decode_error::<ValidationError>();
@@ -350,11 +355,12 @@ async fn a_router_default_applies_to_endpoints_added_earlier() {
 
 #[tokio::test]
 async fn an_endpoint_replacement_wins_over_the_router() {
-    const OWN: CreateApi =
+    type OwnApi = Endpoint<Json<CreateItem>, response::Ok<Item>, response::Of<EndpointError>>;
+    const OWN: OwnApi =
         Endpoint::post("createOwnItem", "/own-items").on_decode_error::<EndpointError>();
 
     let router = Router::new()
-        .with(OWN.handle(create))
+        .with(OWN.handle(|_| async { Ok(Responses::new(Item { id: 0 })) }))
         .on_decode_error::<ValidationError>();
 
     let reply = send(
@@ -376,11 +382,16 @@ async fn an_endpoint_replacement_wins_over_the_router() {
 
 #[tokio::test]
 async fn a_predefined_error_can_replace_the_decode_error() {
-    type TaggedApi = Endpoint<Json<CreateItem>, response::Ok<Item>>;
+    type TaggedApi = Endpoint<
+        Json<CreateItem>,
+        response::Ok<Item>,
+        response::Of<ruse::errors::UnprocessableEntity>,
+    >;
     const TAGGED: TaggedApi = Endpoint::post("taggedDecode", "/tagged")
         .on_decode_error::<ruse::errors::UnprocessableEntity>();
 
-    let router = Router::new().with(TAGGED.handle(create));
+    let router =
+        Router::new().with(TAGGED.handle(|_| async { Ok(Responses::new(Item { id: 0 })) }));
     let reply = send(
         &router,
         "POST",
@@ -396,7 +407,7 @@ async fn a_predefined_error_can_replace_the_decode_error() {
     );
 }
 
-type EchoApi = Endpoint<Json<CreateItem>, response::Ok<Item>>;
+type EchoApi = Endpoint<Json<CreateItem>, response::Ok<Item>, ValidationErr>;
 
 const ECHO: EchoApi = Endpoint::post("echo", "/echo")
     .on_decode_error::<ValidationError>()
@@ -473,8 +484,42 @@ async fn same(_req: RequestOf<SameApi>) -> ReplyOf<SameApi> {
     }))
 }
 
+// Regression: a replacement used to be documented and typed without being
+// declared, so neither client could recognise it. It must be one of the
+// endpoint's errors now.
+#[tokio::test]
+async fn an_undeclared_replacement_is_a_validation_error() {
+    type UndeclaredApi = Endpoint<Json<CreateItem>, response::Ok<Item>>;
+    const UNDECLARED: UndeclaredApi =
+        Endpoint::post("undeclaredDecode", "/undeclared").on_decode_error::<ValidationError>();
+
+    let router =
+        Router::new().with(UNDECLARED.handle(|_| async { Ok(Responses::new(Item { id: 0 })) }));
+    assert_eq!(
+        router.validate().unwrap_err().kind(),
+        ruse::ValidationErrorKind::UndeclaredDecodeError
+    );
+}
+
+// The declaration has to be at the replacement's status, not just in the
+// error union: the body type alone doesn't tell a client what a `422` means.
+#[tokio::test]
+async fn a_replacement_at_the_wrong_status_is_a_validation_error() {
+    type WrongStatusApi =
+        Endpoint<Json<CreateItem>, response::Ok<Item>, (response::Conflict<ValidationError>,)>;
+    const WRONG_STATUS: WrongStatusApi =
+        Endpoint::post("wrongStatus", "/wrong-status").on_decode_error::<ValidationError>();
+
+    let router =
+        Router::new().with(WRONG_STATUS.handle(|_| async { Ok(Responses::new(Item { id: 0 })) }));
+    assert_eq!(
+        router.validate().unwrap_err().kind(),
+        ruse::ValidationErrorKind::UndeclaredDecodeError
+    );
+}
+
 /// A `204` replacement, which has no body whatever its serialized value.
-#[derive(Debug, Serialize, Type)]
+#[derive(Debug, Default, Serialize, Type)]
 struct NoContentError;
 
 impl HttpStatus for NoContentError {
@@ -490,10 +535,11 @@ impl From<DecodeError> for NoContentError {
 // Regression: the replacement was always JSON-encoded with a content type,
 // even when `DecodeErrorResponse::has_body` and the exporters said a `204`
 // has no body.
-type BodylessApi = Endpoint<Json<CreateItem>, response::Ok<Item>>;
+type BodylessApi = Endpoint<Json<CreateItem>, response::Ok<Item>, (response::Of<NoContentError>,)>;
 
-const BODYLESS: BodylessApi =
-    Endpoint::post("bodylessDecode", "/bodyless").on_decode_error::<NoContentError>();
+const BODYLESS: BodylessApi = Endpoint::post("bodylessDecode", "/bodyless")
+    .on_decode_error::<NoContentError>()
+    .errors((Response::new().no_content(),));
 
 async fn bodyless(_req: RequestOf<BodylessApi>) -> ReplyOf<BodylessApi> {
     Ok(Responses::new(Item { id: 0 }))

@@ -4,10 +4,9 @@ use ruse::{Annotation, ErasedEndpoint, Schema};
 
 /// The annotations `ruse-openapi` understands.
 ///
-/// Each constructor returns a [`ruse::Annotation`]. All but
-/// [`Servers`](OpenAPI::Servers) and
-/// [`AdditionalSchemas`](OpenAPI::AdditionalSchemas) are `const fn`s, so they
-/// can be used inside `const` endpoint definitions:
+/// Each constructor returns a [`ruse::Annotation`], and every one is a
+/// `const fn`, so annotations can be used inside `const` endpoint
+/// definitions:
 ///
 /// ```rust
 /// # use ruse::{Annotation, Endpoint};
@@ -72,13 +71,26 @@ impl OpenAPI {
     ///
     /// Only a router annotation. An empty list is ignored.
     ///
-    /// Unlike the other constructors this one is not `const`: the list is
-    /// copied and kept for the life of the process, so an inline array works.
-    /// Call it once while building the router. Both a `const` array and an
-    /// inline array are accepted.
-    pub fn Servers(value: impl AsRef<[Server]>) -> Annotation {
-        let list = Box::leak(Box::new(ServerList(value.as_ref().into())));
-        Annotation::value::<keys::Servers, _>(list)
+    /// The array is kept by reference rather than copied, so nothing is
+    /// allocated. A `const` or a `static` item works, and so does an inline
+    /// array, which Rust promotes to `'static` at the call site:
+    ///
+    /// ```rust
+    /// # use ruse_openapi::{OpenAPI, Server};
+    /// const SERVERS: [Server; 1] = [Server {
+    ///     url: "https://api.example.com",
+    ///     description: Some("Production"),
+    /// }];
+    ///
+    /// let from_const = OpenAPI::Servers(&SERVERS);
+    /// let inline = OpenAPI::Servers(&[Server {
+    ///     url: "https://staging.example.com",
+    ///     description: None,
+    /// }]);
+    /// # let _ = (from_const, inline);
+    /// ```
+    pub const fn Servers<const N: usize>(value: &'static [Server; N]) -> Annotation {
+        Annotation::list::<keys::Servers, Server, N>(value)
     }
 
     /// An `externalDocs` object.
@@ -96,8 +108,11 @@ impl OpenAPI {
     /// Only a router annotation.
     ///
     /// Every entry has to be a named type, written with
-    /// [`Schema::of`](ruse::Schema::of). Both a `const` and an inline slice
-    /// work:
+    /// [`Schema::of`](ruse::Schema::of). The slice is kept by reference
+    /// rather than copied, so nothing is allocated. A `const` item works, and
+    /// so does an inline one: [`Schema::of`](ruse::Schema::of) is a `const fn`
+    /// call, which is not promoted on its own, so the inline form wraps it in
+    /// a `const` block.
     ///
     /// ```rust
     /// # use ruse::Schema;
@@ -108,19 +123,13 @@ impl OpenAPI {
     /// #         specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
     /// #     }
     /// # }
-    /// const SCHEMAS: [Schema; 1] = [Schema::of::<Webhook>()];
+    /// const SCHEMAS: &[Schema] = &[Schema::of::<Webhook>()];
     ///
     /// let from_const = OpenAPI::AdditionalSchemas(SCHEMAS);
-    /// let inline = OpenAPI::AdditionalSchemas([Schema::of::<Webhook>()]);
+    /// let inline = OpenAPI::AdditionalSchemas(const { &[Schema::of::<Webhook>()] });
     /// # let _ = (from_const, inline);
     /// ```
-    ///
-    /// Unlike the other constructors this one is not `const`: the schemas are
-    /// copied and kept for the life of the process, so an inline array has
-    /// something with a `'static` lifetime to point at. Call it once while
-    /// building the router.
-    pub fn AdditionalSchemas(value: impl AsRef<[Schema]>) -> Annotation {
-        let value = Box::leak(value.as_ref().to_vec().into_boxed_slice());
+    pub const fn AdditionalSchemas(value: &'static [Schema]) -> Annotation {
         Annotation::schemas::<keys::AdditionalSchemas>(value)
     }
 
@@ -227,12 +236,6 @@ pub struct Server {
     /// A description of the server.
     pub description: Option<&'static str>,
 }
-
-/// The list [`OpenAPI::Servers`] stores.
-///
-/// The public constructor takes a slice; an annotation has to hold a sized
-/// `'static` value, so the list owns a boxed copy.
-pub(crate) struct ServerList(pub(crate) Box<[Server]>);
 
 /// An `externalDocs` object.
 ///

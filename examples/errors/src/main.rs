@@ -1,6 +1,6 @@
 //! Predefined errors, bodyless errors and decode error replacement.
 //!
-//! Run it and open <http://localhost:3000/docs>. Every endpoint answers a
+//! Run it and open <http://localhost:3000/docs>. Every API endpoint answers a
 //! malformed request with the same `422 ValidationError`, and the 404 has no
 //! body at all.
 
@@ -71,10 +71,19 @@ impl From<DecodeError> for ValidationError {
 // Endpoints
 // ---------------------------------------------------------------------------
 
-type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::Of<errors::NotFound>>;
+// The router's `on_decode_error` replacement is declared here too, so a
+// client recognises the `422` as an ordinary declared error.
+type GetUserApi = Endpoint<
+    Path<UserPath>,
+    response::Ok<User>,
+    (
+        response::Of<errors::NotFound>,
+        response::Of<ValidationError>,
+    ),
+>;
 
 const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
-    .errors(errors::NotFound::no_content())
+    .errors((errors::NotFound::no_content(), Response::new()))
     .annotate(OpenAPI::Summary("Fetch a user by id"))
     .annotate(OpenAPI::Tags(&["users"]));
 
@@ -130,30 +139,49 @@ impl From<DecodeError> for DecodeFailure {
     }
 }
 
-type DeleteUserApi = Endpoint<Path<UserPath>, response::Ok<()>, ()>;
+type DeleteUserApi = Endpoint<Path<UserPath>, response::Ok<()>, response::Of<DecodeFailure>>;
 
 const DELETE_USER: DeleteUserApi = Endpoint::delete("deleteUser", "/users/:id")
     .on_decode_error::<DecodeFailure>()
-    .responses(Response::new().no_content());
+    .responses(Response::new().no_content())
+    .errors(Response::new());
 
 async fn delete_user(_req: RequestOf<DeleteUserApi>) -> ReplyOf<DeleteUserApi> {
     Ok(Responses::new(()))
 }
 
-#[tokio::main]
-async fn main() {
-    let router = Router::new()
+/// Builds the router the example serves.
+fn build() -> Router {
+    let api = Router::new()
         .with(GET_USER.handle(get_user))
         .with(CREATE_USER.handle(create_user))
         .with(DELETE_USER.handle(delete_user))
         // Applies to every endpoint without its own replacement, including
-        // the ones added above.
+        // the ones added above. Each of them declares the `422`.
         .on_decode_error::<ValidationError>();
 
-    let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Errors", "0.1.0")).unwrap();
-    let router = router
+    let spec = ruse_openapi::generate(&api, ruse_openapi::Info::new("Errors", "0.1.0")).unwrap();
+    // The documentation endpoints are merged in a router of their own, so
+    // they aren't under the replacement's scope and don't declare it.
+    Router::new()
+        .merge(api)
         .with(ruse_openapi::json_endpoint("/openapi.json", spec))
-        .merge(ruse_openapi::scalar::docs("/docs", "/openapi.json"));
+        .merge(ruse_openapi::scalar::docs("/docs", "/openapi.json"))
+}
 
-    ruse_hyper::serve("0.0.0.0:3000", router).await.unwrap();
+#[tokio::main]
+async fn main() {
+    ruse_hyper::serve("0.0.0.0:3000", build()).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_router_is_valid() {
+        // Building the document validates the API router, and this checks the
+        // merged one the example serves.
+        build().validate().expect("the router is valid");
+    }
 }

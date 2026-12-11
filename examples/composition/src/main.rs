@@ -51,7 +51,7 @@ struct ServerState {
     version: &'static str,
 }
 
-#[derive(Serialize, Type)]
+#[derive(Deserialize, Serialize, Type)]
 struct ValidationError {
     message: String,
 }
@@ -77,8 +77,10 @@ const LICENSE: License = License {
 
 // Endpoints -----------------------------------------------------------------
 
-type ListUsersApi = Endpoint<(), response::Ok<Vec<User>>>;
-type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>>;
+// The group's `on_decode_error` replacement is declared on each endpoint in
+// it, so a client recognises the `422` as an ordinary declared error.
+type ListUsersApi = Endpoint<(), response::Ok<Vec<User>>, response::Of<ValidationError>>;
+type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::Of<ValidationError>>;
 type HealthApi = Endpoint<(), response::Ok<Health>>;
 type VersionApi = Endpoint<(), response::Ok<Version>>;
 
@@ -230,8 +232,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_example_router_is_valid() {
-        // `build` generates the document, which validates the router.
-        let _ = build().await;
+        // `build` generates the document, which validates the API router; the
+        // documentation routers merged in afterwards are checked here.
+        build().await.validate().expect("the router is valid");
     }
 
     #[tokio::test]

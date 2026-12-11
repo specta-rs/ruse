@@ -258,6 +258,13 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
     /// before decoding and stay as they are. A [`Router::on_decode_error`](crate::Router::on_decode_error)
     /// default applies to every endpoint that doesn't set its own.
     ///
+    /// The replacement is a declared response, so the endpoint's `Err` must
+    /// include one with `T`'s status and body type, for example
+    /// `response::Of<ValidationError>`. Validation rejects an endpoint that
+    /// doesn't declare it, so both clients see the status as an ordinary
+    /// declared error. An endpoint under a group or router default declares
+    /// that replacement too, not just the one it sets itself.
+    ///
     /// `T` must be a JSON body with an `HttpStatus` impl that converts from
     /// [`DecodeError`](crate::DecodeError), such as a `ValidationError`
     /// struct. A predefined error like

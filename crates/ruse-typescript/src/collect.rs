@@ -7,7 +7,7 @@ use specta::Types;
 
 use crate::{
     Error,
-    plan::{BodyValue, DecodeErrorPlan, EndpointPlan},
+    plan::{BodyValue, EndpointPlan},
     render,
 };
 
@@ -45,13 +45,6 @@ pub(crate) fn collect(plans: &[EndpointPlan]) -> Result<Collected, Error> {
                 schema.register(&mut types);
             }
         }
-        if let DecodeErrorPlan::Replacement {
-            value: Some(BodyValue::Structured(schema)),
-            ..
-        } = &plan.decode_error
-        {
-            schema.register(&mut types);
-        }
     }
 
     let types = types.format(&specta_serde::Format).map_err(Error::Format)?;
@@ -59,14 +52,9 @@ pub(crate) fn collect(plans: &[EndpointPlan]) -> Result<Collected, Error> {
 
     let tagged = tagged_names(plans, &types)?;
 
-    let decode_error = plans.iter().any(|plan| {
-        matches!(plan.decode_error, DecodeErrorPlan::Default)
-            && !plan
-                .responses
-                .iter()
-                .chain(&plan.errors)
-                .any(|response| response.status == 400)
-    });
+    let decode_error = plans
+        .iter()
+        .any(|plan| plan.decode_error && !plan.declares(400));
     if decode_error {
         render::check_decode_error_name(&types)?;
         if tagged.iter().any(|name| name == "DecodeError") {
@@ -139,12 +127,5 @@ fn structured_schemas(plan: &EndpointPlan) -> impl Iterator<Item = Schema> + '_ 
             Some(BodyValue::Structured(schema)) => Some(schema),
             _ => None,
         });
-    let replacement = match &plan.decode_error {
-        DecodeErrorPlan::Replacement {
-            value: Some(BodyValue::Structured(schema)),
-            ..
-        } => Some(*schema),
-        _ => None,
-    };
-    payload.chain(responses).chain(replacement)
+    payload.chain(responses)
 }

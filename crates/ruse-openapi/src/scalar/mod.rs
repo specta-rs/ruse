@@ -36,7 +36,7 @@
 //! the page itself is revalidated every time.
 #![forbid(unsafe_code)]
 
-use ruse::Router;
+use ruse::{Group, Router};
 use serde_json::{Map, Value};
 
 use crate::ui::{self, Asset};
@@ -162,32 +162,28 @@ impl Docs {
             "the Scalar docs path must start with `/`"
         );
         let path = ui::normalize_path(self.path);
-        let docs_id = ui::leak(format!("ruseScalarDocs{path}"));
         let html = self.html(&script_tag(path));
-        let router = Router::new().with(ui::asset_endpoint(
-            docs_id,
-            path,
+        // The group is named after the docs path, which namespaces the fixed
+        // operation ids, so several docs routers can share a document. The
+        // endpoints' paths are relative to the docs root and mounted below.
+        let docs = Group::new(path).with(ui::asset_endpoint(
+            "ruseScalarDocs",
+            "/",
             ui::HTML_CONTENT_TYPE,
             ui::PAGE_CACHE,
             html,
         ));
 
         #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
-        {
-            let asset_path = ui::leak(ui::asset_path(path, "scalar.js"));
-            let asset_id = ui::leak(format!("ruseScalarBundle{path}"));
-            router.with(ui::asset_endpoint(
-                asset_id,
-                asset_path,
-                JAVASCRIPT_CONTENT_TYPE,
-                ui::IMMUTABLE_CACHE,
-                Asset(ruse::bytes::Bytes::from_static(STANDALONE.as_bytes())),
-            ))
-        }
-        #[cfg(feature = "scalar-cdn")]
-        {
-            router
-        }
+        let docs = docs.with(ui::asset_endpoint(
+            "ruseScalarBundle",
+            "/scalar.js",
+            JAVASCRIPT_CONTENT_TYPE,
+            ui::IMMUTABLE_CACHE,
+            Asset(ruse::bytes::Bytes::from_static(STANDALONE.as_bytes())),
+        ));
+
+        ui::mount(path, Router::new().group(docs))
     }
 
     /// Builds the page's HTML, with the document configuration serialized as

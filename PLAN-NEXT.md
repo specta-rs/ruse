@@ -43,6 +43,9 @@ be skipped.
     override a codec's content type;
   - limits: `Payload::new().max_size(..)` (buffered payloads default to 2 MiB),
     answered with `413`.
+- [x] An empty list is sent as no key in a query string, form body or typed
+  header, so an absent list field decodes as `[]`. A scalar with
+  `#[serde(default)]` keeps its default and an `Option<Vec<T>>` stays `None`.
 - [x] Multipart (`multipart` feature, on by default): `Multipart<T>` buffers in
   memory and decodes with serde, with `File`, `Option<File>` and `Vec<File>`
   fields; `MultipartStream<T>` gives the handler `Parts` as they arrive.
@@ -108,9 +111,12 @@ be skipped.
 - [x] `.on_decode_error::<T>()` replaces the default `400 DecodeError` at
   endpoint, group or router scope, for example with a `422 ValidationError`.
   A router default also reaches endpoints added before it. The most specific
-  wins: endpoint, group, merged or nested router, then the router. OpenAPI
-  documents the replacement, and validation rejects a replacement status that
-  is also declared with a different body type. `413` and `415` are unchanged.
+  wins: endpoint, group, merged or nested router, then the router. The
+  replacement is a declared response: every endpoint it applies to declares a
+  response with its status and body type in `Err`, so both clients see it as
+  an ordinary declared error and OpenAPI documents it like one. Validation
+  rejects an undeclared replacement and a replacement status that is also
+  declared with a different body type. `413` and `415` are unchanged.
 - [ ] Middleware errors are added to each endpoint's `Err` tuple, so
   `Errors::new` and `.declared()` accept them. (Deferred with §4.)
 
@@ -200,9 +206,14 @@ Deferred with §4; see [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
   these only as endpoint defaults.
   - `ExternalDocs` also applies to a group's tag and an endpoint's
     operation; a group `Description` is its tag description.
-  - `Servers` and `AdditionalSchemas` copy their lists once, so they are
-    plain `fn`s, not `const fn`s, and accept either a `const` array or an
-    inline one such as `[Schema::of::<T>()]`.
+  - `Servers` and `AdditionalSchemas` borrow a `'static` list instead of
+    copying it, so both are `const fn`s and nothing is allocated.
+    `Servers` takes `&'static [Server; N]`, so a `const`, a `static` or
+    an inline array such as `&[Server { .. }]` works. `AdditionalSchemas`
+    takes `&'static [Schema]`: pass a `const SCHEMAS: &[Schema]` or, inline,
+    `const { &[Schema::of::<T>()] }` because a `const fn` call is not
+    promoted on its own. `Annotation::list`/`Annotation::as_list` hold a
+    list as a `'static` array without a box.
 - [x] `Override(&'static str)` deep-merges a JSON object into the router's
   document, a group's tag or an endpoint's operation; invalid JSON is a
   `ruse_openapi::Error`. `Transform(fn(&mut serde_json::Value))` runs after
@@ -221,12 +232,14 @@ Deferred with §4; see [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
 ## 7. Client and testing
 - [x] `ruse::client` is platform-agnostic: a `Transport` returns an
   `http::Response`, and `Client` adds `base_url`, request and response
-  transformations, and `Routes::of(&router)` for group and `nest` prefixes.
+  transformations, `Routes::of(&router)` for group and `nest` prefixes, and
+  `max_response_size` (2 MiB by default) for buffered response bodies.
   `ENDPOINT.call(&client, args)` returns
   `Result<Responses<..>, ClientError<Errors<..>>>`, `call_with_raw` also
   returns the response parts, and `call_raw` returns the
-  `http::Response<Body>` without decoding. Declared errors, the default
-  `400 DecodeError` and undeclared statuses are the `ClientError` variants.
+  `http::Response<Body>` without decoding or a size limit. Declared errors,
+  the default `400 DecodeError`, an oversized body (`TooLarge`) and undeclared
+  statuses are the `ClientError` variants.
 - [x] `ruse-client`: `ReqwestTransport` and `client(base_url)`, with buffered
   request and response bodies on `wasm32` where `fetch` needs them.
 - [x] `ENDPOINT.url(&path, &query)` builds typed relative URLs with the
@@ -242,15 +255,10 @@ Deferred with §4; see [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
   `generate(&router, Config)`: the specta types, a `urls` helper, and
   `createClient` grouped like the router. Each method takes the declared path,
   query, headers and payload plus `init`, and resolves to a discriminated union
-  of every response, error and decode error. Multipart, streams, SSE,
-  WebSockets, `OneOf` and XML/custom codecs are omitted with a generated note;
-  `OpenAPI::Exclude` doesn't affect it.
-- **Known gaps**
-  - An empty `Vec` in a query or form is sent as no key and needs
-    `#[serde(default)]` on the field.
-  - The TypeScript client types an undeclared `on_decode_error` replacement
-    while the Rust client reports it as `Unexpected`.
-  - The client buffers response bodies without a size limit.
+  of every declared response and error, plus the default `400 DecodeError`
+  when nothing replaces it. Multipart, streams, SSE, WebSockets, `OneOf` and
+  XML/custom codecs are omitted with a generated note; `OpenAPI::Exclude`
+  doesn't affect it.
 
 ## 8. Runtime and platforms
 - [x] `.uninterruptible()`: `Endpoint::uninterruptible()` (const) and

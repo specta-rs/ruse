@@ -11,8 +11,6 @@ use specta::Type;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 struct Tags {
     #[serde(rename = "x-tag")]
-    // An absent header needs a default: an empty list is sent as no header.
-    #[serde(default)]
     tags: Vec<String>,
 }
 
@@ -50,6 +48,23 @@ async fn a_request_header_list_keeps_its_elements() {
         .take::<String, 0>()
         .unwrap();
     assert_eq!(echoed, "2:a|b");
+}
+
+// Regression: an empty list is sent as no header, so an absent list header
+// must decode as `[]` rather than a missing field.
+#[tokio::test]
+async fn an_absent_request_header_list_is_empty() {
+    let client = ruse::test::client(Router::new().with(ECHO_TAGS.handle(echo_tags)));
+    let echoed = ECHO_TAGS
+        .call(
+            &client,
+            Args::new((), (), Tags { tags: Vec::new() }, NoPayload),
+        )
+        .await
+        .unwrap()
+        .take::<String, 0>()
+        .unwrap();
+    assert_eq!(echoed, "0:");
 }
 
 type TagsResponseApi = Endpoint<(), response::Ok<Text, Tags>>;
