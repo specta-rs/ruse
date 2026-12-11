@@ -12,9 +12,8 @@ use std::{
 
 use futures_util::stream;
 use ruse::{
-    Accepts, Body, Endpoint, Event, File, Form, Input, Json, Multipart, MultipartStream, OneOf,
-    ReplyOf, RequestOf, Response, Responses, Router, Sse, Text, WebSocket, codec, one_of::Two,
-    response,
+    Accepts, Body, Endpoint, Event, File, Form, Json, Multipart, MultipartStream, OneOf, ReplyOf,
+    RequestOf, Response, Responses, Router, Sse, Text, WebSocket, codec, one_of::Two, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -27,8 +26,8 @@ struct Signup {
 }
 
 type SignupApi = Endpoint<
-    Input<(), (), (), Accepts<Signup, (codec::Form, codec::Json)>>,
-    (response::Created<Accepts<Signup, (codec::Json, codec::Form)>>,),
+    Accepts<Signup, (codec::Form, codec::Json)>,
+    response::Created<Accepts<Signup, (codec::Json, codec::Form)>>,
 >;
 
 #[derive(Deserialize, Type)]
@@ -44,23 +43,23 @@ struct Stored {
     parts: u32,
 }
 
-type AvatarApi = Endpoint<Input<(), (), (), Multipart<Avatar>>, (response::Created<Stored>,)>;
+type AvatarApi = Endpoint<Multipart<Avatar>, response::Created<Stored>>;
 
-type VideoApi = Endpoint<Input<(), (), (), MultipartStream<Avatar>>, (response::Created<Stored>,)>;
+type VideoApi = Endpoint<MultipartStream<Avatar>, response::Created<Stored>>;
 
-type CountApi = Endpoint<Input<(), (), (), Body>, (response::Ok<Stored>,)>;
+type CountApi = Endpoint<Body, response::Ok<Stored>>;
 
-type DownloadApi = Endpoint<Input, (response::Ok<Body>,)>;
+type DownloadApi = Endpoint<(), response::Ok<Body>>;
 
 const DOWNLOAD: DownloadApi = Endpoint::get("download", "/download")
-    .responses((Response::new().content_type("application/zip"),));
+    .responses(Response::new().content_type("application/zip"));
 
 #[derive(Deserialize, Type)]
 struct Note {
     text: String,
 }
 
-type NoteApi = Endpoint<Input<(), (), (), OneOf<(Json<Note>, Text)>>, (response::Ok<Text>,)>;
+type NoteApi = Endpoint<OneOf<(Json<Note>, Text)>, response::Ok<Text>>;
 
 #[derive(Serialize, Type)]
 struct Tick {
@@ -72,7 +71,7 @@ struct Done {
     after: u32,
 }
 
-type TicksApi = Endpoint<Input, (response::Ok<Sse<Tick, Done>>,)>;
+type TicksApi = Endpoint<(), response::Ok<Sse<Tick, Done>>>;
 
 #[derive(Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -88,7 +87,7 @@ struct ServerMessage {
 
 type Chat = WebSocket<ClientMessage, ServerMessage>;
 
-type ChatApi = Endpoint<Input, (response::SwitchingProtocols<Chat>,)>;
+type ChatApi = Endpoint<(), response::SwitchingProtocols<Chat>>;
 
 /// A Workers `Delay`, which never leaves the runtime's single thread.
 struct Sleep(SendWrapper<Pin<Box<Delay>>>);
@@ -198,10 +197,8 @@ pub(crate) fn router() -> Router {
             }))
         }))
         .with(
-            Endpoint::<Input<(), (), (), Form<Signup>>, (response::Ok<Text>,)>::post(
-                "shout", "/shout",
-            )
-            .handle(|req| async move { Ok(Responses::new(req.payload.email.to_uppercase())) }),
+            Endpoint::<Form<Signup>, response::Ok<Text>>::post("shout", "/shout")
+                .handle(|req| async move { Ok(Responses::new(req.payload.email.to_uppercase())) }),
         )
         .with(TicksApi::get("ticks", "/ticks").handle(ticks))
         .with(ChatApi::get("chat", "/chat").handle(chat))

@@ -1,4 +1,4 @@
-use std::{future::Future, marker::PhantomData};
+use std::future::Future;
 
 use bytes::Bytes;
 use http::HeaderValue;
@@ -13,7 +13,7 @@ use crate::{
     payload::{Limits, PayloadOptions},
 };
 
-/// The runtime metadata of an [`Input`]'s four parts.
+/// The runtime metadata of an endpoint's four input parts.
 #[derive(Clone, Copy, Debug)]
 pub struct InputMeta {
     pub(crate) path: Option<Schema>,
@@ -44,35 +44,9 @@ impl InputMeta {
     }
 }
 
-/// The typed parts an endpoint accepts.
-///
-/// The defaults are "no path parameters, no query, no typed headers and no
-/// payload". A `()` path, query or headers part is not declared. The payload
-/// defaults to [`NoPayload`] instead, because `()` is a valid JSON payload
-/// (`null`) and the endpoint needs to tell the two apart to reject
-/// annotations on a payload it doesn't have.
-///
-/// The payload slot picks the encoding as well as the type:
-///
-/// | Payload                     | `req.payload`               |
-/// |-----------------------------|-----------------------------|
-/// | `T` or `Json<T>`            | `T`, from JSON              |
-/// | `Form<T>`, `Xml<T>`         | `T`                         |
-/// | `Accepts<T, (Json, Form)>`  | `T`, from either            |
-/// | `Text`, `Bytes`             | `String`, `bytes::Bytes`    |
-/// | [`Body`]                    | the body, as it arrives     |
-/// | `Multipart<T>`              | `T`, from a buffered form   |
-/// | `MultipartStream<T>`        | the parts, as they arrive   |
-///
-/// `Input` is only ever used as a type; it has no values.
-pub struct Input<Path = (), Query = (), Headers = (), Payload = NoPayload> {
-    #[allow(clippy::type_complexity)]
-    _marker: PhantomData<fn() -> (Path, Query, Headers, Payload)>,
-}
-
 /// The payload of an endpoint that doesn't take one.
 ///
-/// This is the default last parameter of [`Input`], and what the handler
+/// This is the payload of an input without one, and what the handler
 /// receives in [`Request::payload`](crate::Request) for such an endpoint. The
 /// request body is never read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -127,7 +101,7 @@ pub(crate) const fn payload_meta(body: BodyMeta, options: &PayloadOptions) -> Pa
     }
 }
 
-/// An [`Input`]'s payload slot.
+/// An input's payload slot.
 ///
 /// Users never implement it by hand.
 #[doc(hidden)]
@@ -288,7 +262,7 @@ pub(crate) fn match_media(
 #[diagnostic::on_unimplemented(
     message = "this endpoint has no payload to annotate",
     label = "the endpoint's payload is `{Self}`",
-    note = "declare the payload in the endpoint's `Input`, for example `Input<(), (), (), CreateUser>`"
+    note = "declare the payload in the endpoint's input, for example `Endpoint<Json<CreateUser>, ..>`"
 )]
 pub trait DeclaredPayload {}
 
@@ -304,11 +278,11 @@ impl<C, T> DeclaredPayload for Encoded<C, T> {}
 impl DeclaredPayload for Body {}
 
 /// `T`'s schema, or `None` when `T` is `()` and the part isn't declared.
-fn declared<T: Type + 'static>() -> Option<Schema> {
+pub(crate) fn declared<T: Type + 'static>() -> Option<Schema> {
     (std::any::TypeId::of::<T>() != std::any::TypeId::of::<()>()).then(Schema::of::<T>)
 }
 
-/// Exposes an [`Input`]'s part types and runtime metadata.
+/// Exposes an input's part types and runtime metadata.
 ///
 /// This is how [`Request`](crate::Request) names the decoded values. Users
 /// never implement it by hand.
@@ -329,32 +303,4 @@ pub trait InputType {
 
     /// The runtime metadata of every part, with the payload's options.
     fn metadata(payload: PayloadOptions) -> InputMeta;
-}
-
-impl<P, Q, H, B> InputType for Input<P, Q, H, B>
-where
-    P: DeserializeOwned + Send + Type + 'static,
-    Q: DeserializeOwned + Send + Type + 'static,
-    H: DeserializeOwned + Send + Type + 'static,
-    B: PayloadPart,
-{
-    type Path = P;
-    type Query = Q;
-    type Headers = H;
-    type Payload = B;
-
-    fn metadata(payload: PayloadOptions) -> InputMeta {
-        InputMeta {
-            path: declared::<P>(),
-            query: declared::<Q>(),
-            headers: declared::<H>(),
-            payload: B::meta(payload),
-        }
-    }
-}
-
-impl<Path, Query, Headers, Payload> std::fmt::Debug for Input<Path, Query, Headers, Payload> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Input").finish_non_exhaustive()
-    }
 }

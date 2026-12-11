@@ -1,4 +1,4 @@
-use ruse::{Endpoint, Input, Request, Responses, Result, response};
+use ruse::{Endpoint, Request, Responses, Result, response};
 use serde::Serialize;
 use specta::Type;
 
@@ -23,9 +23,9 @@ struct Location {
 
 type Out = (response::Created<User, Location>,);
 
-const ENDPOINT: Endpoint<Input, Out> = Endpoint::post("createUser", "/users");
+const ENDPOINT: Endpoint<(), Out> = Endpoint::post("createUser", "/users");
 
-async fn handler(_req: Request<Input>) -> Result<Responses<Out>> {
+async fn handler(_req: Request<()>) -> Result<Responses<Out>> {
     Ok(Responses::new(User { id: 1 }))
 }
 

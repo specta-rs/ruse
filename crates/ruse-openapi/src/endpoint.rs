@@ -2,7 +2,7 @@
 
 use std::{fmt::Write, sync::Arc};
 
-use ruse::{Endpoint, ErasedEndpoint, Input, Response, Responses, WithHeaders, response};
+use ruse::{Endpoint, ErasedEndpoint, Headers, Response, Responses, WithHeaders, response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -11,7 +11,7 @@ use specta::Type;
 use crate::{OpenAPI, Spec};
 
 type JsonEndpointApi = Endpoint<
-    Input<(), (), ConditionalHeaders>,
+    Headers<ConditionalHeaders>,
     (
         response::Ok<Value, EntityHeaders>,
         response::NotModified<(), EntityHeaders>,

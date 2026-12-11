@@ -33,21 +33,28 @@ An endpoint's type declares everything about its shape. Its value holds the
 method, identifier, path and annotations, never types or handler code:
 
 ```rust
-type GetUserIn = Input<UserPath, (), CommonHeaders>;
-type GetUserApi = Endpoint<GetUserIn, (response::Ok<User>,), (response::Of<UserNotFound>,)>;
+type GetUserApi = Endpoint<
+    (Path<UserPath>, Headers<CommonHeaders>),
+    response::Ok<User>,
+    response::Of<UserNotFound>,
+>;
 
 pub const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
-    .responses((Response::new().annotate(OpenAPI::Description("The user")),))
+    .responses(Response::new().annotate(OpenAPI::Description("The user")))
     .annotate(OpenAPI::Summary("Fetch a user by id"));
 ```
 
-- **Type shape:** `Endpoint<In = Input, Out = (), Err = ()>`.
-  - `Input<Path = (), Query = (), Headers = (), Payload = NoPayload>` collects
-    the request parts. A `()` path, query or headers part isn't declared. The
-    payload's default is `NoPayload` instead, because `()` is a valid JSON
-    payload, and `.payload(..)` must fail to compile when there's nothing to
-    annotate.
-  - `Out` and `Err` are tuples of response declarations, up to 16 each.
+- **Type shape:** `Endpoint<In = (), Out = (), Err = ()>`.
+  - `In` lists the request parts the endpoint has, in any order: `Path<T>`,
+    `Query<T>`, `Headers<T>` and a payload type such as `Json<T>`. One part
+    stands alone, several go in a tuple (up to four), and `()` takes nothing.
+    Each part maps the four slots to `Unset` or `Set<T>` and a tuple merges
+    them slot by slot, so a part declared twice fails to compile. A missing
+    payload is `NoPayload`, so `.payload(..)` fails to compile when there's
+    nothing to annotate. A bare `T` isn't a part, because a blanket impl
+    would overlap `()` and the tuples; it's written `Json<T>`.
+  - `Out` and `Err` are a single response declaration, or a tuple of up to
+    16.
   - Each endpoint gets a type alias, which the const and the handler share.
 - **One way to declare types.** The endpoint's type parameters are the only
   place types are declared. Builder calls only attach metadata. The
@@ -56,7 +63,7 @@ pub const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
   - a turbofish, `Endpoint::<In, Out, Err>::get(..)` or `GetUserApi::get(..)`.
 
   The constructors require `In: InputType` and `Out, Err: ResponseSet`, so a
-  malformed endpoint type such as `Endpoint<Input, (User,)>` fails where it's
+  malformed endpoint type such as `Endpoint<(), (User,)>` fails where it's
   defined.
 
   They are never inferred from the handler: `.handle(f)` checks `f` against
@@ -298,7 +305,7 @@ implements `IntoListener`: `&str`, `(Ipv4Addr, u16)`, `(Ipv6Addr, u16)`,
 
 ## Steps
 
-1. **Core types:** `Method`, `Input`, `Endpoint` and its `const fn` builder,
+1. **Core types:** `Method`, input parts, `Endpoint` and its `const fn` builder,
    `Response`, `Payload`, `HttpStatus`, annotations and `WithHeaders`.
 2. **Unions:** the `Contains` tuple impls with their generator script,
    `Responses`, `Errors`, `Declared` and `ruse::Result`.

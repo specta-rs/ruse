@@ -1,8 +1,8 @@
 error[E0277]: `User` is not a response declaration
-  --> tests/ui/malformed_endpoint.rs:11:44
+  --> tests/ui/malformed_endpoint.rs:11:41
    |
-11 | const ENDPOINT: Endpoint<Input, (User,)> = Endpoint::get("getUser", "/users");
-   |                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a `Response<Status, Body, Headers>`
+11 | const ENDPOINT: Endpoint<(), (User,)> = Endpoint::get("getUser", "/users");
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a `Response<Status, Body, Headers>`
    |
 help: the trait `ruse::response::Declare` is not implemented for `User`
   --> tests/ui/malformed_endpoint.rs:6:1

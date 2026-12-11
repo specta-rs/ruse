@@ -1,8 +1,8 @@
 //! How each encoding, stream and upgrade is documented.
 
 use ruse::{
-    Accepts, Body, Endpoint, File, Form, Input, Multipart, MultipartStream, OneOf, Responses,
-    Router, Sse, Text, WebSocket, codec, response,
+    Accepts, Body, Endpoint, File, Form, Multipart, MultipartStream, OneOf, Responses, Router, Sse,
+    Text, WebSocket, codec, response,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -43,22 +43,16 @@ struct ServerMessage {
 }
 
 fn router() -> Router {
-    type FormApi = Endpoint<
-        Input<(), (), (), Form<Profile>>,
-        (response::Ok<Accepts<Profile, (codec::Json, codec::Form)>>,),
-    >;
-    type UploadApi = Endpoint<Input<(), (), (), Multipart<Upload>>, (response::Created<Text>,)>;
-    type StreamUploadApi =
-        Endpoint<Input<(), (), (), MultipartStream<Upload>>, (response::Created,)>;
-    type RawApi = Endpoint<Input<(), (), (), Body>, (response::Ok<Body>,)>;
-    type TicksApi = Endpoint<Input, (response::Ok<Sse<Tick, Overheated>>,)>;
+    type FormApi =
+        Endpoint<Form<Profile>, (response::Ok<Accepts<Profile, (codec::Json, codec::Form)>>,)>;
+    type UploadApi = Endpoint<Multipart<Upload>, (response::Created<Text>,)>;
+    type StreamUploadApi = Endpoint<MultipartStream<Upload>, (response::Created,)>;
+    type RawApi = Endpoint<Body, (response::Ok<Body>,)>;
+    type TicksApi = Endpoint<(), (response::Ok<Sse<Tick, Overheated>>,)>;
     type ChatApi =
-        Endpoint<Input, (response::SwitchingProtocols<WebSocket<ClientMessage, ServerMessage>>,)>;
+        Endpoint<(), (response::SwitchingProtocols<WebSocket<ClientMessage, ServerMessage>>,)>;
 
-    type PostApi = Endpoint<
-        Input<(), (), (), OneOf<(Form<Profile>, Multipart<Upload>)>>,
-        (response::Created,),
-    >;
+    type PostApi = Endpoint<OneOf<(Form<Profile>, Multipart<Upload>)>, (response::Created,)>;
 
     Router::new()
         .with(PostApi::post("post", "/post").handle(|_| async { Ok(Responses::new(())) }))

@@ -1,0 +1,20 @@
+error[E0277]: the endpoint's input declares the same part twice
+  --> tests/ui/duplicate_part.rs:22:5
+   |
+22 |     Endpoint::get("getUser", "/users/:id");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ declared twice
+   |
+   = help: the trait `ruse::Merge<ruse::Set<B>>` is not implemented for `ruse::Set<A>`
+   = note: an input takes at most one `Path`, `Query`, `Headers` and payload
+   = note: required for `(ruse::Path<A>, ruse::Query<B>, ruse::Path<B>)` to implement `ruse::InputParts`
+   = note: required for `(ruse::Path<A>, ruse::Query<B>, ruse::Path<B>)` to implement `ruse::InputType`
+note: required by a bound in `Endpoint::<In, Out, Err>::get`
+  --> src/endpoint.rs
+   |
+   | impl<In, Out, Err> Endpoint<In, Out, Err>
+   | where
+   |     In: InputType,
+   |         ^^^^^^^^^ required by this bound in `Endpoint::<In, Out, Err>::get`
+...
+   |     pub const fn get(id: &'static str, path: &'static str) -> Self {
+   |

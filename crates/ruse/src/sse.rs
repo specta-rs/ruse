@@ -4,7 +4,7 @@
 //! is sent as one event whose `data` is the item as JSON:
 //!
 //! ```ignore
-//! type TicksApi = Endpoint<Input, (response::Ok<Sse<Tick>>,)>;
+//! type TicksApi = Endpoint<(), response::Ok<Sse<Tick>>>;
 //!
 //! async fn ticks(_: RequestOf<TicksApi>) -> ReplyOf<TicksApi> {
 //!     Ok(Responses::new(Sse::new(tick_stream())))

@@ -6,8 +6,8 @@
 //!
 //! ```ignore
 //! type CreatePostApi = Endpoint<
-//!     Input<(), (), (), OneOf<(Json<NewPost>, Multipart<PostWithImage>)>>,
-//!     (response::Created<Post>,),
+//!     OneOf<(Json<NewPost>, Multipart<PostWithImage>)>,
+//!     response::Created<Post>,
 //! >;
 //!
 //! async fn create_post(req: RequestOf<CreatePostApi>) -> ReplyOf<CreatePostApi> {
@@ -50,6 +50,8 @@ impl<L> fmt::Debug for OneOf<L> {
 
 #[diagnostic::do_not_recommend]
 impl<L> DeclaredPayload for OneOf<L> {}
+
+crate::parts::payload_part!([L] OneOf<L>);
 
 /// One of two payloads.
 #[derive(Clone, Debug, PartialEq, Eq)]

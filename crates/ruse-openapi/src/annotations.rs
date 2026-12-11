@@ -8,10 +8,10 @@ use ruse::Annotation;
 /// can be used inside `const` endpoint definitions:
 ///
 /// ```rust
-/// # use ruse::{Annotation, Endpoint, Input};
+/// # use ruse::{Annotation, Endpoint};
 /// use ruse_openapi::OpenAPI;
 ///
-/// const ENDPOINT: Endpoint<Input> = Endpoint::get("getUser", "/users/:id")
+/// const ENDPOINT: Endpoint = Endpoint::get("getUser", "/users/:id")
 ///     .annotate(OpenAPI::Summary("Fetch a user by id"))
 ///     .annotate(OpenAPI::Tags(&["users"]));
 /// ```

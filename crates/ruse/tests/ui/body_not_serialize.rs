@@ -1,4 +1,4 @@
-use ruse::{Endpoint, Input, response};
+use ruse::{Endpoint, response};
 use serde::Serialize;
 use specta::Type;
 
@@ -10,7 +10,7 @@ struct User {
 #[derive(Type)]
 struct NotSerialize;
 
-const ENDPOINT: Endpoint<Input, (response::Ok<NotSerialize>,)> = Endpoint::get("getUser", "/users");
+const ENDPOINT: Endpoint<(), (response::Ok<NotSerialize>,)> = Endpoint::get("getUser", "/users");
 
 fn main() {
     let _ = ENDPOINT;

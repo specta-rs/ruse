@@ -1,4 +1,4 @@
-use ruse::{Endpoint, Input, Payload};
+use ruse::{Endpoint, Payload};
 use serde::Serialize;
 use specta::Type;
 
@@ -8,7 +8,7 @@ struct User {
 }
 
 // `Out` holds body types instead of response declarations.
-const ENDPOINT: Endpoint<Input, (User,)> = Endpoint::get("getUser", "/users");
+const ENDPOINT: Endpoint<(), (User,)> = Endpoint::get("getUser", "/users");
 
 fn main() {
     let _ = (ENDPOINT, Payload::<()>::new());

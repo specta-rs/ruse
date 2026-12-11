@@ -11,9 +11,9 @@
 //!
 //! ```ignore
 //! type CreateUserApi = Endpoint<
-//!     Input<(), (), (), CreateUser>,
+//!     Json<CreateUser>,
 //!     (response::Created<User, Location>, response::Accepted<Queued>),
-//!     (response::Of<ValidationError>,),
+//!     response::Of<ValidationError>,
 //! >;
 //! ```
 //!
@@ -42,6 +42,7 @@ mod method;
 #[cfg(feature = "multipart")]
 pub mod multipart;
 pub mod one_of;
+mod parts;
 mod payload;
 pub mod response;
 mod router;
@@ -62,14 +63,13 @@ pub use encoded::{Accepts, Bytes, Encoded, Form, Json, Text};
 pub use endpoint::{Endpoint, EndpointTypes, NotInferred, ReplyOf, RequestOf, Specifies};
 pub use handler::{ErasedEndpoint, Request};
 pub use http::StatusCode;
-pub use input::{
-    Alternative, DeclaredPayload, Input, InputMeta, InputType, NoPayload, PayloadPart,
-};
+pub use input::{Alternative, DeclaredPayload, InputMeta, InputType, NoPayload, PayloadPart};
 pub use meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, ResponseMeta, Schema};
 pub use method::Method;
 #[cfg(feature = "multipart")]
 pub use multipart::{File, Multipart, MultipartStream};
 pub use one_of::OneOf;
+pub use parts::{Headers, InputParts, Merge, Path, Query, Set, Slot, Unset};
 pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
 pub use response::{NoHeaders, Response, WithHeaders};
 pub use router::Router;

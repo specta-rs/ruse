@@ -3,7 +3,8 @@
 #![allow(dead_code)] // fields exist for their `specta` shape, not to be read
 
 use ruse::{
-    Endpoint, Errors, Input, Request, Responses, Result, Router, ValidationErrorKind, response,
+    Endpoint, Errors, Headers, Json, Path, Query, Request, Responses, Result, Router,
+    ValidationErrorKind, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -52,52 +53,52 @@ struct User {
 #[derive(Serialize, Type)]
 struct Other;
 
-async fn unit(_req: Request<Input>) -> Result<Responses<()>> {
+async fn unit(_req: Request<()>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn path_handler(_req: Request<Input<UserPath>>) -> Result<Responses<()>> {
+async fn path_handler(_req: Request<Path<UserPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn other_path_handler(_req: Request<Input<OtherPath>>) -> Result<Responses<()>> {
+async fn other_path_handler(_req: Request<Path<OtherPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn renamed_path_handler(_req: Request<Input<RenamedPath>>) -> Result<Responses<()>> {
+async fn renamed_path_handler(_req: Request<Path<RenamedPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn query_handler(_req: Request<Input<(), PlainQuery>>) -> Result<Responses<()>> {
+async fn query_handler(_req: Request<Query<PlainQuery>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn nested_query_handler(_req: Request<Input<(), Nested>>) -> Result<Responses<()>> {
+async fn nested_query_handler(_req: Request<Query<Nested>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn nested_headers_handler(_req: Request<Input<(), (), Nested>>) -> Result<Responses<()>> {
+async fn nested_headers_handler(_req: Request<Headers<Nested>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn nested_path_handler(_req: Request<Input<Nested>>) -> Result<Responses<()>> {
+async fn nested_path_handler(_req: Request<Path<Nested>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-type CreateUserIn = Input<(), (), (), CreateUser>;
+type CreateUserIn = Json<CreateUser>;
 
 async fn payload_handler(_req: Request<CreateUserIn>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 async fn user_handler(
-    _req: Request<Input>,
+    _req: Request<()>,
 ) -> Result<Responses<(response::Ok<User>, response::Created<User>)>> {
     todo!("the body type is declared twice; this handler never runs")
 }
 
 async fn mixed_handler(
-    _req: Request<Input>,
+    _req: Request<()>,
 ) -> Result<Responses<(response::Ok<User>, response::Ok<Other>)>> {
     todo!("the status is declared twice; this handler never runs")
 }
@@ -105,13 +106,13 @@ async fn mixed_handler(
 #[test]
 fn path_params_must_match_the_path_type_both_ways() {
     let extra_param = Router::new().with(
-        Endpoint::<Input<OtherPath>>::get("badParam", "/users/:id").handle(other_path_handler),
+        Endpoint::<Path<OtherPath>>::get("badParam", "/users/:id").handle(other_path_handler),
     );
     let error = extra_param.validate().unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::PathParams);
 
     let missing_param = Router::new()
-        .with(Endpoint::<Input<UserPath>>::get("missingParam", "/users").handle(path_handler));
+        .with(Endpoint::<Path<UserPath>>::get("missingParam", "/users").handle(path_handler));
     let error = missing_param.validate().unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::PathParams);
 }
@@ -119,7 +120,7 @@ fn path_params_must_match_the_path_type_both_ways() {
 #[test]
 fn path_params_use_serde_renames() {
     let router = Router::new().with(
-        Endpoint::<Input<RenamedPath>>::get("renamedPath", "/users/:user-id")
+        Endpoint::<Path<RenamedPath>>::get("renamedPath", "/users/:user-id")
             .handle(renamed_path_handler),
     );
     router.validate().unwrap();
@@ -128,15 +129,14 @@ fn path_params_use_serde_renames() {
 #[test]
 fn request_parts_must_be_flat_string_structs() {
     let query = Router::new()
-        .with(Endpoint::<Input<(), Nested>>::get("nestedQuery", "/x").handle(nested_query_handler));
+        .with(Endpoint::<Query<Nested>>::get("nestedQuery", "/x").handle(nested_query_handler));
     assert_eq!(
         query.validate().unwrap_err().kind(),
         ValidationErrorKind::PartShape
     );
 
     let headers = Router::new().with(
-        Endpoint::<Input<(), (), Nested>>::get("nestedHeaders", "/x")
-            .handle(nested_headers_handler),
+        Endpoint::<Headers<Nested>>::get("nestedHeaders", "/x").handle(nested_headers_handler),
     );
     assert_eq!(
         headers.validate().unwrap_err().kind(),
@@ -144,7 +144,7 @@ fn request_parts_must_be_flat_string_structs() {
     );
 
     let path = Router::new()
-        .with(Endpoint::<Input<Nested>>::get("nestedPath", "/x").handle(nested_path_handler));
+        .with(Endpoint::<Path<Nested>>::get("nestedPath", "/x").handle(nested_path_handler));
     assert_eq!(
         path.validate().unwrap_err().kind(),
         ValidationErrorKind::PartShape
@@ -178,7 +178,7 @@ fn bodyless_methods_cannot_have_a_payload() {
 #[test]
 fn statuses_cannot_repeat() {
     let router = Router::new().with(
-        Endpoint::<Input, (response::Ok<User>, response::Ok<Other>)>::get("duplicateStatus", "/x")
+        Endpoint::<(), (response::Ok<User>, response::Ok<Other>)>::get("duplicateStatus", "/x")
             .handle(mixed_handler),
     );
     assert_eq!(
@@ -188,7 +188,7 @@ fn statuses_cannot_repeat() {
 }
 
 async fn response_and_error_handler(
-    _req: Request<Input>,
+    _req: Request<()>,
 ) -> Result<Responses<(response::Ok<User>,)>, Errors<(response::Ok<Other>,)>> {
     todo!("the status is declared twice; this handler never runs")
 }
@@ -196,7 +196,7 @@ async fn response_and_error_handler(
 #[test]
 fn a_status_cannot_repeat_across_responses_and_errors() {
     let router = Router::new().with(
-        Endpoint::<Input, (response::Ok<User>,), (response::Ok<Other>,)>::get("sharedStatus", "/x")
+        Endpoint::<(), (response::Ok<User>,), (response::Ok<Other>,)>::get("sharedStatus", "/x")
             .handle(response_and_error_handler),
     );
     assert_eq!(
@@ -208,11 +208,8 @@ fn a_status_cannot_repeat_across_responses_and_errors() {
 #[test]
 fn body_types_cannot_repeat() {
     let router = Router::new().with(
-        Endpoint::<Input, (response::Ok<User>, response::Created<User>)>::get(
-            "duplicateBody",
-            "/x",
-        )
-        .handle(user_handler),
+        Endpoint::<(), (response::Ok<User>, response::Created<User>)>::get("duplicateBody", "/x")
+            .handle(user_handler),
     );
     assert_eq!(
         router.validate().unwrap_err().kind(),
@@ -223,8 +220,8 @@ fn body_types_cannot_repeat() {
 #[test]
 fn routes_cannot_repeat() {
     let router = Router::new()
-        .with(Endpoint::<Input>::get("first", "/x").handle(unit))
-        .with(Endpoint::<Input>::get("second", "/x").handle(unit));
+        .with(Endpoint::<()>::get("first", "/x").handle(unit))
+        .with(Endpoint::<()>::get("second", "/x").handle(unit));
     assert_eq!(
         router.validate().unwrap_err().kind(),
         ValidationErrorKind::DuplicateRoute
@@ -234,8 +231,8 @@ fn routes_cannot_repeat() {
 #[test]
 fn identifiers_cannot_repeat() {
     let router = Router::new()
-        .with(Endpoint::<Input>::get("same", "/x").handle(unit))
-        .with(Endpoint::<Input>::post("same", "/y").handle(unit));
+        .with(Endpoint::<()>::get("same", "/x").handle(unit))
+        .with(Endpoint::<()>::post("same", "/y").handle(unit));
     assert_eq!(
         router.validate().unwrap_err().kind(),
         ValidationErrorKind::DuplicateIdentifier
@@ -244,8 +241,8 @@ fn identifiers_cannot_repeat() {
 
 #[test]
 fn merged_routers_are_validated_together() {
-    let first = Router::new().with(Endpoint::<Input>::get("same", "/a").handle(unit));
-    let second = Router::new().with(Endpoint::<Input>::post("same", "/b").handle(unit));
+    let first = Router::new().with(Endpoint::<()>::get("same", "/a").handle(unit));
+    let second = Router::new().with(Endpoint::<()>::post("same", "/b").handle(unit));
     let error = first.merge(second).validate().unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::DuplicateIdentifier);
 }
@@ -253,8 +250,8 @@ fn merged_routers_are_validated_together() {
 #[test]
 fn a_valid_router_passes() {
     let router = Router::new()
-        .with(Endpoint::<Input<UserPath>>::get("getUser", "/users/:id").handle(path_handler))
-        .with(Endpoint::<Input<(), PlainQuery>>::get("listUsers", "/users").handle(query_handler))
+        .with(Endpoint::<Path<UserPath>>::get("getUser", "/users/:id").handle(path_handler))
+        .with(Endpoint::<Query<PlainQuery>>::get("listUsers", "/users").handle(query_handler))
         .with(Endpoint::<CreateUserIn>::post("createUser", "/users").handle(payload_handler));
     router.validate().unwrap();
 }

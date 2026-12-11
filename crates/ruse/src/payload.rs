@@ -75,7 +75,7 @@ impl PayloadOptions {
 
 /// Options for an endpoint's payload: annotations, content type and limits.
 ///
-/// The payload type is declared by the endpoint's [`Input`](crate::Input);
+/// The payload type is declared by the endpoint's input;
 /// this value only carries options into
 /// [`Endpoint::payload`](crate::Endpoint::payload), and `B` is inferred from
 /// the endpoint. The handler receives the decoded value in

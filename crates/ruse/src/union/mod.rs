@@ -8,7 +8,14 @@ mod tuples;
 
 use std::{any::Any, fmt, marker::PhantomData};
 
-use crate::{Result, meta::ResponseMeta};
+use serde::Serialize;
+
+use crate::{
+    Result,
+    encoded::Encoded,
+    meta::ResponseMeta,
+    response::{Declare, Response, WithHeaders},
+};
 
 /// The declaration at position `I` in the tuple `Self` takes values of type
 /// `T`.
@@ -49,6 +56,33 @@ impl ResponseSet for () {
         Vec::new()
     }
 }
+
+// A single declaration doesn't need a one-element tuple, so
+// `response::Ok<User>` works where `(response::Ok<User>,)` does. A
+// `Response` is never a tuple, so these don't overlap the tuple impls.
+
+impl<S, B, H> ResponseSet for Response<S, B, H>
+where
+    Self: Declare,
+{
+    const EMPTY: Self = <Self as Declare>::EMPTY;
+
+    fn metas(&self) -> Vec<ResponseMeta> {
+        vec![self.meta()]
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<S, B> Contains<B, 0> for Response<S, B> {}
+
+#[diagnostic::do_not_recommend]
+impl<S, B, H: Serialize> Contains<WithHeaders<B, H>, 0> for Response<S, B, H> {}
+
+#[diagnostic::do_not_recommend]
+impl<S, C, B> Contains<B, 0> for Response<S, Encoded<C, B>> {}
+
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize> Contains<WithHeaders<B, H>, 0> for Response<S, Encoded<C, B>, H> {}
 
 /// A successful response whose value one of the endpoint's declarations takes.
 ///

@@ -4,7 +4,7 @@ use crate::{
     Reply,
     annotation::{Annotation, Annotations},
     handler::{ErasedEndpoint, HandlerAdapter, Request},
-    input::{DeclaredPayload, Input, InputType},
+    input::{DeclaredPayload, InputType},
     method::Method,
     payload::{Payload, PayloadOptions},
     union::ResponseSet,
@@ -14,9 +14,26 @@ use crate::{
 ///
 /// The type parameters declare everything about the endpoint's shape:
 ///
-/// - `In` is an [`Input`] carrying the request parts;
-/// - `Out` and `Err` are tuples of [`Response`](crate::Response)
-///   declarations, each one a status, a body and optional typed headers.
+/// - `In` lists the request parts: [`Path`](crate::Path),
+///   [`Query`](crate::Query), [`Headers`](crate::Headers) and a payload such
+///   as [`Json`](crate::Json), alone or in a tuple, in any order. `()` takes
+///   nothing. Each part is declared at most once;
+/// - `Out` and `Err` are [`Response`](crate::Response) declarations, each
+///   one a status, a body and optional typed headers: one alone, or several
+///   in a tuple.
+///
+/// The payload part picks the encoding as well as the type:
+///
+/// | Payload                     | `req.payload`               |
+/// |-----------------------------|-----------------------------|
+/// | `Json<T>`                   | `T`, from JSON              |
+/// | `Form<T>`, `Xml<T>`         | `T`                         |
+/// | `Accepts<T, (Json, Form)>`  | `T`, from either            |
+/// | `Text`, `Bytes`             | `String`, `bytes::Bytes`    |
+/// | [`Body`](crate::Body)       | the body, as it arrives     |
+/// | `Multipart<T>`              | `T`, from a buffered form   |
+/// | `MultipartStream<T>`        | the parts, as they arrive   |
+/// | `OneOf<(A, B, ..)>`         | the alternative that matched |
 ///
 /// The value holds the method, identifier, path and annotations, never
 /// handler code. Builder methods only attach annotations; they never change
@@ -27,9 +44,9 @@ use crate::{
 ///
 /// ```ignore
 /// type CreateUserApi = Endpoint<
-///     Input<(), (), (), CreateUser>,
+///     Json<CreateUser>,
 ///     (response::Created<User, Location>, response::Accepted<Queued>),
-///     (response::Of<ValidationError>,),
+///     response::Of<ValidationError>,
 /// >;
 ///
 /// // A `const`'s type.
@@ -43,7 +60,7 @@ use crate::{
 /// ```
 ///
 /// The path is a route pattern where parameters are written `:name`.
-pub struct Endpoint<In = Input, Out = (), Err = ()> {
+pub struct Endpoint<In = (), Out = (), Err = ()> {
     method: Method,
     id: &'static str,
     path: &'static str,
@@ -55,10 +72,11 @@ pub struct Endpoint<In = Input, Out = (), Err = ()> {
 }
 
 // The bounds make a malformed endpoint type, such as `Endpoint<u32>` or
-// `Endpoint<Input, (User,)>`, fail where the endpoint is defined rather than
+// `Endpoint<(), (User,)>`, fail where the endpoint is defined rather than
 // where it's handled. They don't let the handler fill in the endpoint's types:
-// `InputType` can only narrow `In` to `Input<_, _, _, _>`, and `ResponseSet`
-// has an impl per tuple length, so it narrows nothing. See `handle`.
+// `InputType` and `ResponseSet` each have several impls (`()`, every part
+// and tuples of parts; a single `Response` and each tuple length), so they
+// narrow nothing on their own. See `handle`.
 impl<In, Out, Err> Endpoint<In, Out, Err>
 where
     In: InputType,
@@ -150,13 +168,14 @@ where
     }
 }
 
-impl<P, Q, H, B, Out, Err> Endpoint<Input<P, Q, H, B>, Out, Err>
+impl<In, Out, Err> Endpoint<In, Out, Err>
 where
-    B: DeclaredPayload,
+    In: InputType,
+    In::Payload: DeclaredPayload,
 {
     /// Sets the payload's annotations, content type and limits.
     ///
-    /// The payload type comes from the endpoint's [`Input`], so
+    /// The payload type comes from the endpoint's input, so
     /// `Payload::new()` needs no type parameter. An endpoint without a
     /// payload ([`NoPayload`](crate::NoPayload)) has nothing to annotate, so
     /// this fails to compile.
@@ -167,7 +186,7 @@ where
     ///
     /// Calling it again replaces the earlier options.
     #[must_use]
-    pub const fn payload(mut self, payload: Payload<B>) -> Self {
+    pub const fn payload(mut self, payload: Payload<In::Payload>) -> Self {
         self.payload = payload.options();
         self
     }
@@ -285,7 +304,7 @@ pub struct NotInferred<T>(PhantomData<T>);
 /// an endpoint alias. Users never implement it by hand.
 #[doc(hidden)]
 pub trait EndpointTypes {
-    /// The endpoint's [`Input`].
+    /// The endpoint's input.
     type In;
     /// The endpoint's success declarations.
     type Out;

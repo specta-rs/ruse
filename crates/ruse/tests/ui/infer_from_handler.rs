@@ -1,4 +1,4 @@
-use ruse::{Endpoint, Input, Request, Responses, Result, response};
+use ruse::{Endpoint, Request, Responses, Result, response};
 use serde::Serialize;
 use specta::Type;
 
@@ -7,7 +7,7 @@ struct User {
     id: u32,
 }
 
-async fn handler(_req: Request<Input>) -> Result<Responses<(response::Ok<User>,)>> {
+async fn handler(_req: Request<()>) -> Result<Responses<(response::Ok<User>,)>> {
     Ok(Responses::new(User { id: 1 }))
 }
 

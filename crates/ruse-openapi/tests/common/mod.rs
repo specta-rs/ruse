@@ -8,8 +8,8 @@ use std::sync::{
 };
 
 use ruse::{
-    Declared, Endpoint, Errors, HttpStatus, Input, Payload, ReplyOf, Request, Response, Responses,
-    Result, Router, StatusCode, WithHeaders, response,
+    Declared, Endpoint, Errors, Headers, HttpStatus, Json, Path, Payload, Query, ReplyOf, Request,
+    Response, Responses, Result, Router, StatusCode, WithHeaders, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -80,7 +80,7 @@ impl HttpStatus for ValidationError {
 #[derive(Serialize, Type)]
 pub struct Unauthorized;
 
-pub type GetUserIn = Input<UserPath, (), CommonHeaders>;
+pub type GetUserIn = (Path<UserPath>, Headers<CommonHeaders>);
 
 pub type GetUserApi = Endpoint<GetUserIn, (response::Ok<User>,), (response::Of<UserNotFound>,)>;
 
@@ -89,14 +89,14 @@ pub const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
     .annotate(OpenAPI::Summary("Fetch a user by id"))
     .annotate(OpenAPI::Tags(&["users"]));
 
-pub type ListUsersIn = Input<(), ListUsersQuery>;
+pub type ListUsersIn = Query<ListUsersQuery>;
 
 pub const LIST_USERS: Endpoint<ListUsersIn, (response::Ok<UserPage>,)> =
     Endpoint::get("listUsers", "/users")
         .annotate(OpenAPI::Tags(&["users"]))
         .annotate(OpenAPI::Deprecated(false));
 
-pub type CreateUserIn = Input<(), (), (), CreateUser>;
+pub type CreateUserIn = Json<CreateUser>;
 
 pub type CreateUserApi = Endpoint<
     CreateUserIn,
@@ -118,7 +118,7 @@ pub const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
     ))
     .annotate(OpenAPI::Tags(&["users"]));
 
-pub const DELETE_USER: Endpoint<Input<UserPath>> =
+pub const DELETE_USER: Endpoint<Path<UserPath>> =
     Endpoint::delete("deleteUser", "/users/:id").annotate(OpenAPI::Exclude(true));
 
 pub async fn get_user(req: Request<GetUserIn>) -> ReplyOf<GetUserApi> {
@@ -149,7 +149,7 @@ pub async fn list_users(req: Request<ListUsersIn>) -> Result<Responses<(response
     }))
 }
 
-pub async fn delete_user(_req: Request<Input<UserPath>>) -> Result<Responses<()>> {
+pub async fn delete_user(_req: Request<Path<UserPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 

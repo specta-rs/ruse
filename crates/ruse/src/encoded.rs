@@ -13,8 +13,8 @@ use crate::codec;
 ///
 /// ```ignore
 /// type Api = Endpoint<
-///     Input<(), (), (), Form<CreateUser>>,        // req.payload: CreateUser
-///     (response::Ok<Encoded<MsgPack, User>>,),    // Responses::new(user)
+///     Form<CreateUser>,                     // req.payload: CreateUser
+///     response::Ok<Encoded<MsgPack, User>>, // Responses::new(user)
 /// >;
 /// ```
 ///
@@ -58,6 +58,6 @@ pub type Bytes<T = bytes::Bytes> = Encoded<codec::Binary, T>;
 /// `Accept` header prefers, or the first one, and gets `Vary: Accept`.
 ///
 /// ```ignore
-/// Input<(), (), (), Accepts<CreateUser, (codec::Json, codec::Form)>>
+/// Accepts<CreateUser, (codec::Json, codec::Form)>
 /// ```
 pub type Accepts<T, C> = Encoded<C, T>;

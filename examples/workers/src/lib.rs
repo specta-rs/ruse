@@ -12,8 +12,8 @@ use std::sync::{
 mod encodings;
 
 use ruse::{
-    Declared, Endpoint, Errors, HttpStatus, Input, Payload, Reply, ReplyOf, Request, RequestOf,
-    Response, Responses, Router, StatusCode, WithHeaders, response,
+    Declared, Endpoint, Errors, Headers, HttpStatus, Json, Path, Payload, Query, Reply, ReplyOf,
+    Request, RequestOf, Response, Responses, Router, StatusCode, WithHeaders, response,
 };
 use ruse_openapi::{OpenAPI, scalar};
 use serde::{Deserialize, Serialize};
@@ -90,21 +90,22 @@ struct Unauthorized;
 
 // Endpoints -----------------------------------------------------------------
 
-type GetUserIn = Input<UserPath, (), CommonHeaders>;
-type GetUserApi = Endpoint<GetUserIn, (response::Ok<User>,), (response::Of<UserNotFound>,)>;
+type GetUserApi = Endpoint<
+    (Path<UserPath>, Headers<CommonHeaders>),
+    response::Ok<User>,
+    response::Of<UserNotFound>,
+>;
 
 const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
-    .responses((Response::new().annotate(OpenAPI::Description("The user")),))
+    .responses(Response::new().annotate(OpenAPI::Description("The user")))
     .annotate(OpenAPI::Summary("Fetch a user by id"))
     .annotate(OpenAPI::Tags(&["users"]));
 
-type ListUsersIn = Input<(), ListUsersQuery>;
-
-const LIST_USERS: Endpoint<ListUsersIn, (response::Ok<UserPage>,)> =
+const LIST_USERS: Endpoint<Query<ListUsersQuery>, response::Ok<UserPage>> =
     Endpoint::get("listUsers", "/users").annotate(OpenAPI::Tags(&["users"]));
 
 type CreateUserApi = Endpoint<
-    Input<(), (), (), CreateUser>,
+    Json<CreateUser>,
     (
         response::Created<User, Location>,
         response::Accepted<Queued>,
@@ -120,7 +121,7 @@ const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
     .annotate(OpenAPI::Summary("Create a user"))
     .annotate(OpenAPI::Tags(&["users"]));
 
-const DELETE_USER: Endpoint<Input<UserPath>> =
+const DELETE_USER: Endpoint<Path<UserPath>> =
     Endpoint::delete("deleteUser", "/users/:id").annotate(OpenAPI::Exclude(true));
 
 // Handlers ------------------------------------------------------------------
@@ -142,7 +143,7 @@ fn find_user(id: u32) -> Result<User, UserNotFound> {
 }
 
 #[allow(clippy::no_effect_underscore_binding)]
-async fn list_users(req: Request<ListUsersIn>) -> Reply<(response::Ok<UserPage>,)> {
+async fn list_users(req: Request<Query<ListUsersQuery>>) -> Reply<response::Ok<UserPage>> {
     let _tags: &[String] = &req.query.tag;
     Ok(Responses::new(UserPage {
         users: Vec::new(),
@@ -150,7 +151,7 @@ async fn list_users(req: Request<ListUsersIn>) -> Reply<(response::Ok<UserPage>,
     }))
 }
 
-async fn delete_user(_req: Request<Input<UserPath>>) -> Reply {
+async fn delete_user(_req: Request<Path<UserPath>>) -> Reply {
     Ok(Responses::empty())
 }
 

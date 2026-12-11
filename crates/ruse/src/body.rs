@@ -22,7 +22,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// adapters hand it to their server without copying.
 ///
 /// It is also a payload and a response body in its own right. As a payload,
-/// `Input<(), (), (), Body>`, the handler reads the request as it arrives.
+/// `Endpoint<Body, ..>`, the handler reads the request as it arrives.
 /// As a response, `response::Ok<Body>`, the handler returns a stream that is
 /// sent as it's produced:
 ///

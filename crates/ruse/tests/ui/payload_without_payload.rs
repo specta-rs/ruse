@@ -1,4 +1,4 @@
-use ruse::{Endpoint, Input, Payload, response};
+use ruse::{Endpoint, Payload, response};
 use serde::Serialize;
 use specta::Type;
 
@@ -8,7 +8,7 @@ struct User {
 }
 
 // The endpoint has no payload, so there's nothing to annotate.
-const ENDPOINT: Endpoint<Input, (response::Ok<User>,)> =
+const ENDPOINT: Endpoint<(), (response::Ok<User>,)> =
     Endpoint::get("getUser", "/users").payload(Payload::new());
 
 fn main() {

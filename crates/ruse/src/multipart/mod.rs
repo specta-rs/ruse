@@ -12,7 +12,7 @@
 //!     attachments: Vec<File>,
 //! }
 //!
-//! type UploadApi = Endpoint<Input<(), (), (), Multipart<Upload>>, (response::Created,)>;
+//! type UploadApi = Endpoint<Multipart<Upload>, response::Created>;
 //! ```
 //!
 //! [`MultipartStream<T>`] hands the handler the [`Parts`] as they arrive
@@ -154,6 +154,9 @@ impl<T> DeclaredPayload for Multipart<T> {}
 
 #[diagnostic::do_not_recommend]
 impl<T> DeclaredPayload for MultipartStream<T> {}
+
+crate::parts::payload_part!([T] Multipart<T>);
+crate::parts::payload_part!([T] MultipartStream<T>);
 
 /// An uploaded file, held in memory.
 #[derive(Clone, Debug, PartialEq, Eq)]

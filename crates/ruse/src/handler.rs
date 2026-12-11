@@ -20,8 +20,8 @@ pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>
 
 /// The already-decoded values of an endpoint's request parts.
 ///
-/// The fields correspond to the endpoint's [`Input`](crate::Input) type
-/// parameters, so a handler for `Input<UserPath, ListUsersQuery>` reads
+/// The fields correspond to the endpoint's input parts, so a handler for
+/// `(Path<UserPath>, Query<ListUsersQuery>)` reads
 /// `req.path`, `req.query`, `req.headers` and `req.payload` with those
 /// exact types. Parts the endpoint doesn't declare are `()`.
 ///

@@ -8,9 +8,9 @@
 //! type Chat = WebSocket<ClientMessage, ServerMessage>;
 //!
 //! type ChatApi = Endpoint<
-//!     Input<RoomPath, (), AuthHeaders>,
-//!     (response::SwitchingProtocols<Chat>,),
-//!     (response::Of<Unauthorized>,),
+//!     (Path<RoomPath>, Headers<AuthHeaders>),
+//!     response::SwitchingProtocols<Chat>,
+//!     response::Of<Unauthorized>,
 //! >;
 //!
 //! async fn chat(req: RequestOf<ChatApi>) -> ReplyOf<ChatApi> {

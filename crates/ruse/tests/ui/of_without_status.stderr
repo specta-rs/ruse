@@ -1,8 +1,8 @@
 error[E0277]: `Of` doesn't give a status to a `User` response
-  --> tests/ui/of_without_status.rs:13:58
+  --> tests/ui/of_without_status.rs:13:55
    |
-13 | const ENDPOINT: Endpoint<Input, (response::Of<User>,)> = Endpoint::get("getUser", "/users");
-   |                                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no status for `User`
+13 | const ENDPOINT: Endpoint<(), (response::Of<User>,)> = Endpoint::get("getUser", "/users");
+   |                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no status for `User`
    |
    = help: the trait `ruse::status::StatusFor<User>` is not implemented for `Of`
    = note: `status::Of` takes the status from `User`'s `HttpStatus` impl; implement it, or name the status as in `response::NotFound<User>`

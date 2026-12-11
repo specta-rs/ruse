@@ -7,8 +7,8 @@ use std::{convert::Infallible, time::Duration};
 
 use futures_util::stream;
 use ruse::{
-    Accepts, Body, Endpoint, Event, File, Form, Input, Multipart, MultipartStream, Payload,
-    ReplyOf, RequestOf, Response, Responses, Router, Sse, Text, WebSocket, codec, response,
+    Accepts, Body, Endpoint, Event, File, Form, Multipart, MultipartStream, Path, Payload, ReplyOf,
+    RequestOf, Response, Responses, Router, Sse, Text, WebSocket, codec, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -19,7 +19,7 @@ use specta::Type;
 // A body with no wrapper is JSON. A wrapper picks another codec, but only in
 // the endpoint's type: the handler still reads and returns the plain value.
 //
-//   Input<.., Form<T>>        req.payload: T, from a urlencoded form
+//   Endpoint<Form<T>, ..>     req.payload: T, from a urlencoded form
 //   response::Ok<Text>        Responses::new(string)
 //   Accepts<T, (A, B)>        decoded by Content-Type, encoded by Accept
 // ---------------------------------------------------------------------------
@@ -33,8 +33,8 @@ struct Signup {
 /// The browser posts a plain HTML form; API clients can send JSON instead,
 /// and get JSON or a form back depending on their `Accept` header.
 type SignupApi = Endpoint<
-    Input<(), (), (), Accepts<Signup, (codec::Form, codec::Json)>>,
-    (response::Created<Accepts<Signup, (codec::Json, codec::Form)>>,),
+    Accepts<Signup, (codec::Form, codec::Json)>,
+    response::Created<Accepts<Signup, (codec::Json, codec::Form)>>,
 >;
 
 async fn signup(req: RequestOf<SignupApi>) -> ReplyOf<SignupApi> {
@@ -42,13 +42,15 @@ async fn signup(req: RequestOf<SignupApi>) -> ReplyOf<SignupApi> {
     Ok(Responses::new(signup))
 }
 
-type ShoutApi = Endpoint<Input<(), (), (), Form<Signup>>, (response::Ok<Text>,)>;
+type ShoutApi = Endpoint<Form<Signup>, response::Ok<Text>>;
 
 /// `Text` responses can carry any content type.
-const EXPORT: Endpoint<Input, (response::Ok<Text<&'static str>>,)> =
-    Endpoint::get("export", "/export.csv").responses((Response::new()
-        .content_type("text/csv")
-        .header("content-disposition", "attachment; filename=\"export.csv\""),));
+const EXPORT: Endpoint<(), response::Ok<Text<&'static str>>> =
+    Endpoint::get("export", "/export.csv").responses(
+        Response::new()
+            .content_type("text/csv")
+            .header("content-disposition", "attachment; filename=\"export.csv\""),
+    );
 
 // ---------------------------------------------------------------------------
 // Uploads
@@ -70,7 +72,7 @@ struct Stored {
     bytes: u64,
 }
 
-type AvatarApi = Endpoint<Input<(), (), (), Multipart<Avatar>>, (response::Created<Stored>,)>;
+type AvatarApi = Endpoint<Multipart<Avatar>, response::Created<Stored>>;
 
 const AVATAR: AvatarApi = Endpoint::post("uploadAvatar", "/avatar").payload(
     Payload::new()
@@ -103,7 +105,7 @@ struct Video {
     video: File,
 }
 
-type VideoApi = Endpoint<Input<(), (), (), MultipartStream<Video>>, (response::Created<Stored>,)>;
+type VideoApi = Endpoint<MultipartStream<Video>, response::Created<Stored>>;
 
 const VIDEO: VideoApi =
     Endpoint::post("uploadVideo", "/videos").payload(Payload::new().max_size(1 << 30));
@@ -127,12 +129,12 @@ async fn video(req: RequestOf<VideoApi>) -> ReplyOf<VideoApi> {
 // is sent as it's produced. A declared length becomes `Content-Length`.
 // ---------------------------------------------------------------------------
 
-type EchoApi = Endpoint<Input<(), (), (), Body>, (response::Ok<Body>,)>;
+type EchoApi = Endpoint<Body, response::Ok<Body>>;
 
-type DownloadApi = Endpoint<Input, (response::Ok<Body>,)>;
+type DownloadApi = Endpoint<(), response::Ok<Body>>;
 
 const DOWNLOAD: DownloadApi = Endpoint::get("download", "/download")
-    .responses((Response::new().content_type("application/zip"),));
+    .responses(Response::new().content_type("application/zip"));
 
 async fn download(_: RequestOf<DownloadApi>) -> ReplyOf<DownloadApi> {
     let chunks = stream::iter((0..64).map(|_| Ok::<_, Infallible>(vec![0u8; 16 * 1024])));
@@ -159,7 +161,7 @@ struct MarketClosed {
     reopens_in_secs: u64,
 }
 
-type PricesApi = Endpoint<Input, (response::Ok<Sse<Price, MarketClosed>>,)>;
+type PricesApi = Endpoint<(), response::Ok<Sse<Price, MarketClosed>>>;
 
 async fn prices(_: RequestOf<PricesApi>) -> ReplyOf<PricesApi> {
     let ticks = stream::unfold(0u64, |n| async move {
@@ -208,7 +210,7 @@ struct RoomPath {
 
 type Chat = WebSocket<ClientMessage, ServerMessage>;
 
-type ChatApi = Endpoint<Input<RoomPath>, (response::SwitchingProtocols<Chat>,)>;
+type ChatApi = Endpoint<Path<RoomPath>, response::SwitchingProtocols<Chat>>;
 
 async fn chat(req: RequestOf<ChatApi>) -> ReplyOf<ChatApi> {
     let room = req.path.room;
