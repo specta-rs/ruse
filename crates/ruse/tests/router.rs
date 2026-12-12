@@ -394,7 +394,7 @@ async fn a_client_sends_an_empty_query_list_as_no_key() {
         )
         .await
         .unwrap();
-    let search = responses.take::<Search, 0>().unwrap();
+    let search = responses.take::<Search, _>().unwrap();
     assert_eq!(search.limit, 3);
     assert_eq!(search.ids, Vec::<u32>::new());
 }

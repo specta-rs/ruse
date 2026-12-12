@@ -203,7 +203,7 @@ async fn a_client_sends_an_empty_form_list_as_no_key() {
         )
         .await
         .unwrap();
-    let user = responses.take::<CreateUser, 0>().unwrap();
+    let user = responses.take::<CreateUser, _>().unwrap();
     assert_eq!(user.tags, Vec::<String>::new());
 }
 

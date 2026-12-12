@@ -8,7 +8,10 @@
 //! with [`ResponseExt`], and either can hold a raw `http::Response` that
 //! bypasses the schema with [`Responses::raw`] and [`Errors::raw`].
 
+mod merge;
 mod tuples;
+
+pub use merge::Merge;
 
 use std::{any::Any, fmt, future::Future, marker::PhantomData};
 
@@ -35,12 +38,39 @@ use crate::{
 /// matches the `Response` at its position directly, so checking a value
 /// never has to resolve an associated type. `I` exists to make a type
 /// declared twice ambiguous, not to identify the position at runtime.
+///
+/// `I` is a type rather than a number so a [`Merge`] of two sets can point
+/// into either side: [`At<N>`] is position `N` of a tuple, and [`Left`] and
+/// [`Right`] wrap an index into a merge's first or second set. It's always
+/// inferred, so write `_`: `errors.take::<NotFound, _>()`.
 #[diagnostic::on_unimplemented(
     message = "`{T}` is not a declared response or error of this endpoint",
     label = "not declared",
     note = "a response declared with headers takes `WithHeaders(body, headers)`"
 )]
-pub trait Contains<T, const I: usize> {}
+pub trait Contains<T, I> {}
+
+/// The index of position `N` in a tuple of declarations. See [`Contains`].
+#[derive(Debug)]
+pub struct At<const N: usize>(());
+
+/// An index `I` into a [`Merge`]'s first set. See [`Contains`].
+pub struct Left<I>(PhantomData<fn() -> I>);
+
+/// An index `I` into a [`Merge`]'s second set. See [`Contains`].
+pub struct Right<I>(PhantomData<fn() -> I>);
+
+impl<I> fmt::Debug for Left<I> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Left")
+    }
+}
+
+impl<I> fmt::Debug for Right<I> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Right")
+    }
+}
 
 /// A tuple of `Response` declarations.
 ///
@@ -80,16 +110,16 @@ where
 }
 
 #[diagnostic::do_not_recommend]
-impl<S, B> Contains<B, 0> for Response<S, B> {}
+impl<S, B> Contains<B, At<0>> for Response<S, B> {}
 
 #[diagnostic::do_not_recommend]
-impl<S, B, H: Serialize> Contains<WithHeaders<B, H>, 0> for Response<S, B, H> {}
+impl<S, B, H: Serialize> Contains<WithHeaders<B, H>, At<0>> for Response<S, B, H> {}
 
 #[diagnostic::do_not_recommend]
-impl<S, C, B> Contains<B, 0> for Response<S, Encoded<C, B>> {}
+impl<S, C, B> Contains<B, At<0>> for Response<S, Encoded<C, B>> {}
 
 #[diagnostic::do_not_recommend]
-impl<S, C, B, H: Serialize> Contains<WithHeaders<B, H>, 0> for Response<S, Encoded<C, B>, H> {}
+impl<S, C, B, H: Serialize> Contains<WithHeaders<B, H>, At<0>> for Response<S, Encoded<C, B>, H> {}
 
 /// What [`DecodeResponses::decode`] returns: the declared value, or the body
 /// back when no declaration matched.
@@ -180,7 +210,7 @@ impl<L> Responses<L> {
     ///
     /// Exactly one declaration in `L` must take `T`. A type that isn't
     /// declared, or is declared twice, fails to compile.
-    pub fn new<T, const I: usize>(value: T) -> Self
+    pub fn new<T, I>(value: T) -> Self
     where
         T: Send + 'static,
         L: Contains<T, I>,
@@ -231,7 +261,7 @@ impl<L> Responses<L> {
     /// Exactly one declaration in `L` must take `T`, so asking for a type
     /// that isn't declared fails to compile. The value is `None` when this
     /// response is one of the other declarations.
-    pub fn get<T: 'static, const I: usize>(&self) -> Option<&T>
+    pub fn get<T: 'static, I>(&self) -> Option<&T>
     where
         L: Contains<T, I>,
     {
@@ -241,7 +271,7 @@ impl<L> Responses<L> {
     /// Whether this response is the declaration value of type `T`.
     ///
     /// Exactly one declaration in `L` must take `T`.
-    pub fn is<T: 'static, const I: usize>(&self) -> bool
+    pub fn is<T: 'static, I>(&self) -> bool
     where
         L: Contains<T, I>,
     {
@@ -253,7 +283,7 @@ impl<L> Responses<L> {
     /// Exactly one declaration in `L` must take `T`. The response itself
     /// comes back in the error when it is one of the other declarations, so it
     /// can still be read or returned.
-    pub fn take<T: 'static, const I: usize>(self) -> Result<T, Self>
+    pub fn take<T: 'static, I>(self) -> Result<T, Self>
     where
         L: Contains<T, I>,
     {
@@ -302,7 +332,7 @@ impl<L> Errors<L> {
     ///
     /// Exactly one declaration in `L` must take `T`. A type that isn't
     /// declared, or is declared twice, fails to compile.
-    pub fn new<T, const I: usize>(value: T) -> Self
+    pub fn new<T, I>(value: T) -> Self
     where
         T: Send + 'static,
         L: Contains<T, I>,
@@ -350,7 +380,7 @@ impl<L> Errors<L> {
     /// Exactly one declaration in `L` must take `T`, so asking for a type
     /// that isn't declared fails to compile. The value is `None` when this
     /// error is one of the other declarations.
-    pub fn get<T: 'static, const I: usize>(&self) -> Option<&T>
+    pub fn get<T: 'static, I>(&self) -> Option<&T>
     where
         L: Contains<T, I>,
     {
@@ -360,7 +390,7 @@ impl<L> Errors<L> {
     /// Whether this error is the declared value of type `T`.
     ///
     /// Exactly one declaration in `L` must take `T`.
-    pub fn is<T: 'static, const I: usize>(&self) -> bool
+    pub fn is<T: 'static, I>(&self) -> bool
     where
         L: Contains<T, I>,
     {
@@ -372,7 +402,7 @@ impl<L> Errors<L> {
     /// Exactly one declaration in `L` must take `T`. The error itself comes
     /// back in the error when it is one of the other declarations, so it can
     /// still be read or returned.
-    pub fn take<T: 'static, const I: usize>(self) -> Result<T, Self>
+    pub fn take<T: 'static, I>(self) -> Result<T, Self>
     where
         L: Contains<T, I>,
     {
@@ -405,7 +435,7 @@ pub trait Declared {
     type Error: Send + 'static;
 
     /// Converts the error into the endpoint's declared error union.
-    fn declared<L, const I: usize>(self) -> Result<Self::Output, Errors<L>>
+    fn declared<L, I>(self) -> Result<Self::Output, Errors<L>>
     where
         L: Contains<Self::Error, I>;
 }
@@ -417,7 +447,7 @@ where
     type Output = T;
     type Error = E;
 
-    fn declared<L, const I: usize>(self) -> Result<T, Errors<L>>
+    fn declared<L, I>(self) -> Result<T, Errors<L>>
     where
         L: Contains<E, I>,
     {

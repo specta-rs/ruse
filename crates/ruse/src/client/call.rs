@@ -11,14 +11,17 @@ use crate::{
     },
     input::InputType,
     method::Method,
+    middleware::{ErrorsWith, Stack},
     union::{DecodeResponses, Errors, ResponseSet, Responses},
 };
 
 use serde::Serialize;
 
-impl<In, Out, Err> Endpoint<In, Out, Err>
+impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
 where
     In: InputType,
+    Err: ResponseSet,
+    G: Stack,
     In::Path: Serialize,
     In::Query: Serialize,
     In::Headers: Serialize,
@@ -59,16 +62,16 @@ where
         &self,
         client: &Client<T>,
         args: Args<In>,
-    ) -> Result<Responses<Out>, ClientError<Errors<Err>>>
+    ) -> Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>
     where
         Out: ResponseSet + DecodeResponses + DecodeBodyless,
-        Err: ResponseSet + DecodeResponses + DecodeBodyless,
+        ErrorsWith<G, Err>: DecodeResponses + DecodeBodyless,
     {
         let response = self.send(client, args).await?;
         let (parts, body) = response.into_parts();
         decode::decode_response(
             self.response_values(),
-            self.error_values(),
+            self.merged_error_values(),
             parts.status,
             &parts.headers,
             body,
@@ -92,16 +95,16 @@ where
         &self,
         client: &Client<T>,
         args: Args<In>,
-    ) -> Result<(Responses<Out>, http::response::Parts), ClientError<Errors<Err>>>
+    ) -> Result<(Responses<Out>, http::response::Parts), ClientError<Errors<ErrorsWith<G, Err>>>>
     where
         Out: ResponseSet + DecodeResponses + DecodeBodyless,
-        Err: ResponseSet + DecodeResponses + DecodeBodyless,
+        ErrorsWith<G, Err>: DecodeResponses + DecodeBodyless,
     {
         let response = self.send(client, args).await?;
         let (parts, body) = response.into_parts();
         let responses = decode::decode_response(
             self.response_values(),
-            self.error_values(),
+            self.merged_error_values(),
             parts.status,
             &parts.headers,
             body,
@@ -125,7 +128,7 @@ where
         &self,
         client: &Client<T>,
         args: Args<In>,
-    ) -> Result<http::Response<Body>, ClientError<Errors<Err>>> {
+    ) -> Result<http::Response<Body>, ClientError<Errors<ErrorsWith<G, Err>>>> {
         self.send(client, args).await
     }
 
@@ -134,7 +137,7 @@ where
         &self,
         client: &Client<T>,
         args: Args<In>,
-    ) -> Result<http::Response<Body>, ClientError<Errors<Err>>> {
+    ) -> Result<http::Response<Body>, ClientError<Errors<ErrorsWith<G, Err>>>> {
         let request = self.request(client, args)?;
         Ok(client.execute(request).await?)
     }

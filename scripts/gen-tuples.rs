@@ -60,7 +60,7 @@ fn generate() -> String {
         "    encoded::Encoded,",
         "    meta::ResponseMeta,",
         "    response::{Declare, Response, WithHeaders},",
-        "    union::{Contains, DecodeOutput, DecodeResponses, ResponseSet},",
+        "    union::{At, Contains, DecodeOutput, DecodeResponses, ResponseSet},",
         "};",
         "",
     ];
@@ -149,13 +149,13 @@ fn generate() -> String {
             };
             // One line each: rustfmt would expand the tuple over several lines.
             out.push_str(&format!(
-                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<B, {}> for {} {{}}\n\n",
+                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<B, At<{}>> for {} {{}}\n\n",
                 params(&["S", "B"]),
                 position,
                 with("Response<S, B>"),
             ));
             out.push_str(&format!(
-                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<WithHeaders<B, H>, {}> for {} {{}}\n\n",
+                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<WithHeaders<B, H>, At<{}>> for {} {{}}\n\n",
                 params(&["S", "B", "H: Serialize"]),
                 position,
                 with("Response<S, B, H>"),
@@ -164,13 +164,13 @@ fn generate() -> String {
             // hands over the plain `B`. `Encoded` has no values, so the
             // impls above can never accept one by mistake.
             out.push_str(&format!(
-                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<B, {}> for {} {{}}\n\n",
+                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<B, At<{}>> for {} {{}}\n\n",
                 params(&["S", "C", "B"]),
                 position,
                 with("Response<S, Encoded<C, B>>"),
             ));
             out.push_str(&format!(
-                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<WithHeaders<B, H>, {}> for {} {{}}\n\n",
+                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<WithHeaders<B, H>, At<{}>> for {} {{}}\n\n",
                 params(&["S", "C", "B", "H: Serialize"]),
                 position,
                 with("Response<S, Encoded<C, B>, H>"),

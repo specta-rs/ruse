@@ -11,5 +11,5 @@ error[E0308]: mismatched types
 note: associated function defined here
   --> src/union/mod.rs
    |
-   |     pub fn new<T, const I: usize>(value: T) -> Self
+   |     pub fn new<T, I>(value: T) -> Self
    |            ^^^

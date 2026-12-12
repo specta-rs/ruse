@@ -12,6 +12,7 @@ use crate::{
     },
     input::{DeclaredPayload, InputType},
     method::Method,
+    middleware::{ErrorsWith, Middlewares, Stack},
     payload::{Payload, PayloadOptions},
     prefix,
     state::State,
@@ -29,7 +30,12 @@ use crate::{
 ///   nothing. Each part is declared at most once;
 /// - `Out` and `Err` are [`Response`](crate::Response) declarations, each
 ///   one a status, a body and optional typed headers: one alone, or several
-///   in a tuple.
+///   in a tuple;
+/// - `G` is the endpoint's group: `()` for none, a
+///   [`GroupDef`](crate::GroupDef), or [`With<G, M>`](crate::With) to add
+///   middleware of its own. The group's API and middleware are part of the
+///   endpoint's contract, so the endpoint never lists them itself. See
+///   [`middleware`](crate::middleware).
 ///
 /// The payload part picks the encoding as well as the type:
 ///
@@ -69,7 +75,7 @@ use crate::{
 /// ```
 ///
 /// The path is a route pattern where parameters are written `:name`.
-pub struct Endpoint<In = (), Out = (), Err = ()> {
+pub struct Endpoint<In = (), Out = (), Err = (), G = ()> {
     method: Method,
     id: &'static str,
     path: &'static str,
@@ -80,7 +86,7 @@ pub struct Endpoint<In = (), Out = (), Err = ()> {
     errors: Err,
     decode_error: Option<DecodeErrorResponse>,
     uninterruptible: bool,
-    _marker: PhantomData<fn() -> In>,
+    _marker: PhantomData<fn() -> (In, G)>,
 }
 
 // The bounds make a malformed endpoint type, such as `Endpoint<u32>` or
@@ -89,11 +95,12 @@ pub struct Endpoint<In = (), Out = (), Err = ()> {
 // `InputType` and `ResponseSet` each have several impls (`()`, every part
 // and tuples of parts; a single `Response` and each tuple length), so they
 // narrow nothing on their own. See `handle`.
-impl<In, Out, Err> Endpoint<In, Out, Err>
+impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
 where
     In: InputType,
     Out: ResponseSet,
     Err: ResponseSet,
+    G: Stack,
 {
     /// Defines a `GET` endpoint.
     pub const fn get(id: &'static str, path: &'static str) -> Self {
@@ -225,7 +232,7 @@ where
     }
 }
 
-impl<In, Out, Err> Endpoint<In, Out, Err>
+impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
 where
     In: InputType,
     In::Payload: DeclaredPayload,
@@ -249,7 +256,7 @@ where
     }
 }
 
-impl<In, Out, Err> Endpoint<In, Out, Err> {
+impl<In, Out, Err, G> Endpoint<In, Out, Err, G> {
     /// Replaces the default `400 DecodeError` response for this endpoint.
     ///
     /// When the path, query, headers or body fail to decode, `T` is built
@@ -285,7 +292,11 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
         self.decode_error = Some(DecodeErrorResponse::new::<T>());
         self
     }
+}
 
+// Handlers can only be attached to endpoints without middleware until the
+// middleware runtime lands (PLAN-MIDDLEWARE.md §6, step 5).
+impl<In, Out, Err> Endpoint<In, Out, Err> {
     /// Attaches a handler and erases the endpoint's types.
     ///
     /// The handler must be
@@ -504,7 +515,9 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
             true,
         )
     }
+}
 
+impl<In, Out, Err, G> Endpoint<In, Out, Err, G> {
     /// The endpoint's HTTP method.
     pub(crate) const fn method(&self) -> Method {
         self.method
@@ -527,36 +540,41 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
     {
         self.responses
     }
+}
 
-    /// The error declarations, with their annotations.
-    pub(crate) fn error_values(&self) -> Err
-    where
-        Err: Copy,
-    {
-        self.errors
+impl<In, Out, Err, G: Stack> Endpoint<In, Out, Err, G> {
+    /// The endpoint's path with its group's and its own prefix, and the
+    /// first invalid prefix if there is one.
+    pub(crate) fn resolved_path(&self) -> (Cow<'static, str>, Option<&'static str>) {
+        let mut path = Cow::Borrowed(self.path);
+        let mut invalid = None;
+        for prefix in [self.prefix, G::PREFIX].into_iter().flatten() {
+            path = Cow::Owned(prefix::join(prefix, &path));
+            if invalid.is_none() && !prefix::is_valid(prefix) {
+                invalid = Some(prefix);
+            }
+        }
+        (path, invalid)
     }
 
-    /// The endpoint's full path, and an invalid prefix if it has one.
-    pub(crate) fn resolved_path(&self) -> (Cow<'static, str>, Option<&'static str>) {
-        match self.prefix {
-            Some(prefix) => (
-                Cow::Owned(prefix::join(prefix, self.path)),
-                (!prefix::is_valid(prefix)).then_some(prefix),
-            ),
-            None => (Cow::Borrowed(self.path), None),
-        }
+    /// The endpoint's error declarations followed by its middleware's.
+    pub(crate) fn merged_error_values(&self) -> MergedErrors<Self>
+    where
+        Err: ResponseSet,
+    {
+        <G::Middleware as Middlewares>::with_errors(self.errors)
     }
 }
 
-impl<In, Out: Copy, Err: Copy> Copy for Endpoint<In, Out, Err> {}
+impl<In, Out: Copy, Err: Copy, G> Copy for Endpoint<In, Out, Err, G> {}
 
-impl<In, Out: Copy, Err: Copy> Clone for Endpoint<In, Out, Err> {
+impl<In, Out: Copy, Err: Copy, G> Clone for Endpoint<In, Out, Err, G> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<In, Out, Err> fmt::Debug for Endpoint<In, Out, Err> {
+impl<In, Out, Err, G> fmt::Debug for Endpoint<In, Out, Err, G> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Endpoint")
             .field("method", &self.method)
@@ -605,12 +623,16 @@ pub trait EndpointTypes {
     type Out;
     /// The endpoint's error declarations.
     type Err;
+    /// The endpoint's group slot: `()`, a [`GroupDef`](crate::GroupDef) or
+    /// a [`With`](crate::With).
+    type Group;
 }
 
-impl<In, Out, Err> EndpointTypes for Endpoint<In, Out, Err> {
+impl<In, Out, Err, G> EndpointTypes for Endpoint<In, Out, Err, G> {
     type In = In;
     type Out = Out;
     type Err = Err;
+    type Group = G;
 }
 
 /// The [`Request`] a handler for the endpoint type `E` receives.
@@ -618,7 +640,10 @@ impl<In, Out, Err> EndpointTypes for Endpoint<In, Out, Err> {
 /// ```ignore
 /// async fn create_user(req: RequestOf<CreateUserApi>) -> ReplyOf<CreateUserApi> { .. }
 /// ```
-pub type RequestOf<E> = Request<<E as EndpointTypes>::In>;
+///
+/// Its [`provided`](Request::provided) values come from the endpoint's
+/// middleware.
+pub type RequestOf<E> = Request<<E as EndpointTypes>::In, crate::ProvidesOf<E>>;
 
 /// The [`RawRequest`] a [`handle_raw`](Endpoint::handle_raw) handler for the
 /// endpoint type `E` receives.
@@ -626,7 +651,20 @@ pub type RequestOf<E> = Request<<E as EndpointTypes>::In>;
 /// ```ignore
 /// async fn webhook(req: RawRequestOf<WebhookApi>) -> ReplyOf<WebhookApi> { .. }
 /// ```
-pub type RawRequestOf<E> = RawRequest<<E as EndpointTypes>::In>;
+pub type RawRequestOf<E> = RawRequest<<E as EndpointTypes>::In, crate::ProvidesOf<E>>;
 
 /// The [`Reply`] a handler for the endpoint type `E` returns.
-pub type ReplyOf<E> = Reply<<E as EndpointTypes>::Out, <E as EndpointTypes>::Err>;
+///
+/// Its errors are the endpoint's own followed by its middleware's (see
+/// [`MergedErrors`]), so a handler can fail with a middleware's error too.
+pub type ReplyOf<E> = Reply<<E as EndpointTypes>::Out, MergedErrors<E>>;
+
+/// The errors the endpoint type `E` can respond with: its `Err`
+/// declarations, then those of every middleware in its stack, outermost
+/// first.
+///
+/// An endpoint without middleware keeps `Err` exactly. With middleware it's
+/// a [`Merge`](crate::Merge) of the two, which handlers build with
+/// [`Errors::new`](crate::Errors::new) and clients read with
+/// [`Errors::take`](crate::Errors::take) as usual.
+pub type MergedErrors<E> = ErrorsWith<<E as EndpointTypes>::Group, <E as EndpointTypes>::Err>;

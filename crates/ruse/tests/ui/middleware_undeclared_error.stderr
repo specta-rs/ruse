@@ -1,0 +1,19 @@
+error[E0277]: `Conflict` is not a declared response or error of this endpoint
+  --> tests/ui/middleware_undeclared_error.rs:21:50
+   |
+21 |     let _: ReplyOf<GetUserApi> = Err(Errors::new(errors::Conflict));
+   |                                      ----------- ^^^^^^^^^^^^^^^^ not declared
+   |                                      |
+   |                                      required by a bound introduced by this call
+   |
+   = help: the trait `Contains<Conflict, _>` is not implemented for `Merge<Response<Of, ruse::errors::NotFound>, Merge<Response<Of, Unauthorized>, ()>>`
+   = note: a response declared with headers takes `WithHeaders(body, headers)`
+note: required by a bound in `Errors::<L>::new`
+  --> src/union/mod.rs
+   |
+   | impl<L> Errors<L> {
+...
+   |     pub fn new<T, I>(value: T) -> Self
+...
+   |         L: Contains<T, I>,
+   |            ^^^^^^^^^^^^^^ required by this bound in `Errors::<L>::new`

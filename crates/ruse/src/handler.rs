@@ -13,6 +13,7 @@ use crate::{
     layer::ServerLayer,
     meta::{BodyKind, PayloadMeta, ResponseMeta},
     method::Method,
+    middleware::{Provided, list::Nil},
     prefix,
     response::{EncodeCx, EncodeError, Encoding},
     state::{self, State, StateEntry, StateKey},
@@ -37,7 +38,11 @@ pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>
 ///
 /// The whole request, including its method, URI, version and extensions, is
 /// available through [`Request::raw`].
-pub struct Request<In: InputType> {
+///
+/// `P` lists the values the endpoint's middleware provide, read from
+/// [`provided`](Self::provided). It comes from the endpoint's type through
+/// [`RequestOf`](crate::RequestOf); an endpoint without middleware has none.
+pub struct Request<In: InputType, P = Nil> {
     /// The decoded path parameters.
     pub path: In::Path,
     /// The decoded query parameters.
@@ -46,11 +51,16 @@ pub struct Request<In: InputType> {
     pub headers: In::Headers,
     /// The decoded payload.
     pub payload: <In::Payload as PayloadPart>::Value,
+    /// The values the endpoint's middleware provide.
+    ///
+    /// `req.provided.get::<Session, _>()` reads one by type; a type the
+    /// endpoint's middleware don't provide fails to compile.
+    pub provided: Provided<P>,
     raw: http::request::Parts,
     cookies: Vec<(String, String)>,
 }
 
-impl<In: InputType> Request<In> {
+impl<In: InputType, P> Request<In, P> {
     /// The request's `http::request::Parts`: method, URI, version, headers
     /// and extensions.
     ///
@@ -70,7 +80,7 @@ impl<In: InputType> Request<In> {
     }
 }
 
-impl<In: InputType> fmt::Debug for Request<In> {
+impl<In: InputType, P> fmt::Debug for Request<In, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Request").finish_non_exhaustive()
     }
@@ -82,7 +92,7 @@ impl<In: InputType> fmt::Debug for Request<In> {
 /// body is handed over undecoded: the endpoint's payload type is only
 /// documentation and the `Content-Type` is never checked. Read the body with
 /// [`Body::collect`] or stream it with [`Body::chunk`].
-pub struct RawRequest<In: InputType> {
+pub struct RawRequest<In: InputType, P = Nil> {
     /// The decoded path parameters.
     pub path: In::Path,
     /// The decoded query parameters.
@@ -91,11 +101,14 @@ pub struct RawRequest<In: InputType> {
     pub headers: In::Headers,
     /// The request body, exactly as it arrived.
     pub body: Body,
+    /// The values the endpoint's middleware provide, as for
+    /// [`Request::provided`].
+    pub provided: Provided<P>,
     raw: http::request::Parts,
     cookies: Vec<(String, String)>,
 }
 
-impl<In: InputType> RawRequest<In> {
+impl<In: InputType, P> RawRequest<In, P> {
     /// The request's `http::request::Parts`: method, URI, version, headers
     /// and extensions.
     pub fn raw(&self) -> &http::request::Parts {
@@ -111,7 +124,7 @@ impl<In: InputType> RawRequest<In> {
     }
 }
 
-impl<In: InputType> fmt::Debug for RawRequest<In> {
+impl<In: InputType, P> fmt::Debug for RawRequest<In, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RawRequest").finish_non_exhaustive()
     }
@@ -567,6 +580,7 @@ async fn decode_request<In: InputType>(
         query,
         headers,
         payload,
+        provided: Provided::new(Nil),
         cookies: cookie::values(&parts.headers),
         raw: parts,
     })
@@ -590,6 +604,7 @@ fn decode_raw<In: InputType>(
         query,
         headers,
         body,
+        provided: Provided::new(Nil),
         cookies: cookie::values(&parts.headers),
         raw: parts,
     }))

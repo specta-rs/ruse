@@ -1,0 +1,27 @@
+error[E0277]: `Session` is not in the list `Nil`
+  --> tests/ui/middleware_requires_unmet.rs:36:19
+   |
+36 |     well_formed::<Users, _>();
+   |                   ^^^^^ not provided here
+   |
+   = help: the trait `Has<Session, _>` is not implemented for `Nil`
+help: the trait `ruse::middleware::Chain<Outer, Cons<I, Is>>` is conditionally implemented for `Cons<M, T>`
+  --> src/middleware/mod.rs
+   |
+   | / impl<Outer, M, T, I, Is> Chain<Outer, Cons<I, Is>> for Cons<M, T>
+   | | where
+   | |     Outer: List + Subset<<M::Requires as TypeList>::List, I>,
+   | |                   ------------------------------------------ unsatisfied requirement introduced here: `Nil: Subset<<<NeedsSession as Middleware>::Requires as TypeList>::List, Cons<_, Nil>>`
+   | |     M: Middleware,
+   | |     Outer: Concat<<M::Provides as TypeList>::List>,
+   | |     T: Chain<<Outer as Concat<<M::Provides as TypeList>::List>>::Output, Is>,
+   | |_____________________________________________________________________________^
+   = note: required for `Nil` to implement `Subset<Cons<Session, Nil>, Cons<_, Nil>>`
+   = note: required for `Cons<NeedsSession, Cons<Auth, Nil>>` to implement `ruse::middleware::Chain<Nil, Cons<Cons<_, Nil>, Cons<Nil, Cons<Here, Nil>>>>`
+note: required by a bound in `well_formed`
+  --> tests/ui/middleware_requires_unmet.rs:24:20
+   |
+22 | fn well_formed<S: Stack, Idx>()
+23 | where
+24 |     S::Middleware: Chain<Nil, Idx>,
+   |                    ^^^^^^^^^^^^^^^ required by this bound in `well_formed`

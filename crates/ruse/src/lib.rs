@@ -56,6 +56,7 @@ mod input;
 mod layer;
 mod meta;
 mod method;
+pub mod middleware;
 #[cfg(feature = "multipart")]
 pub mod multipart;
 pub mod one_of;
@@ -84,7 +85,7 @@ pub use decode_error::DecodeErrorResponse;
 pub use encoded::Xml;
 pub use encoded::{Accepts, Bytes, Encoded, Form, Json, Text};
 pub use endpoint::{
-    Endpoint, EndpointTypes, NotInferred, RawRequestOf, ReplyOf, RequestOf, Specifies,
+    Endpoint, EndpointTypes, MergedErrors, NotInferred, RawRequestOf, ReplyOf, RequestOf, Specifies,
 };
 pub use group::{Group, GroupInfo};
 pub use handler::{ErasedEndpoint, RawRequest, Request};
@@ -93,6 +94,7 @@ pub use input::{Alternative, DeclaredPayload, InputMeta, InputType, NoPayload, P
 pub use layer::{ServerFuture, ServerLayer, ServerRequest};
 pub use meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, ResponseMeta, Schema};
 pub use method::Method;
+pub use middleware::{ApiDef, GroupDef, Middleware, Provided, ProvidesOf, Stack, With};
 #[cfg(feature = "multipart")]
 pub use multipart::{File, Multipart, MultipartStream};
 pub use one_of::OneOf;
@@ -109,7 +111,8 @@ pub use state::State;
 pub use status::HttpStatus;
 pub use timer::Timer;
 pub use union::{
-    Contains, Declared, DecodeOutput, DecodeResponses, Errors, ResponseExt, ResponseSet, Responses,
+    At, Contains, Declared, DecodeOutput, DecodeResponses, Errors, Left, Merge, ResponseExt,
+    ResponseSet, Responses, Right,
 };
 pub use validate::{ValidationError, ValidationErrorKind};
 pub use ws::{Socket, WebSocket};

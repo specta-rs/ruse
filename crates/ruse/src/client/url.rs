@@ -2,10 +2,11 @@
 
 use serde::Serialize;
 
-use crate::{Endpoint, input::InputType};
+use crate::{Endpoint, input::InputType, middleware::Stack};
 
-impl<In, Out, Err> Endpoint<In, Out, Err>
+impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
 where
+    G: Stack,
     In: InputType,
     In::Path: Serialize,
     In::Query: Serialize,

@@ -1,25 +1,18 @@
-error[E0284]: type annotations needed
+error[E0283]: type annotations needed
   --> tests/ui/duplicate_response.rs:25:38
    |
 25 |     let _responses: Responses<Out> = Responses::new(user);
-   |                                      ^^^^^^^^^^^^^^ cannot infer the value of the const parameter `I` declared on the associated function `new`
+   |                                      ^^^^^^^^^^^^^^ cannot infer type of the type parameter `I` declared on the associated function `new`
    |
    = note: multiple `impl`s satisfying `(Response<ruse::status::Code<200>, User>, Response<ruse::status::Code<201>, User>): Contains<User, _>` found in the `ruse` crate:
-           - impl<S, B, A0> Contains<B, 1> for (A0, Response<S, B>);
-           - impl<S, B, A1> Contains<B, 0> for (Response<S, B>, A1);
-note: required by a const generic parameter in `Responses::<L>::new`
-  --> src/union/mod.rs
-   |
-   | impl<L> Responses<L> {
-...
-   |     pub fn new<T, const I: usize>(value: T) -> Self
-   |                   ^^^^^^^^^^^^^^ required by this const generic parameter in `Responses::<L>::new`
+           - impl<S, B, A0> Contains<B, At<1>> for (A0, Response<S, B>);
+           - impl<S, B, A1> Contains<B, At<0>> for (Response<S, B>, A1);
 note: required by a bound in `Responses::<L>::new`
   --> src/union/mod.rs
    |
    | impl<L> Responses<L> {
 ...
-   |     pub fn new<T, const I: usize>(value: T) -> Self
+   |     pub fn new<T, I>(value: T) -> Self
 ...
    |         L: Contains<T, I>,
    |            ^^^^^^^^^^^^^^ required by this bound in `Responses::<L>::new`

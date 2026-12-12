@@ -154,7 +154,7 @@ fn legacy() -> Router {
 /// let responses = GET_USER
 ///     .call(&client, ruse::client::Args::new(UserPath { id: 1 }, (), (), ruse::NoPayload))
 ///     .await?;
-/// let user = responses.take::<User, 0>()?;
+/// let user = responses.take::<User, _>()?;
 /// ```
 async fn build() -> Router {
     // A real application might load configuration or connect a database
@@ -252,7 +252,7 @@ mod tests {
             )
             .await
             .expect("the request succeeds");
-        let user = responses.take::<User, 0>().expect("a user");
+        let user = responses.take::<User, _>().expect("a user");
         assert_eq!(user.id, 7);
         assert_eq!(user.name, "hello, user 7");
     }

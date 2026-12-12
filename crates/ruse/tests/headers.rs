@@ -47,7 +47,7 @@ async fn a_request_header_list_keeps_its_elements() {
         )
         .await
         .unwrap()
-        .take::<String, 0>()
+        .take::<String, _>()
         .unwrap();
     assert_eq!(echoed, "2:a|b");
 }
@@ -64,7 +64,7 @@ async fn an_absent_request_header_list_is_empty() {
         )
         .await
         .unwrap()
-        .take::<String, 0>()
+        .take::<String, _>()
         .unwrap();
     assert_eq!(echoed, "0:");
 }
@@ -88,7 +88,7 @@ async fn a_response_header_list_keeps_its_elements() {
         .call(&client, Args::default())
         .await
         .unwrap()
-        .take::<WithHeaders<String, Tags>, 0>()
+        .take::<WithHeaders<String, Tags>, _>()
         .unwrap();
     assert_eq!(decoded.tags, ["a".to_owned(), "b".to_owned()]);
 }
@@ -112,7 +112,7 @@ async fn an_empty_header_list_has_no_elements() {
         .call(&client, Args::default())
         .await
         .unwrap()
-        .take::<WithHeaders<String, Tags>, 0>()
+        .take::<WithHeaders<String, Tags>, _>()
         .unwrap();
     assert_eq!(decoded.tags, Vec::<String>::new());
 }
@@ -162,7 +162,7 @@ async fn a_request_decodes_only_its_declared_headers() {
         )
         .await
         .unwrap()
-        .take::<String, 0>()
+        .take::<String, _>()
         .unwrap();
     assert_eq!(token, "secret");
 }
@@ -186,7 +186,7 @@ async fn a_response_decodes_only_its_declared_headers() {
         .call(&client, Args::default())
         .await
         .unwrap()
-        .take::<WithHeaders<String, StrictHeaders>, 0>()
+        .take::<WithHeaders<String, StrictHeaders>, _>()
         .unwrap();
     assert_eq!(decoded.token, "secret");
 }
@@ -229,7 +229,7 @@ async fn an_undeclared_non_utf8_header_is_ignored() {
         .call(&client, Args::default())
         .await
         .unwrap()
-        .take::<WithHeaders<String, Tags>, 0>()
+        .take::<WithHeaders<String, Tags>, _>()
         .unwrap();
     assert_eq!(decoded.tags, ["a".to_owned(), "b".to_owned()]);
 }

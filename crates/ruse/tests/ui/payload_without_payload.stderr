@@ -6,13 +6,13 @@ error[E0277]: this endpoint has no payload to annotate
    |
    = help: the trait `ruse::DeclaredPayload` is not implemented for `NoPayload`
    = note: declare the payload in the endpoint's input, for example `Endpoint<Json<CreateUser>, ..>`
-note: required by a bound in `Endpoint::<In, Out, Err>::payload`
+note: required by a bound in `Endpoint::<In, Out, Err, G>::payload`
   --> src/endpoint.rs
    |
-   | impl<In, Out, Err> Endpoint<In, Out, Err>
+   | impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
 ...
    |     In::Payload: DeclaredPayload,
-   |                  ^^^^^^^^^^^^^^^ required by this bound in `Endpoint::<In, Out, Err>::payload`
+   |                  ^^^^^^^^^^^^^^^ required by this bound in `Endpoint::<In, Out, Err, G>::payload`
 ...
    |     pub const fn payload(mut self, payload: Payload<In::Payload>) -> Self {
    |

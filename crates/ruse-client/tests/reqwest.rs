@@ -65,7 +65,7 @@ async fn a_real_server_round_trips() {
         )
         .await
         .unwrap()
-        .take::<User, 0>()
+        .take::<User, _>()
         .unwrap();
     assert_eq!(user.id, 7);
 
@@ -84,7 +84,7 @@ async fn a_real_server_round_trips() {
         )
         .await
         .unwrap()
-        .take::<User, 0>()
+        .take::<User, _>()
         .unwrap();
     assert_eq!(
         created,
@@ -104,7 +104,7 @@ async fn a_real_server_round_trips() {
     let ClientError::Declared(errors) = error else {
         panic!("expected a declared error, got {error:?}");
     };
-    assert_eq!(errors.take::<NotFoundBody, 0>().unwrap().message, "missing");
+    assert_eq!(errors.take::<NotFoundBody, _>().unwrap().message, "missing");
 
     let raw = GET_USER
         .call_raw(
@@ -151,7 +151,7 @@ async fn the_response_limit_applies_over_a_real_server() {
         )
         .await
         .unwrap()
-        .take::<User, 0>()
+        .take::<User, _>()
         .unwrap();
     assert_eq!(user.id, 7);
 

@@ -352,7 +352,7 @@ async fn json_payload_and_response_round_trip() {
         .call(&client, ruse::client::Args::new((), (), (), user.clone()))
         .await
         .unwrap();
-    let echo = responses.take::<User, 0>().unwrap();
+    let echo = responses.take::<User, _>().unwrap();
     assert_eq!(echo, user);
 }
 
@@ -373,7 +373,7 @@ async fn form_text_and_bytes_round_trip() {
         .call(&client, ruse::client::Args::new((), (), (), form))
         .await
         .unwrap()
-        .take::<String, 0>()
+        .take::<String, _>()
         .unwrap();
     assert_eq!(body, "form ok");
 
@@ -381,7 +381,7 @@ async fn form_text_and_bytes_round_trip() {
         .call(&client, ruse::client::Args::default())
         .await
         .unwrap()
-        .take::<FormData, 0>()
+        .take::<FormData, _>()
         .unwrap();
     assert_eq!(decoded.interests, ["rust", "http"]);
 
@@ -392,7 +392,7 @@ async fn form_text_and_bytes_round_trip() {
         )
         .await
         .unwrap()
-        .take::<String, 0>()
+        .take::<String, _>()
         .unwrap();
     assert_eq!(body, "PLAIN TEXT");
 
@@ -404,7 +404,7 @@ async fn form_text_and_bytes_round_trip() {
         )
         .await
         .unwrap()
-        .take::<Bytes, 0>()
+        .take::<Bytes, _>()
         .unwrap();
     assert_eq!(body, Bytes::from(raw));
 }
@@ -429,7 +429,7 @@ async fn query_and_headers_round_trip() {
         )
         .await
         .unwrap()
-        .take::<Search, 0>()
+        .take::<Search, _>()
         .unwrap();
     assert_eq!(echo, search);
 
@@ -444,7 +444,7 @@ async fn query_and_headers_round_trip() {
         )
         .await
         .unwrap()
-        .take::<EchoHeaders, 0>()
+        .take::<EchoHeaders, _>()
         .unwrap();
     assert_eq!(echo, typed);
 }
@@ -460,7 +460,7 @@ async fn path_parameters_are_percent_encoded() {
         )
         .await
         .unwrap()
-        .take::<String, 0>()
+        .take::<String, _>()
         .unwrap();
     assert_eq!(echo, name);
 
@@ -481,7 +481,7 @@ async fn path_parameters_are_percent_encoded() {
             )
             .await
             .unwrap()
-            .take::<String, 0>()
+            .take::<String, _>()
             .unwrap();
         assert_eq!(echo, dot);
     }
@@ -500,7 +500,7 @@ async fn declared_errors_come_back_typed() {
     let ClientError::Declared(errors) = error else {
         panic!("expected a declared error, got {error:?}");
     };
-    let body = errors.take::<NotFoundBody, 0>().unwrap();
+    let body = errors.take::<NotFoundBody, _>().unwrap();
     assert_eq!(body.message, "missing");
 }
 
@@ -514,9 +514,9 @@ async fn bodyless_errors_are_recreated() {
     let ClientError::Declared(errors) = error else {
         panic!("expected a declared error, got {error:?}");
     };
-    assert!(errors.is::<NotFound, 0>());
-    assert!(errors.get::<NotFound, 0>().is_some());
-    assert_eq!(errors.take::<NotFound, 0>().unwrap(), NotFound);
+    assert!(errors.is::<NotFound, _>());
+    assert!(errors.get::<NotFound, _>().is_some());
+    assert_eq!(errors.take::<NotFound, _>().unwrap(), NotFound);
 }
 
 #[tokio::test]
@@ -538,7 +538,7 @@ async fn responses_with_headers_round_trip() {
         .await
         .unwrap();
     assert_eq!(parts.status, StatusCode::CREATED);
-    let WithHeaders(user, location) = responses.take::<WithHeaders<User, Location>, 0>().unwrap();
+    let WithHeaders(user, location) = responses.take::<WithHeaders<User, Location>, _>().unwrap();
     assert_eq!(user.id, 1);
     assert_eq!(location.location, "/users/1");
 }
@@ -550,7 +550,7 @@ async fn streamed_bodies_are_returned_as_body() {
         .call(&client, ruse::client::Args::default())
         .await
         .unwrap();
-    let body = responses.take::<Body, 0>().unwrap();
+    let body = responses.take::<Body, _>().unwrap();
     assert_eq!(
         body.collect().await.unwrap(),
         Bytes::from_static(b"hello world")
@@ -628,7 +628,7 @@ async fn routes_apply_group_and_nest_prefixes() {
         )
         .await
         .unwrap()
-        .take::<User, 0>()
+        .take::<User, _>()
         .unwrap();
     assert_eq!(user.id, 3);
 }
@@ -708,7 +708,7 @@ async fn request_and_response_transformations_run() {
         .call_with_raw(&client, ruse::client::Args::default())
         .await
         .unwrap();
-    assert_eq!(responses.take::<String, 0>().unwrap(), "yes");
+    assert_eq!(responses.take::<String, _>().unwrap(), "yes");
     assert_eq!(parts.headers.get("x-seen").unwrap(), "1");
 }
 
@@ -731,7 +731,7 @@ async fn the_three_response_modes_agree() {
         .call(&client, args())
         .await
         .unwrap()
-        .take::<User, 0>()
+        .take::<User, _>()
         .unwrap();
     assert_eq!(user.id, 2);
 
@@ -741,7 +741,7 @@ async fn the_three_response_modes_agree() {
         parts.headers.get(header::CONTENT_TYPE).unwrap(),
         "application/json"
     );
-    assert_eq!(responses.take::<User, 0>().unwrap().id, 2);
+    assert_eq!(responses.take::<User, _>().unwrap().id, 2);
 
     let raw = JSON.call_raw(&client, args()).await.unwrap();
     let (parts, body) = raw.into_parts();
@@ -807,7 +807,7 @@ async fn a_buffered_response_under_the_limit_decodes() {
         )
         .await
         .unwrap()
-        .take::<User, 0>()
+        .take::<User, _>()
         .unwrap();
     assert_eq!(user.id, 1);
 }
@@ -832,7 +832,7 @@ async fn a_none_response_limit_disables_the_limit() {
         )
         .await
         .unwrap()
-        .take::<User, 0>()
+        .take::<User, _>()
         .unwrap();
     assert_eq!(user.id, 3);
 }
@@ -845,7 +845,7 @@ async fn a_streamed_body_errors_past_the_limit() {
         .call(&client, ruse::client::Args::default())
         .await
         .unwrap()
-        .take::<Body, 0>()
+        .take::<Body, _>()
         .unwrap();
     // The first chunk is already larger than the limit.
     let error = body.collect().await.unwrap_err();
@@ -894,7 +894,7 @@ async fn a_head_response_is_bodyless_and_keeps_its_typed_headers() {
         .call(&client, ruse::client::Args::default())
         .await
         .unwrap()
-        .take::<WithHeaders<(), Location>, 0>()
+        .take::<WithHeaders<(), Location>, _>()
         .unwrap();
     assert_eq!(location.location, "/next");
 }
@@ -922,7 +922,7 @@ async fn a_no_content_response_keeps_its_typed_headers() {
         .call(&client, ruse::client::Args::default())
         .await
         .unwrap()
-        .take::<WithHeaders<(), Location>, 0>()
+        .take::<WithHeaders<(), Location>, _>()
         .unwrap();
     assert_eq!(location.location, "/next");
 }
@@ -934,7 +934,7 @@ async fn a_not_modified_response_keeps_its_typed_headers() {
         .call(&client, ruse::client::Args::default())
         .await
         .unwrap()
-        .take::<WithHeaders<(), Location>, 0>()
+        .take::<WithHeaders<(), Location>, _>()
         .unwrap();
     assert_eq!(location.location, "/next");
 }
@@ -947,7 +947,7 @@ async fn a_no_content_body_is_recreated_from_its_default() {
         .call(&client, ruse::client::Args::default())
         .await
         .unwrap()
-        .take::<WithHeaders<Health, Location>, 0>()
+        .take::<WithHeaders<Health, Location>, _>()
         .unwrap();
     assert_eq!(health, Health::default());
     assert_eq!(location.location, "/next");
@@ -965,7 +965,7 @@ async fn a_response_header_list_is_split_into_elements() {
         .call(&client, ruse::client::Args::default())
         .await
         .unwrap()
-        .take::<WithHeaders<String, Tags>, 0>()
+        .take::<WithHeaders<String, Tags>, _>()
         .unwrap();
     assert_eq!(decoded.tags, ["a".to_owned(), "b".to_owned()]);
 }

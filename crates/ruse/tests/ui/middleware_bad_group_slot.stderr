@@ -1,0 +1,35 @@
+error[E0277]: `NotAGroup` can't be an endpoint's group
+ --> tests/ui/middleware_bad_group_slot.rs:7:18
+  |
+7 | const API: Api = Endpoint::get("x", "/x");
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^ expected `()`, a `GroupDef` or `With<Group, (Middleware,)>`
+  |
+help: the trait `GroupDef` is not implemented for `NotAGroup`
+ --> tests/ui/middleware_bad_group_slot.rs:3:1
+  |
+3 | struct NotAGroup;
+  | ^^^^^^^^^^^^^^^^
+help: the following other types implement trait `Stack`
+ --> src/middleware/mod.rs
+  |
+  |   impl Stack for () {
+  |   ^^^^^^^^^^^^^^^^^ `()`
+...
+  | / impl<S, M> Stack for With<S, M>
+  | | where
+  | |     S: Stack,
+  | |     M: MiddlewareList,
+  | |     S::Middleware: Concat<M::List>,
+  | |     <S::Middleware as Concat<M::List>>::Output: Middlewares,
+  | |____________________________________________________________^ `With<S, M>`
+  = note: required for `NotAGroup` to implement `Stack`
+note: required by a bound in `Endpoint::<In, Out, Err, G>::get`
+ --> src/endpoint.rs
+  |
+  | impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
+...
+  |     G: Stack,
+  |        ^^^^^ required by this bound in `Endpoint::<In, Out, Err, G>::get`
+...
+  |     pub const fn get(id: &'static str, path: &'static str) -> Self {
+  |
