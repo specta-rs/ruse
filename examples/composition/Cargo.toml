@@ -20,7 +20,6 @@ tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [dev-dependencies]
 ruse-client.workspace = true
-ruse-typescript.workspace = true
 
 [lints]
 workspace = true

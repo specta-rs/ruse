@@ -293,22 +293,4 @@ mod tests {
         assert_eq!(user.id, 7);
         assert_eq!(user.name, "hello, user 7");
     }
-
-    #[tokio::test]
-    async fn the_typescript_client_is_generated() {
-        // The same router that serves and documents the API generates its
-        // JavaScript client, so the group prefixes and identifiers agree.
-        let router = build().await;
-        // The bundled OpenAPI document is itself an endpoint, and
-        // `serde_json::Value` contains 64-bit integers, so the example allows
-        // them as `number`.
-        let source = ruse_typescript::generate(
-            &router,
-            ruse_typescript::Config::new().bigint(ruse_typescript::Bigint::Number),
-        )
-        .expect("the router is valid");
-        assert!(source.contains("export function createClient"));
-        assert!(source.contains("[\"users\"]"));
-        assert!(source.contains("[\"get\"]"));
-    }
 }

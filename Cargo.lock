@@ -1486,7 +1486,6 @@ dependencies = [
  "ruse-hyper",
  "ruse-openapi",
  "ruse-tracing",
- "ruse-typescript",
  "serde",
  "specta",
  "tokio",
@@ -1595,20 +1594,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "ruse-typescript"
-version = "0.1.0"
-dependencies = [
- "insta",
- "ruse",
- "ruse-openapi",
- "serde",
- "serde_json",
- "specta",
- "specta-serde",
- "specta-typescript",
 ]
 
 [[package]]
@@ -1984,15 +1969,6 @@ name = "specta-serde"
 version = "0.0.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7243b1239aecc91cea5ca51b414bd10fe140bd32a2a6a60bcff350ce42683cff"
-dependencies = [
- "specta",
-]
-
-[[package]]
-name = "specta-typescript"
-version = "0.0.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35714ece1d98b1d2adbda5ff3ed62c42a51e6ff187d27af6a4367c4c00d197cb"
 dependencies = [
  "specta",
 ]
