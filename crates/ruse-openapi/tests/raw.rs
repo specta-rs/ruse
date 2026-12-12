@@ -1,11 +1,11 @@
-//! `handle_raw` endpoints are documented from their declared types.
+//! Raw payloads are documented from their declared types.
 //!
-//! Skipping body decoding doesn't change the endpoint's type, so `OpenAPI`
+//! `Raw<P>` documents `P` and hands the body over undecoded, so `OpenAPI`
 //! documents the declared payload, its media type and its schema just as for
-//! [`Endpoint::handle`]. It does not document `413` or `415`: a raw handler
+//! a typed endpoint. It does not document `413` or `415`: a raw handler
 //! receives the body before any content-type or size check.
 
-use ruse::{Endpoint, Json, RawRequest, Request, Responses, Result, Router, response};
+use ruse::{Endpoint, Json, Raw, Request, RequestOf, Responses, Result, Router, response};
 use ruse_openapi::{Info, generate};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -21,10 +21,11 @@ struct Answer {
     bytes: u64,
 }
 
-type RawApi = Endpoint<Json<Upload>, response::Ok<Answer>>;
+type RawApi = Endpoint<Raw<Json<Upload>>, response::Ok<Answer>>;
+type TypedApi = Endpoint<Json<Upload>, response::Ok<Answer>>;
 
-async fn raw(request: RawRequest<Json<Upload>>) -> Result<Responses<response::Ok<Answer>>> {
-    let body = request.body.collect().await.unwrap();
+async fn raw(request: RequestOf<RawApi>) -> Result<Responses<response::Ok<Answer>>> {
+    let body = request.payload.collect().await.unwrap();
     Ok(Responses::new(Answer {
         bytes: body.len() as u64,
     }))
@@ -36,8 +37,8 @@ async fn typed(_request: Request<Json<Upload>>) -> Result<Responses<response::Ok
 
 #[test]
 fn a_raw_handler_is_documented_like_a_typed_one_without_the_body_checks() {
-    let raw_router = Router::new().with(RawApi::post("upload", "/upload").handle_raw(raw));
-    let typed_router = Router::new().with(RawApi::post("upload", "/upload").handle(typed));
+    let raw_router = Router::new().with(RawApi::post("upload", "/upload").handle(raw));
+    let typed_router = Router::new().with(TypedApi::post("upload", "/upload").handle(typed));
 
     let raw_spec = generate(&raw_router, Info::new("Raw", "1.0"))
         .unwrap()

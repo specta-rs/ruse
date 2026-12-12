@@ -750,11 +750,11 @@ async fn merged_routers_keep_their_endpoints_state() {
 async fn a_raw_handler_reads_state_and_the_body() {
     type RawStateApi = Endpoint<Body, response::Ok<Greeting>, (), With<(), (Provide<Config>,)>>;
 
-    let router = Router::new().with(RawStateApi::post("raw", "/raw").handle_raw_with(
+    let router = Router::new().with(RawStateApi::post("raw", "/raw").handle_with(
         (State(Config { name: "raw" }),),
         |req| async move {
             let name = req.provided.get::<Config, _>().name;
-            let bytes = req.body.collect().await.unwrap();
+            let bytes = req.payload.collect().await.unwrap();
             Ok(Responses::new(Greeting {
                 name: format!("{name}:{}", String::from_utf8_lossy(&bytes)),
             }))

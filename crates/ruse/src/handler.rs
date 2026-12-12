@@ -85,50 +85,6 @@ impl<In: InputType, P> fmt::Debug for Request<In, P> {
     }
 }
 
-/// The request a [`handle_raw`](crate::Endpoint::handle_raw) handler receives.
-///
-/// The path, query and headers are decoded exactly as for [`Request`], but the
-/// body is handed over undecoded: the endpoint's payload type is only
-/// documentation and the `Content-Type` is never checked. Read the body with
-/// [`Body::collect`] or stream it with [`Body::chunk`].
-pub struct RawRequest<In: InputType, P = Nil> {
-    /// The decoded path parameters.
-    pub path: In::Path,
-    /// The decoded query parameters.
-    pub query: In::Query,
-    /// The decoded typed headers.
-    pub headers: In::Headers,
-    /// The request body, exactly as it arrived.
-    pub body: Body,
-    /// The values the endpoint's middleware provide, as for
-    /// [`Request::provided`].
-    pub provided: Provided<P>,
-    raw: http::request::Parts,
-    cookies: Vec<(String, String)>,
-}
-
-impl<In: InputType, P> RawRequest<In, P> {
-    /// The request's `http::request::Parts`: method, URI, version, headers
-    /// and extensions.
-    pub fn raw(&self) -> &http::request::Parts {
-        &self.raw
-    }
-
-    /// The value of the request's `name` cookie, if it sent one.
-    ///
-    /// A value in double quotes is unquoted and percent escapes are decoded,
-    /// as for [`Request::cookie`].
-    pub fn cookie(&self, name: &str) -> Option<&str> {
-        cookie::find(&self.cookies, name)
-    }
-}
-
-impl<In: InputType, P> fmt::Debug for RawRequest<In, P> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RawRequest").finish_non_exhaustive()
-    }
-}
-
 /// An endpoint with its handler attached and its types erased.
 ///
 /// This is what [`Endpoint::handle`](crate::Endpoint::handle) returns and what
@@ -333,11 +289,9 @@ impl ErasedEndpoint {
 
     /// Whether the handler reads the body itself.
     ///
-    /// Set by [`Endpoint::handle_raw`](crate::Endpoint::handle_raw) and
-    /// [`Endpoint::handle_raw_with`](crate::Endpoint::handle_raw_with),
-    /// which hand the body over undecoded. A raw endpoint never checks the
-    /// request's content type or body size, so it never answers `415` or
-    /// `413` itself.
+    /// True when the endpoint's payload is [`Raw`](crate::Raw), which hands
+    /// the body over undecoded. A raw endpoint never checks the request's
+    /// content type or body size, so it never answers `415` or `413` itself.
     pub const fn is_raw(&self) -> bool {
         self.raw
     }
@@ -558,10 +512,14 @@ async fn decode_request<In: InputType>(
         body,
     } = incoming;
 
+    // A raw payload reads the body itself, so the request's content type is
+    // not checked (and there is no 415 response to answer with).
     let (alternative, index) = match input.payload() {
-        Some(payload) => match_media(&payload, parts.headers.get(header::CONTENT_TYPE))
-            .ok_or_else(|| status_response(StatusCode::UNSUPPORTED_MEDIA_TYPE))?,
-        None => (0, 0),
+        Some(payload) if !input.raw() => {
+            match_media(&payload, parts.headers.get(header::CONTENT_TYPE))
+                .ok_or_else(|| status_response(StatusCode::UNSUPPORTED_MEDIA_TYPE))?
+        }
+        Some(_) | None => (0, 0),
     };
 
     let (path, query, headers) = decode_parts::<In>(input, path_params, &parts)
@@ -597,115 +555,25 @@ async fn decode_request<In: InputType>(
     })
 }
 
-/// Decodes the path, query and headers but leaves the body undecoded.
-fn decode_raw<In: InputType>(
-    input: &InputMeta,
-    incoming: Incoming,
-    decode_errors: DecodeErrors,
-) -> impl Future<Output = Result<RawRequest<In>, HttpResponse<Body>>> + Send {
-    let Incoming {
-        path_params,
-        parts,
-        body,
-    } = incoming;
-    let decoded = decode_parts::<In>(input, path_params, &parts)
-        .map_err(|error| decode_errors.response(&error));
-    std::future::ready(decoded.map(|(path, query, headers)| RawRequest {
+/// Attaches the values the middleware provided to a decoded request.
+fn provide<In: InputType, P: Send + 'static>(request: Request<In>, provided: P) -> Request<In, P> {
+    let Request {
         path,
         query,
         headers,
-        body,
-        provided: Provided::new(Nil),
-        cookies: cookie::values(&parts.headers),
-        raw: parts,
-    }))
-}
-
-/// How a handler's request is prepared from the incoming request.
-pub(crate) trait HandlerMode<In: InputType>: Send + Sync + 'static {
-    /// What the handler receives, with the provided values `P`.
-    type Request<P: Send + 'static>: Send + 'static;
-
-    /// Decodes the request, or answers it with an error response.
-    fn decode(
-        input: &InputMeta,
-        incoming: Incoming,
-        decode_errors: DecodeErrors,
-    ) -> impl Future<Output = Result<Self::Request<Nil>, HttpResponse<Body>>> + Send;
-
-    /// Attaches the values the middleware provided.
-    fn provide<P: Send + 'static>(request: Self::Request<Nil>, provided: P) -> Self::Request<P>;
-}
-
-/// Decodes every part, including the payload.
-pub(crate) struct Decoded;
-
-/// Decodes the path, query and headers, leaving the body as it arrived.
-pub(crate) struct Undecoded;
-
-impl<In: InputType + 'static> HandlerMode<In> for Decoded {
-    type Request<P: Send + 'static> = Request<In, P>;
-
-    fn decode(
-        input: &InputMeta,
-        incoming: Incoming,
-        decode_errors: DecodeErrors,
-    ) -> impl Future<Output = Result<Self::Request<Nil>, HttpResponse<Body>>> + Send {
-        decode_request::<In>(input, incoming, decode_errors)
-    }
-
-    fn provide<P: Send + 'static>(request: Request<In>, provided: P) -> Request<In, P> {
-        let Request {
-            path,
-            query,
-            headers,
-            payload,
-            provided: _,
-            raw,
-            cookies,
-        } = request;
-        Request {
-            path,
-            query,
-            headers,
-            payload,
-            provided: Provided::new(provided),
-            raw,
-            cookies,
-        }
-    }
-}
-
-impl<In: InputType + 'static> HandlerMode<In> for Undecoded {
-    type Request<P: Send + 'static> = RawRequest<In, P>;
-
-    fn decode(
-        input: &InputMeta,
-        incoming: Incoming,
-        decode_errors: DecodeErrors,
-    ) -> impl Future<Output = Result<Self::Request<Nil>, HttpResponse<Body>>> + Send {
-        decode_raw::<In>(input, incoming, decode_errors)
-    }
-
-    fn provide<P: Send + 'static>(request: RawRequest<In>, provided: P) -> RawRequest<In, P> {
-        let RawRequest {
-            path,
-            query,
-            headers,
-            body,
-            provided: _,
-            raw,
-            cookies,
-        } = request;
-        RawRequest {
-            path,
-            query,
-            headers,
-            body,
-            provided: Provided::new(provided),
-            raw,
-            cookies,
-        }
+        payload,
+        provided: _,
+        raw,
+        cookies,
+    } = request;
+    Request {
+        path,
+        query,
+        headers,
+        payload,
+        provided: Provided::new(provided),
+        raw,
+        cookies,
     }
 }
 
@@ -829,22 +697,21 @@ pub(crate) trait ErasedHandler: Send + Sync + 'static {
 }
 
 #[allow(clippy::large_types_passed_by_value)]
-pub(crate) struct HandlerAdapter<F, In, P, Out, Err, M> {
+pub(crate) struct HandlerAdapter<F, In, P, Out, Err> {
     pub(crate) handler: F,
     pub(crate) input: InputMeta,
     pub(crate) responses: Vec<ResponseMeta>,
     pub(crate) errors: Vec<ResponseMeta>,
     #[allow(clippy::type_complexity)]
-    pub(crate) _marker: PhantomData<fn(In, P, M) -> (Out, Err)>,
+    pub(crate) _marker: PhantomData<fn(In, P) -> (Out, Err)>,
 }
 
-impl<F, Fut, In, P, Out, Err, M> ErasedHandler for HandlerAdapter<F, In, P, Out, Err, M>
+impl<F, Fut, In, P, Out, Err> ErasedHandler for HandlerAdapter<F, In, P, Out, Err>
 where
-    F: Fn(M::Request<P>) -> Fut + Send + Sync + 'static,
+    F: Fn(Request<In, P>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static,
     In: InputType + 'static,
     P: TakeValues,
-    M: HandlerMode<In>,
     Out: 'static,
     Err: 'static,
 {
@@ -874,8 +741,8 @@ where
             let Some(provided) = P::take(&mut cx) else {
                 return status_response(StatusCode::INTERNAL_SERVER_ERROR);
             };
-            let request = match M::decode(&self.input, request, decode_errors).await {
-                Ok(request) => M::provide(request, provided),
+            let request = match decode_request::<In>(&self.input, request, decode_errors).await {
+                Ok(request) => provide(request, provided),
                 Err(response) => return response,
             };
 

@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::{future::Future, marker::PhantomData};
 
 use bytes::Bytes;
 use http::HeaderValue;
@@ -20,6 +20,7 @@ pub struct InputMeta {
     pub(crate) query: Option<Schema>,
     pub(crate) headers: Option<Schema>,
     pub(crate) payload: Option<PayloadMeta>,
+    pub(crate) raw: bool,
 }
 
 impl InputMeta {
@@ -41,6 +42,11 @@ impl InputMeta {
     /// The payload, if the endpoint declares one.
     pub const fn payload(self) -> Option<PayloadMeta> {
         self.payload
+    }
+
+    /// Whether the payload is a [`Raw`] one, handed to the handler undecoded.
+    pub const fn raw(self) -> bool {
+        self.raw
     }
 }
 
@@ -108,6 +114,12 @@ pub(crate) const fn payload_meta(body: BodyMeta, options: &PayloadOptions) -> Pa
 pub trait PayloadPart: Sized + 'static {
     /// What the handler receives.
     type Value: Send + 'static;
+
+    /// Whether the body is handed over undecoded.
+    ///
+    /// A raw payload never checks the request's `Content-Type` and never
+    /// answers `413` or `415`, because it reads the body itself.
+    const RAW: bool = false;
 
     /// The payload's metadata, or `None` for [`NoPayload`].
     fn meta(options: PayloadOptions) -> Option<PayloadMeta>;
@@ -219,6 +231,52 @@ impl Alternative for Body {
         BodyMeta::new::<Self>(None, &[codec::Binary::MEDIA_TYPE], BodyKind::Stream);
 }
 
+/// A payload the handler reads itself.
+///
+/// `Raw<P>` documents the payload as `P` — its schema, media type and
+/// annotations still reach `OpenAPI` and the clients — but hands the body to
+/// the handler undecoded, as a streamable [`Body`] in
+/// [`Request::payload`](crate::Request). The `Content-Type` is never checked
+/// and no size limit is applied, so a JSON payload accepts any media type.
+///
+/// Use it for a webhook whose body is verified from its signature, a proxy, or
+/// a body in a format Ruse doesn't know:
+///
+/// ```ignore
+/// type WebhookApi = Endpoint<Raw<Json<Event>>, response::Ok<()>>;
+///
+/// async fn webhook(req: RequestOf<WebhookApi>) -> ReplyOf<WebhookApi> {
+///     let bytes = req.payload.collect().await?;
+///     ...
+/// }
+/// ```
+///
+/// Path, query and headers are decoded as usual.
+pub struct Raw<P>(PhantomData<fn() -> P>);
+
+impl<P> std::fmt::Debug for Raw<P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Raw")
+    }
+}
+
+impl<P: PayloadPart> PayloadPart for Raw<P> {
+    type Value = Body;
+
+    const RAW: bool = true;
+
+    fn meta(options: PayloadOptions) -> Option<PayloadMeta> {
+        P::meta(options)
+    }
+
+    fn decode(
+        body: Body,
+        _: DecodeCx,
+    ) -> impl Future<Output = Result<Self::Value, PayloadError>> + Send {
+        std::future::ready(Ok(body))
+    }
+}
+
 /// Picks the alternative and media type a request's `Content-Type` selects.
 ///
 /// A stream or binary payload without a declared content type accepts
@@ -276,6 +334,10 @@ impl<C, T> DeclaredPayload for Encoded<C, T> {}
 
 #[diagnostic::do_not_recommend]
 impl DeclaredPayload for Body {}
+
+impl<P: PayloadPart> DeclaredPayload for Raw<P> {}
+
+crate::parts::payload_part!([P] Raw<P>);
 
 /// Exposes an input's part types and runtime metadata.
 ///

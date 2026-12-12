@@ -14,7 +14,8 @@
 //!
 //! A payload is any payload type ([`Json<T>`](crate::Json),
 //! [`Form<T>`](crate::Form), [`Body`], [`Multipart<T>`](crate::Multipart),
-//! [`OneOf`](crate::OneOf), ..). A plain `T` isn't a part; write `Json<T>`.
+//! [`OneOf`](crate::OneOf), [`Raw<P>`](crate::Raw), ..). A plain `T` isn't a
+//! part; write `Json<T>`.
 //!
 //! Declaring a part twice fails to compile.
 //
@@ -321,6 +322,7 @@ where
             query: <I::Query as Slot<()>>::DECLARED.then(Schema::of::<Self::Query>),
             headers: <I::Headers as Slot<()>>::DECLARED.then(Schema::of::<Self::Headers>),
             payload: <Self::Payload as PayloadPart>::meta(payload),
+            raw: <Self::Payload as PayloadPart>::RAW,
         }
     }
 }

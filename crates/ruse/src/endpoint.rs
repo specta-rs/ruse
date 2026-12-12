@@ -6,9 +6,7 @@ use crate::{
     Reply,
     annotation::{Annotation, Annotations},
     decode_error::DecodeErrorResponse,
-    handler::{
-        Decoded, ErasedEndpoint, ErasedHandler, HandlerAdapter, RawRequest, Request, Undecoded,
-    },
+    handler::{ErasedEndpoint, ErasedHandler, HandlerAdapter, Request},
     input::{DeclaredPayload, InputType},
     meta::ResponseMeta,
     method::Method,
@@ -50,6 +48,7 @@ use crate::{
 /// | `Accepts<T, (Json, Form)>`  | `T`, from either            |
 /// | `Text`, `Bytes`             | `String`, `bytes::Bytes`    |
 /// | [`Body`](crate::Body)       | the body, as it arrives     |
+/// | [`Raw<P>`](crate::Raw)      | the body, undecoded, as `P` documents it |
 /// | `Multipart<T>`              | `T`, from a buffered form   |
 /// | `MultipartStream<T>`        | the parts, as they arrive   |
 /// | `OneOf<(A, B, ..)>`         | the alternative that matched |
@@ -376,9 +375,10 @@ where
         Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
     {
         let input = HIn::metadata(self.payload);
+        let raw = input.raw();
         self.erase(
             |responses, errors| {
-                Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr, Decoded> {
+                Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr> {
                     handler,
                     input,
                     responses,
@@ -386,7 +386,7 @@ where
                     _marker: PhantomData,
                 })
             },
-            false,
+            raw,
             &[],
         )
     }
@@ -431,9 +431,10 @@ where
         let mut supplied = Vec::new();
         layers.into_list().erase(&mut supplied);
         let input = HIn::metadata(self.payload);
+        let raw = input.raw();
         self.erase(
             |responses, errors| {
-                Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr, Decoded> {
+                Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr> {
                     handler,
                     input,
                     responses,
@@ -441,102 +442,7 @@ where
                     _marker: PhantomData,
                 })
             },
-            false,
-            &supplied,
-        )
-    }
-
-    /// Attaches a handler that reads the body itself.
-    ///
-    /// The handler must be
-    /// `Fn(RawRequestOf<E>) -> impl Future<Output = ReplyOf<E>>`. It is
-    /// checked against the endpoint exactly like [`Endpoint::handle`].
-    ///
-    /// The path, query and headers are decoded as usual, but the body is
-    /// handed over undecoded as [`RawRequest::body`]: the payload type in
-    /// `In` is not decoded and the request's `Content-Type` is not checked,
-    /// so a JSON payload accepts any media type. `OpenAPI` still documents
-    /// the declared payload.
-    ///
-    /// Use it for a webhook whose body is verified from its signature, a
-    /// proxy, or a body that is decoded with a format Ruse doesn't know.
-    ///
-    /// Like [`Endpoint::handle`], the endpoint's types must come from a
-    /// `const`'s type or a turbofish and are never inferred from the handler.
-    #[allow(clippy::type_complexity)]
-    pub fn handle_raw<F, Fut, HIn, HP, HOut, HErr, Idx>(
-        self,
-        handler: F,
-    ) -> <G::Group as Membership>::Handled
-    where
-        G::Own: NoOwnMiddleware,
-        G::Middleware: Chain<Nil, Idx>,
-        In: Specifies<HIn>,
-        ProvidesOf<Self>: Specifies<HP>,
-        Out: Specifies<HOut>,
-        MergedErrors<Self>: Specifies<HErr>,
-        HIn: InputType + 'static,
-        HP: TakeValues,
-        HOut: 'static,
-        HErr: 'static,
-        F: Fn(RawRequest<HIn, HP>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
-    {
-        let input = HIn::metadata(self.payload);
-        self.erase(
-            |responses, errors| {
-                Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr, Undecoded> {
-                    handler,
-                    input,
-                    responses,
-                    errors,
-                    _marker: PhantomData,
-                })
-            },
-            true,
-            &[],
-        )
-    }
-
-    /// Attaches a raw handler to an endpoint with middleware of its own.
-    ///
-    /// [`handle_raw`](Self::handle_raw) with the layers of
-    /// [`handle_with`](Self::handle_with).
-    #[allow(clippy::type_complexity)]
-    pub fn handle_raw_with<L, LI, F, Fut, HIn, HP, HOut, HErr, Idx>(
-        self,
-        layers: L,
-        handler: F,
-    ) -> <G::Group as Membership>::Handled
-    where
-        L: TypeList<List: Layers>,
-        G::Own: Exactly<<L::List as Layers>::Middleware, LI>,
-        G::Middleware: Chain<Nil, Idx>,
-        In: Specifies<HIn>,
-        ProvidesOf<Self>: Specifies<HP>,
-        Out: Specifies<HOut>,
-        MergedErrors<Self>: Specifies<HErr>,
-        HIn: InputType + 'static,
-        HP: TakeValues,
-        HOut: 'static,
-        HErr: 'static,
-        F: Fn(RawRequest<HIn, HP>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
-    {
-        let mut supplied = Vec::new();
-        layers.into_list().erase(&mut supplied);
-        let input = HIn::metadata(self.payload);
-        self.erase(
-            |responses, errors| {
-                Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr, Undecoded> {
-                    handler,
-                    input,
-                    responses,
-                    errors,
-                    _marker: PhantomData,
-                })
-            },
-            true,
+            raw,
             &supplied,
         )
     }
@@ -697,14 +603,6 @@ impl<In, Out, Err, G> EndpointTypes for Endpoint<In, Out, Err, G> {
 /// Its [`provided`](Request::provided) values come from the endpoint's
 /// middleware.
 pub type RequestOf<E> = Request<<E as EndpointTypes>::In, ProvidesOf<E>>;
-
-/// The [`RawRequest`] a [`handle_raw`](Endpoint::handle_raw) handler for the
-/// endpoint type `E` receives.
-///
-/// ```ignore
-/// async fn webhook(req: RawRequestOf<WebhookApi>) -> ReplyOf<WebhookApi> { .. }
-/// ```
-pub type RawRequestOf<E> = RawRequest<<E as EndpointTypes>::In, ProvidesOf<E>>;
 
 /// The [`Reply`] a handler for the endpoint type `E` returns.
 ///

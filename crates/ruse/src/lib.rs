@@ -31,7 +31,7 @@
 //!
 //! The escape hatches are there when the typed API isn't enough:
 //! [`Request::raw`] returns the request's method, URI, headers and extensions,
-//! [`Endpoint::handle_raw`] hands over the undecoded body, and
+//! [`Raw`] hands over the undecoded body, and
 //! [`Responses::raw`] and [`Errors::raw`] send a response the schema doesn't
 //! describe. [`ResponseExt`] adds headers and cookies to either union.
 //!
@@ -97,12 +97,12 @@ pub use decode_error::DecodeErrorResponse;
 pub use encoded::Xml;
 pub use encoded::{Accepts, Bytes, Encoded, Form, Json, Text};
 pub use endpoint::{
-    Endpoint, EndpointTypes, MergedErrors, NotInferred, RawRequestOf, ReplyOf, RequestOf, Specifies,
+    Endpoint, EndpointTypes, MergedErrors, NotInferred, ReplyOf, RequestOf, Specifies,
 };
 pub use group::{Group, GroupInfo};
-pub use handler::{ErasedEndpoint, RawRequest, Request};
+pub use handler::{ErasedEndpoint, Request};
 pub use http::StatusCode;
-pub use input::{Alternative, DeclaredPayload, InputMeta, InputType, NoPayload, PayloadPart};
+pub use input::{Alternative, DeclaredPayload, InputMeta, InputType, NoPayload, PayloadPart, Raw};
 pub use layer::{ServerFuture, ServerLayer, ServerRequest};
 pub use meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, ResponseMeta, Schema};
 pub use method::Method;

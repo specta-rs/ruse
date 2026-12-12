@@ -9,8 +9,8 @@ use futures_util::stream;
 use http::{StatusCode, header};
 use ruse::{
     Accepts, Body, Cookie, Endpoint, Event, File, Form, Json, Multipart, MultipartStream, Path,
-    Payload, RawRequestOf, ReplyOf, RequestOf, Response, ResponseExt, Responses, Router, SameSite,
-    Sse, Text, WebSocket, codec, response,
+    Payload, Raw, ReplyOf, RequestOf, Response, ResponseExt, Responses, Router, SameSite, Sse,
+    Text, WebSocket, codec, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -237,8 +237,8 @@ async fn chat(req: RequestOf<ChatApi>) -> ReplyOf<ChatApi> {
 // ---------------------------------------------------------------------------
 // Escape hatches and cookies
 //
-// `handle_raw` decodes the parts but hands over the body as it arrived, so a
-// webhook can verify its signature before parsing. `req.raw()` reaches the
+// `Raw` decodes the parts but hands over the body as it arrived, so a webhook
+// can verify its signature before parsing. `req.raw()` reaches the
 // method, URI, headers and extensions; `req.cookie(name)` reads a cookie.
 // `Responses::raw` sends a response the schema doesn't describe, and
 // `ResponseExt` adds headers and `Set-Cookie` values the schema doesn't
@@ -251,14 +251,14 @@ struct Webhook {
     event: String,
 }
 
-type WebhookApi = Endpoint<Json<Webhook>, response::Ok<Text>>;
+type WebhookApi = Endpoint<Raw<Json<Webhook>>, response::Ok<Text>>;
 
 const WEBHOOK: WebhookApi = Endpoint::post("webhook", "/webhooks/github");
 
-async fn webhook(req: RawRequestOf<WebhookApi>) -> ReplyOf<WebhookApi> {
+async fn webhook(req: RequestOf<WebhookApi>) -> ReplyOf<WebhookApi> {
     let signature = req.raw().headers.contains_key("x-hub-signature-256");
     let who = req.cookie("session").unwrap_or("anonymous").to_owned();
-    let body = req.body.collect().await.unwrap_or_default();
+    let body = req.payload.collect().await.unwrap_or_default();
     Ok(Responses::new(format!(
         "{} bytes from {who}, signature present: {signature}",
         body.len()
@@ -309,7 +309,7 @@ async fn main() {
         .with(DOWNLOAD.handle(download))
         .with(PricesApi::get("prices", "/prices").handle(prices))
         .with(ChatApi::get("chat", "/rooms/:room").handle(chat))
-        .with(WEBHOOK.handle_raw(webhook))
+        .with(WEBHOOK.handle(webhook))
         .with(OLD.handle(old))
         .with(ThemeApi::get("theme", "/theme").handle(theme));
 

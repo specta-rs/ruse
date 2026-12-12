@@ -5,8 +5,8 @@ use http::{
     StatusCode, Version, header,
 };
 use ruse::{
-    Body, Cookie, Endpoint, Errors, Json, Path, RawRequestOf, ReplyOf, RequestOf, ResponseExt,
-    Responses, Router, SameSite, Text, response,
+    Body, Cookie, Endpoint, Errors, Json, Path, Raw, ReplyOf, RequestOf, ResponseExt, Responses,
+    Router, SameSite, Text, response,
 };
 use serde::Deserialize;
 use specta::Type;
@@ -92,14 +92,14 @@ async fn parts(req: RequestOf<PartsApi>) -> ReplyOf<PartsApi> {
     Ok(Responses::new(()))
 }
 
-// `handle_raw` decodes the parts but hands over the body as it arrived, and
-// never checks the content type.
-type RawApi = Endpoint<(Path<Item>, Json<Payload>), response::Ok<Text>>;
+// `Raw` decodes the parts but hands over the body as it arrived, and never
+// checks the content type.
+type RawApi = Endpoint<(Path<Item>, Raw<Json<Payload>>), response::Ok<Text>>;
 
-async fn raw(req: RawRequestOf<RawApi>) -> ReplyOf<RawApi> {
+async fn raw(req: RequestOf<RawApi>) -> ReplyOf<RawApi> {
     assert_eq!(req.path.id, 7);
     assert_eq!(req.raw().uri.path(), "/raw/7");
-    let body = req.body.collect().await.unwrap();
+    let body = req.payload.collect().await.unwrap();
     Ok(Responses::new(String::from_utf8(body.to_vec()).unwrap()))
 }
 
@@ -146,7 +146,7 @@ async fn extra_error(_: RequestOf<ExtraApi>) -> ReplyOf<ExtraApi> {
 fn router() -> Router {
     Router::new()
         .with(PartsApi::post("parts", "/items/:id").handle(parts))
-        .with(RawApi::post("raw", "/raw/:id").handle_raw(raw))
+        .with(RawApi::post("raw", "/raw/:id").handle(raw))
         .with(RedirectApi::get("redirect", "/redirect").handle(redirect))
         .with(ExtraApi::get("extraOk", "/extra/ok").handle(extra_ok))
         .with(ExtraApi::get("extraError", "/extra/error").handle(extra_error))
@@ -166,7 +166,7 @@ async fn request_parts_are_visible_while_the_typed_parts_decode() {
 }
 
 #[tokio::test]
-async fn handle_raw_gets_the_undecoded_body_without_a_content_type_check() {
+async fn a_raw_payload_gets_the_undecoded_body_without_a_content_type_check() {
     let reply = send(
         &router(),
         "POST",
@@ -247,22 +247,26 @@ fn only_raw_handlers_are_marked_raw() {
 }
 
 #[test]
-fn handle_raw_with_is_also_marked_raw() {
+fn a_raw_payload_with_state_is_also_marked_raw() {
     #[derive(Clone)]
     struct AppState;
 
-    type StateApi =
-        Endpoint<(), response::Ok<Text>, (), ruse::With<(), (ruse::Provide<AppState>,)>>;
+    type StateApi = Endpoint<
+        Raw<Json<Payload>>,
+        response::Ok<Text>,
+        (),
+        ruse::With<(), (ruse::Provide<AppState>,)>,
+    >;
 
-    async fn raw_with_state(request: RawRequestOf<StateApi>) -> ReplyOf<StateApi> {
+    async fn raw_with_state(request: RequestOf<StateApi>) -> ReplyOf<StateApi> {
         let _state: &AppState = request.provided.get();
-        let body = request.body.collect().await.unwrap();
+        let body = request.payload.collect().await.unwrap();
         Ok(Responses::new(String::from_utf8(body.to_vec()).unwrap()))
     }
 
     let router = Router::new().with(
         StateApi::post("rawState", "/raw-state")
-            .handle_raw_with((ruse::State(AppState),), raw_with_state),
+            .handle_with((ruse::State(AppState),), raw_with_state),
     );
 
     assert!(router.endpoints()[0].is_raw());
