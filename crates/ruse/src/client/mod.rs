@@ -23,12 +23,17 @@
 //! [`Client::routes`] so the client uses the full path. Without routes, the
 //! endpoint-level path is used under [`Client::base_url`].
 
-use std::{fmt, future::Future, pin::Pin};
+use std::{any::TypeId, fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
 
 use crate::{
     body::{Body, BoxError},
     method::Method,
+    middleware::{
+        Middleware,
+        list::{Cons, Nil},
+    },
     payload::DEFAULT_MAX_SIZE,
+    security::{CredentialOf, SchemeList},
 };
 
 mod args;
@@ -96,13 +101,29 @@ type ResponseMap = Box<dyn Fn(http::Response<Body>) -> http::Response<Body> + Se
 /// ```
 ///
 /// The same client calls any endpoint const.
-pub struct Client<T> {
+///
+/// `A` lists the security middleware the client has
+/// [`authenticate`](Self::authenticate)d for. Calling an endpoint whose
+/// stack has a security middleware that isn't in `A` fails to compile.
+pub struct Client<T, A = Nil> {
     transport: T,
     base_url: String,
     map_request: Option<RequestMap>,
     map_response: Option<ResponseMap>,
     routes: Option<Routes>,
     max_response_size: Option<usize>,
+    auth: Vec<Authentication>,
+    _auth: PhantomData<fn() -> A>,
+}
+
+/// Writes a credential onto an outgoing request.
+type ApplyCredential = Arc<dyn Fn(&mut http::Request<Body>) + Send + Sync>;
+
+/// Sends one security middleware's credential.
+#[derive(Clone)]
+struct Authentication {
+    key: TypeId,
+    apply: ApplyCredential,
 }
 
 impl<T> Client<T> {
@@ -118,6 +139,60 @@ impl<T> Client<T> {
             map_response: None,
             routes: None,
             max_response_size: Some(usize::try_from(DEFAULT_MAX_SIZE).unwrap_or(usize::MAX)),
+            auth: Vec::new(),
+            _auth: PhantomData,
+        }
+    }
+}
+
+impl<T, A> Client<T, A> {
+    /// Authenticates the client for the security middleware `M`.
+    ///
+    /// `credential` is what `M`'s layer receives on the server: a
+    /// [`Redacted`](crate::security::Redacted) token or key,
+    /// [`Credentials`](crate::security::Credentials) for Basic, or a
+    /// [`one_of`](crate::one_of) enum choosing one of several schemes. It's
+    /// sent with every call to an endpoint behind `M`, and only those:
+    ///
+    /// ```ignore
+    /// let client = ruse_client::client("http://localhost:3000")
+    ///     .authenticate::<SessionAuth>(Redacted::new(token));
+    /// ```
+    ///
+    /// The client's type records `M`, so calling an endpoint behind a
+    /// security middleware the client hasn't authenticated for fails to
+    /// compile. Authenticating twice for the same middleware does too.
+    #[must_use]
+    pub fn authenticate<M>(self, credential: CredentialOf<M>) -> Client<T, Cons<M, A>>
+    where
+        M: Middleware,
+    {
+        let mut auth = self.auth;
+        let credential = Arc::new(credential);
+        auth.push(Authentication {
+            key: TypeId::of::<M>(),
+            apply: Arc::new(move |request| {
+                <M::Security as SchemeList>::apply(&credential, request);
+            }),
+        });
+        Client {
+            transport: self.transport,
+            base_url: self.base_url,
+            map_request: self.map_request,
+            map_response: self.map_response,
+            routes: self.routes,
+            max_response_size: self.max_response_size,
+            auth,
+            _auth: PhantomData,
+        }
+    }
+
+    /// Sends the credentials for the security middleware `keys`.
+    pub(crate) fn authenticate_request(&self, keys: &[TypeId], request: &mut http::Request<Body>) {
+        for key in keys {
+            if let Some(found) = self.auth.iter().find(|auth| auth.key == *key) {
+                (found.apply)(request);
+            }
         }
     }
 
@@ -238,7 +313,7 @@ impl<T> Client<T> {
     }
 }
 
-impl<T: Transport> Client<T> {
+impl<T: Transport, A> Client<T, A> {
     /// Applies the transformations, sends the request and maps the response.
     pub(crate) async fn execute(
         &self,
@@ -259,7 +334,7 @@ impl<T: Transport> Client<T> {
     }
 }
 
-impl<T> fmt::Debug for Client<T> {
+impl<T, A> fmt::Debug for Client<T, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
             .field("base_url", &self.base_url)
@@ -267,6 +342,7 @@ impl<T> fmt::Debug for Client<T> {
             .field("map_request", &self.map_request.is_some())
             .field("map_response", &self.map_response.is_some())
             .field("max_response_size", &self.max_response_size)
+            .field("authenticated", &self.auth.len())
             .finish_non_exhaustive()
     }
 }

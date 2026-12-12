@@ -111,6 +111,9 @@ pub trait Middleware: 'static {
 pub trait Middlewares: List {
     /// The values the middleware provide, outermost first.
     type Provides: List;
+    /// The middleware with security schemes, outermost first: the ones a
+    /// client must [`authenticate`](crate::client::Client::authenticate) for.
+    type Secured: List;
     /// The responses the middleware can fail with, outermost first.
     type Errors: ResponseSet;
     /// The middleware's error declarations, with their annotations.
@@ -133,6 +136,7 @@ pub trait Middlewares: List {
 
 impl Middlewares for Nil {
     type Provides = Nil;
+    type Secured = Nil;
     type Errors = ();
     const ERRORS: Self::Errors = ();
     type WithErrors<Err: ResponseSet> = Err;
@@ -152,6 +156,7 @@ where
     <M::Provides as TypeList>::List: Concat<T::Provides>,
 {
     type Provides = <<M::Provides as TypeList>::List as Concat<T::Provides>>::Output;
+    type Secured = <M::Security as SchemeList>::Keep<M, T::Secured>;
     type Errors = Merge<M::Errors, T::Errors>;
     const ERRORS: Self::Errors = Merge(M::ERRORS, T::ERRORS);
     type WithErrors<Err: ResponseSet> = Merge<Err, Self::Errors>;
@@ -443,6 +448,24 @@ impl<P> std::fmt::Debug for Provided<P> {
         f.debug_struct("Provided").finish_non_exhaustive()
     }
 }
+
+/// The security middleware of the group slot `S`, outermost first.
+pub type SecuredOf<S> = <<S as Stack>::Middleware as Middlewares>::Secured;
+
+/// A client authenticated for `Self` (a list of security middleware) can
+/// call an endpoint whose stack has the security middleware `Required`.
+///
+/// `Idx` is inferred. Users never implement it.
+#[diagnostic::on_unimplemented(
+    message = "the client hasn't authenticated for this endpoint's security middleware",
+    label = "missing credentials",
+    note = "the endpoint needs `{Required}`; the client has `{Self}`",
+    note = "call `.authenticate::<Middleware>(credential)` on the client for each one"
+)]
+pub trait Authenticated<Required, Idx> {}
+
+#[diagnostic::do_not_recommend]
+impl<A, Required, Idx> Authenticated<Required, Idx> for A where A: Subset<Required, Idx> {}
 
 /// Every middleware in the list has a layer: the list is empty.
 ///

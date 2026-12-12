@@ -59,8 +59,8 @@ impl ApiKeyName for CookieKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Who(String);
 
-/// Declares a security middleware for \`$schemes\` whose layer turns the
-/// credential into a \`Who\` with \`$describe\`, or answers \`401\` when it's
+/// Declares a security middleware for `$schemes` whose layer turns the
+/// credential into a `Who` with `$describe`, or answers `401` when it's
 /// empty.
 macro_rules! secured {
     ($middleware:ident, $layer:ident, $schemes:ty, |$credential:ident| $describe:expr) => {
@@ -335,4 +335,72 @@ fn api_key_cookies_are_http_only_and_secure() {
     assert!(header.starts_with("session=k3"), "{header}");
     assert!(header.contains("HttpOnly"), "{header}");
     assert!(header.contains("Secure"), "{header}");
+}
+
+// Client ---------------------------------------------------------------------
+
+fn none() -> ruse::client::Args<()> {
+    ruse::client::Args::new((), (), (), ruse::NoPayload)
+}
+
+const BEARER: WhoApi<BearerGroup> = Endpoint::get("who", "/bearer");
+const BASIC: WhoApi<BasicGroup> = Endpoint::get("who", "/basic");
+const HEADER: WhoApi<HeaderGroup> = Endpoint::get("who", "/header");
+const QUERY: WhoApi<QueryGroup> = Endpoint::get("who", "/query");
+const COOKIE: WhoApi<CookieGroup> = Endpoint::get("who", "/cookie");
+const EITHER: WhoApi<EitherGroup> = Endpoint::get("who", "/either");
+
+#[tokio::test]
+async fn the_client_sends_each_middlewares_credential() {
+    let client = ruse::test::client(router())
+        .authenticate::<BearerAuth>(Redacted::new("abc".into()))
+        .authenticate::<BasicAuth>(Credentials {
+            username: "alice".into(),
+            password: Redacted::new("pa:ss".into()),
+        })
+        .authenticate::<HeaderAuth>(Redacted::new("k1".into()))
+        .authenticate::<QueryAuth>(Redacted::new("k 2".into()))
+        .authenticate::<CookieAuth>(Redacted::new("k;3".into()))
+        .authenticate::<EitherAuth>(Two::B(Redacted::new("k4".into())));
+
+    let read = |responses: Responses<response::Ok<String>>| responses.take::<String, _>().unwrap();
+    assert_eq!(read(BEARER.call(&client, none()).await.unwrap()), "abc");
+    assert_eq!(
+        read(BASIC.call(&client, none()).await.unwrap()),
+        "alice:pa:ss"
+    );
+    assert_eq!(read(HEADER.call(&client, none()).await.unwrap()), "k1");
+    assert_eq!(read(QUERY.call(&client, none()).await.unwrap()), "k 2");
+    assert_eq!(read(COOKIE.call(&client, none()).await.unwrap()), "k;3");
+    assert_eq!(read(EITHER.call(&client, none()).await.unwrap()), "key k4");
+}
+
+#[tokio::test]
+async fn credentials_only_go_to_endpoints_behind_their_middleware() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let client = ruse::test::client(router())
+        .authenticate::<HeaderAuth>(Redacted::new("k1".into()))
+        .map_request(move |request| {
+            log.lock()
+                .unwrap()
+                .push(request.headers().contains_key("x-api-key"));
+            request
+        });
+
+    HEADER.call(&client, none()).await.unwrap();
+    // An endpoint without security can be called by any client, and gets no
+    // credential it didn't ask for.
+    let open = Router::new().with(
+        Endpoint::<(), response::Ok<()>>::get("open", "/open")
+            .handle(|_| async { Ok(Responses::new(())) }),
+    );
+    let open_client =
+        ruse::test::client(open).authenticate::<HeaderAuth>(Redacted::new("k1".into()));
+    Endpoint::<(), response::Ok<()>>::get("open", "/open")
+        .call(&open_client, none())
+        .await
+        .unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), [true]);
 }

@@ -576,6 +576,12 @@ compression and timeouts. It never changes types or the spec.
    schema. The TypeScript generator reads the router, so it already sees
    middleware errors; it doesn't take credentials yet.)*
 9. **Client.** `Client<T, Creds>`, `credential`, `Covers`, `G::PREFIX` paths.
+   *(done as `Client<T, A>` and `authenticate::<M>(CredentialOf<M>)`: the
+   credential is the type `M`'s layer receives, so several schemes are
+   chosen with a `one_of` value. `call` requires `A` to cover the stack's
+   security middleware, reported as "the client hasn't authenticated for
+   this endpoint's security middleware". Credentials are only sent to
+   endpoints behind their middleware.)*
 10. **Examples and docs.** `examples/middleware`; migrate
     `examples/composition`; update PLAN-NEXT §4/§5 checkboxes.
 

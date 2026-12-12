@@ -54,7 +54,10 @@ use crate::{
     body::Body,
     codec,
     cookie::{self, Cookie},
-    middleware::{Layer, LayerRequest, Middleware, Next},
+    middleware::{
+        Layer, LayerRequest, Middleware, Next,
+        list::{Cons, List},
+    },
     one_of::{Four, Three, Two},
     union::Errors,
 };
@@ -189,6 +192,16 @@ pub trait Scheme: 'static {
 
     /// Whether the request carried the credential.
     fn present(credential: &Self::Credential) -> bool;
+
+    /// Sends the credential with an outgoing client request.
+    fn apply(credential: &Self::Credential, request: &mut http::Request<Body>);
+}
+
+/// Sets `Authorization: {scheme} {parameters}`.
+fn set_authorization(request: &mut http::Request<Body>, scheme: &str, parameters: &str) {
+    if let Ok(value) = http::HeaderValue::from_str(&format!("{scheme} {parameters}")) {
+        request.headers_mut().insert(header::AUTHORIZATION, value);
+    }
 }
 
 /// `Authorization: Bearer <token>` (RFC 6750). The credential is the token.
@@ -246,6 +259,10 @@ impl<N: Name> Scheme for Bearer<N> {
     fn present(credential: &Self::Credential) -> bool {
         !credential.0.is_empty()
     }
+
+    fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
+        set_authorization(request, "Bearer", &credential.0);
+    }
 }
 
 impl<N: Name> Scheme for Basic<N> {
@@ -277,6 +294,12 @@ impl<N: Name> Scheme for Basic<N> {
 
     fn present(credential: &Self::Credential) -> bool {
         !credential.username.is_empty() || !credential.password.0.is_empty()
+    }
+
+    fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
+        let pair = format!("{}:{}", credential.username, credential.password.0);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(pair);
+        set_authorization(request, "Basic", &encoded);
     }
 }
 
@@ -315,6 +338,42 @@ impl<N: ApiKeyName> Scheme for ApiKey<N> {
     fn present(credential: &Self::Credential) -> bool {
         !credential.0.is_empty()
     }
+
+    fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
+        let value = &credential.0;
+        match N::LOCATION {
+            ApiKeyIn::Header => {
+                if let (Ok(name), Ok(value)) = (
+                    http::HeaderName::from_bytes(N::KEY.as_bytes()),
+                    http::HeaderValue::from_str(value),
+                ) {
+                    request.headers_mut().insert(name, value);
+                }
+            }
+            ApiKeyIn::Query => {
+                let mut uri = request.uri().to_string();
+                uri.push(if uri.contains('?') { '&' } else { '?' });
+                codec::form_encode(N::KEY, &mut uri);
+                uri.push('=');
+                codec::form_encode(value, &mut uri);
+                if let Ok(uri) = http::Uri::try_from(uri) {
+                    *request.uri_mut() = uri;
+                }
+            }
+            ApiKeyIn::Cookie => {
+                // A `Cookie` with no attributes displays as `name=value`, with
+                // the value escaped the way `LayerRequest::cookie` reads it.
+                let pair = Cookie::new(N::KEY, value.as_str()).to_string();
+                let cookies = match request.headers().get(header::COOKIE) {
+                    Some(existing) => format!("{}; {pair}", existing.to_str().unwrap_or_default()),
+                    None => pair,
+                };
+                if let Ok(cookies) = http::HeaderValue::from_str(&cookies) {
+                    request.headers_mut().insert(header::COOKIE, cookies);
+                }
+            }
+        }
+    }
 }
 
 impl<N: ApiKeyName> ApiKey<N> {
@@ -341,21 +400,37 @@ pub trait SchemeList: 'static {
     /// The first scheme the request carries, or the first scheme's empty
     /// credential.
     fn decode(request: &LayerRequest) -> Self::Credential;
+
+    /// Sends the credential with an outgoing client request.
+    fn apply(credential: &Self::Credential, request: &mut http::Request<Body>);
+
+    /// `Rest` with the middleware `M` in front when it has schemes: how
+    /// [`Middlewares::Secured`](crate::middleware::Middlewares::Secured)
+    /// keeps only security middleware.
+    type Keep<M: 'static, Rest: List>: List;
 }
 
 impl SchemeList for () {
     const METAS: &'static [SchemeMeta] = &[];
     type Credential = ();
+    type Keep<M: 'static, Rest: List> = Rest;
 
     fn decode(_: &LayerRequest) {}
+
+    fn apply((): &(), _: &mut http::Request<Body>) {}
 }
 
 impl<A: Scheme> SchemeList for (A,) {
     const METAS: &'static [SchemeMeta] = &[A::META];
     type Credential = A::Credential;
+    type Keep<M: 'static, Rest: List> = Cons<M, Rest>;
 
     fn decode(request: &LayerRequest) -> Self::Credential {
         A::decode(request)
+    }
+
+    fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
+        A::apply(credential, request);
     }
 }
 
@@ -364,6 +439,14 @@ macro_rules! scheme_lists {
         impl<$first: Scheme $(, $rest: Scheme)+> SchemeList for ($first, $($rest),+) {
             const METAS: &'static [SchemeMeta] = &[$first::META $(, $rest::META)+];
             type Credential = $enum<$first::Credential $(, $rest::Credential)+>;
+            type Keep<M: 'static, Rest: List> = Cons<M, Rest>;
+
+            fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
+                match credential {
+                    $enum::A(credential) => $first::apply(credential, request),
+                    $($enum::$rest(credential) => $rest::apply(credential, request),)+
+                }
+            }
 
             fn decode(request: &LayerRequest) -> Self::Credential {
                 let first = $first::decode(request);

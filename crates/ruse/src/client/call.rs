@@ -11,7 +11,7 @@ use crate::{
     },
     input::InputType,
     method::Method,
-    middleware::{ErrorsWith, Stack},
+    middleware::{Authenticated, ErrorsWith, SecuredOf, Stack},
     union::{DecodeResponses, Errors, ResponseSet, Responses},
 };
 
@@ -58,12 +58,13 @@ where
     /// [`Client::max_response_size`] is [`ClientError::TooLarge`]. A
     /// streamed [`Body`] response is returned with the limit applied, so
     /// reading past it fails.
-    pub async fn call<T: Transport>(
+    pub async fn call<T: Transport, A, Idx>(
         &self,
-        client: &Client<T>,
+        client: &Client<T, A>,
         args: Args<In>,
     ) -> Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>
     where
+        A: Authenticated<SecuredOf<G>, Idx>,
         Out: ResponseSet + DecodeResponses + DecodeBodyless,
         ErrorsWith<G, Err>: DecodeResponses + DecodeBodyless,
     {
@@ -91,12 +92,13 @@ where
     /// let (responses, parts) = GET_USER.call_with_raw(&client, args).await?;
     /// let trace = parts.headers.get("x-trace-id");
     /// ```
-    pub async fn call_with_raw<T: Transport>(
+    pub async fn call_with_raw<T: Transport, A, Idx>(
         &self,
-        client: &Client<T>,
+        client: &Client<T, A>,
         args: Args<In>,
     ) -> Result<(Responses<Out>, http::response::Parts), ClientError<Errors<ErrorsWith<G, Err>>>>
     where
+        A: Authenticated<SecuredOf<G>, Idx>,
         Out: ResponseSet + DecodeResponses + DecodeBodyless,
         ErrorsWith<G, Err>: DecodeResponses + DecodeBodyless,
     {
@@ -124,18 +126,21 @@ where
     /// The response is returned untouched:
     /// [`Client::max_response_size`] isn't applied, so this is the escape
     /// hatch for a response larger than the client's limit.
-    pub async fn call_raw<T: Transport>(
+    pub async fn call_raw<T: Transport, A, Idx>(
         &self,
-        client: &Client<T>,
+        client: &Client<T, A>,
         args: Args<In>,
-    ) -> Result<http::Response<Body>, ClientError<Errors<ErrorsWith<G, Err>>>> {
+    ) -> Result<http::Response<Body>, ClientError<Errors<ErrorsWith<G, Err>>>>
+    where
+        A: Authenticated<SecuredOf<G>, Idx>,
+    {
         self.send(client, args).await
     }
 
     /// Builds the request and sends it.
-    async fn send<T: Transport>(
+    async fn send<T: Transport, A>(
         &self,
-        client: &Client<T>,
+        client: &Client<T, A>,
         args: Args<In>,
     ) -> Result<http::Response<Body>, ClientError<Errors<ErrorsWith<G, Err>>>> {
         let request = self.request(client, args)?;
@@ -143,9 +148,9 @@ where
     }
 
     /// Builds the request a call sends.
-    fn request<T>(
+    fn request<T, A>(
         &self,
-        client: &Client<T>,
+        client: &Client<T, A>,
         args: Args<In>,
     ) -> Result<http::Request<Body>, RequestError> {
         let endpoint_path = self.resolved_path().0;
@@ -173,6 +178,14 @@ where
         let mut request = builder
             .body(body)
             .map_err(|error| RequestError::Encode(error.to_string()))?;
+        let mut slots = Vec::new();
+        G::slots(&mut slots);
+        let keys: Vec<_> = slots
+            .iter()
+            .filter(|slot| !slot.security.is_empty())
+            .map(|slot| slot.key)
+            .collect();
+        client.authenticate_request(&keys, &mut request);
         if let Some(content_type) = content_type
             && !request.headers().contains_key(header::CONTENT_TYPE)
         {

@@ -198,7 +198,7 @@ Designed in [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md) §2.7.
   description annotations.
 - [x] `ApiKey::<N>::cookie(..)` sets a cookie that is HttpOnly and Secure by
   default.
-- [ ] The Rust client takes typed credentials and a call fails to compile
+- [x] The Rust client takes typed credentials and a call fails to compile
   without the ones the endpoint needs.
 ## 6. OpenAPI additions
 - [x] Router-level annotations fill the document: `Description` and
