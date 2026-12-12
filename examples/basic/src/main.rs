@@ -8,12 +8,9 @@
 // alias. Clippy counts those as complex types.
 #![allow(clippy::type_complexity)]
 
-use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
 };
 
 use ruse::{
@@ -33,25 +30,25 @@ use specta::Type;
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize, Type)]
-pub struct UserPath {
+struct UserPath {
     id: u32,
 }
 
 #[derive(Deserialize, Type)]
-pub struct ListUsersQuery {
+struct ListUsersQuery {
     page: Option<u32>,
     tag: Vec<String>,
 }
 
 /// Header names are matched lowercase.
 #[derive(Deserialize, Type)]
-pub struct CommonHeaders {
+struct CommonHeaders {
     #[serde(rename = "x-request-id")]
     request_id: Option<String>,
 }
 
 #[derive(Deserialize, Type)]
-pub struct CreateUser {
+struct CreateUser {
     name: String,
 }
 
@@ -60,26 +57,26 @@ pub struct CreateUser {
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize, Type)]
-pub struct User {
+struct User {
     id: u32,
     name: String,
 }
 
 #[derive(Serialize, Type)]
-pub struct UserPage {
+struct UserPage {
     users: Vec<User>,
     next_page: Option<u32>,
 }
 
 #[derive(Serialize, Type)]
-pub struct Queued {
+struct Queued {
     job_id: u32,
 }
 
 /// Typed response headers. `response::Created<User, Location>` takes a
 /// `WithHeaders<User, Location>`, so the handler has to supply them.
 #[derive(Serialize, Type)]
-pub struct Location {
+struct Location {
     location: String,
 }
 
@@ -92,7 +89,7 @@ pub struct Location {
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize, Type)]
-pub struct UserNotFound {
+struct UserNotFound {
     id: u32,
 }
 
@@ -101,7 +98,7 @@ impl HttpStatus for UserNotFound {
 }
 
 #[derive(Serialize, Type)]
-pub struct ValidationError {
+struct ValidationError {
     message: String,
 }
 
@@ -111,7 +108,7 @@ impl HttpStatus for ValidationError {
 
 /// No `HttpStatus` impl: the endpoint sets the status when it declares it.
 #[derive(Serialize, Type)]
-pub struct Unauthorized;
+struct Unauthorized;
 
 // ---------------------------------------------------------------------------
 // Endpoint definitions
@@ -132,7 +129,7 @@ pub struct Unauthorized;
 // const, and its handler takes them from there.
 // ---------------------------------------------------------------------------
 
-pub const GET_USER: Endpoint<
+const GET_USER: Endpoint<
     (Path<UserPath>, Headers<CommonHeaders>),
     response::Ok<User>,
     response::Of<UserNotFound>,
@@ -147,12 +144,12 @@ pub const GET_USER: Endpoint<
 
 /// A GET's input goes in the query. A payload isn't allowed on GET, HEAD or
 /// OPTIONS.
-pub const LIST_USERS: Endpoint<Query<ListUsersQuery>, response::Ok<UserPage>> =
+const LIST_USERS: Endpoint<Query<ListUsersQuery>, response::Ok<UserPage>> =
     Endpoint::get("listUsers", "/users")
         .annotate(OpenAPI::Tags(&["users"]))
         .annotate(OpenAPI::Deprecated(false));
 
-pub const CREATE_USER: Endpoint<
+const CREATE_USER: Endpoint<
     // JSON body. The request needs `Content-Type: application/json`,
     // otherwise it gets a 415.
     Json<CreateUser>,
@@ -175,7 +172,7 @@ pub const CREATE_USER: Endpoint<
     .annotate(OpenAPI::Tags(&["users"]));
 
 /// No responses declared, so this responds `204 No Content`.
-pub const DELETE_USER: Endpoint<Path<UserPath>> =
+const DELETE_USER: Endpoint<Path<UserPath>> =
     Endpoint::delete("deleteUser", "/users/:id").annotate(OpenAPI::Exclude(true)); // routed, but left out of the spec
 
 // Router validation (in `serve`, `generate` and `Router::validate()`) rejects:
