@@ -439,6 +439,19 @@ impl ErasedEndpoint {
             .map(|slot| slot.name)
     }
 
+    /// The endpoint's security requirements, outermost middleware first.
+    ///
+    /// Each item is one security middleware's schemes, any one of which
+    /// satisfies it; every item must be satisfied. An endpoint without
+    /// security middleware has none. `OpenAPI` exporters turn this into the
+    /// operation's `security` list.
+    pub fn security(&self) -> impl Iterator<Item = &'static [crate::security::SchemeMeta]> + '_ {
+        self.middleware
+            .iter()
+            .map(|slot| slot.security)
+            .filter(|schemes| !schemes.is_empty())
+    }
+
     /// The names of the endpoint's middleware, outermost first.
     pub fn middleware(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.middleware.iter().map(|slot| slot.name)

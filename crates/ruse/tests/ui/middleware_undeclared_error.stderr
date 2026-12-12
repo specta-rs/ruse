@@ -1,7 +1,7 @@
 error[E0277]: `Conflict` is not a declared response or error of this endpoint
-  --> tests/ui/middleware_undeclared_error.rs:21:50
+  --> tests/ui/middleware_undeclared_error.rs:22:50
    |
-21 |     let _: ReplyOf<GetUserApi> = Err(Errors::new(errors::Conflict));
+22 |     let _: ReplyOf<GetUserApi> = Err(Errors::new(errors::Conflict));
    |                                      ----------- ^^^^^^^^^^^^^^^^ not declared
    |                                      |
    |                                      required by a bound introduced by this call

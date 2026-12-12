@@ -10,6 +10,7 @@ impl Middleware for Auth {
     type Provides = (Session,);
     type Requires = ();
     type Errors = ();
+    type Security = ();
 }
 
 struct NeedsSession;
@@ -17,6 +18,7 @@ impl Middleware for NeedsSession {
     type Provides = ();
     type Requires = (Session,);
     type Errors = ();
+    type Security = ();
 }
 
 fn well_formed<S: Stack, Idx>()

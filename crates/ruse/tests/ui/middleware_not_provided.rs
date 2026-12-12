@@ -8,6 +8,7 @@ impl Middleware for SessionAuth {
     type Provides = (Session,);
     type Requires = ();
     type Errors = ();
+    type Security = ();
 }
 
 struct Users;

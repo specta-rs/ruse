@@ -43,6 +43,7 @@ impl Middleware for Ids {
     type Provides = (RequestId,);
     type Requires = ();
     type Errors = ();
+    type Security = ();
 }
 
 /// Group-wide: a session from the `authorization` header.
@@ -51,6 +52,7 @@ impl Middleware for SessionAuth {
     type Provides = (Session,);
     type Requires = ();
     type Errors = response::Of<Unauthorized>;
+    type Security = ();
 }
 
 /// Endpoint-level: a tenant derived from the session.
@@ -59,6 +61,7 @@ impl Middleware for TenantFromSession {
     type Provides = (Tenant,);
     type Requires = (Session,);
     type Errors = response::Of<Forbidden>;
+    type Security = ();
 }
 
 struct MyApi;

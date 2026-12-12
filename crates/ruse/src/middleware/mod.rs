@@ -19,6 +19,7 @@
 //!     type Provides = (Session,);
 //!     type Requires = ();
 //!     type Errors = response::Of<errors::Unauthorized>;
+//!     type Security = ();
 //! }
 //!
 //! pub struct MyApi;
@@ -51,6 +52,7 @@ use std::marker::PhantomData;
 
 use crate::{
     endpoint::EndpointTypes,
+    security::SchemeList,
     union::{Merge, ResponseSet},
 };
 
@@ -68,7 +70,10 @@ use list::{AllUnique, Concat, Cons, Has, List, Nil, Remove, Subset, TypeList};
 ///   External dependencies, such as a database pool, aren't requirements:
 ///   they're fields of the implementation;
 /// - `Errors` are the responses it can fail with. They're added to every
-///   endpoint it applies to, so handlers, the client and `OpenAPI` see them.
+///   endpoint it applies to, so handlers, the client and `OpenAPI` see them;
+/// - `Security` lists the security schemes it reads, `()` for none. They're
+///   documented in `OpenAPI`, and the Rust client must authenticate for
+///   them.
 ///
 /// `Provides` and `Requires` are tuples of up to eight types, such as `()` or
 /// `(Session,)`.
@@ -79,6 +84,12 @@ pub trait Middleware: 'static {
     type Requires: TypeList;
     /// The responses this middleware can fail with.
     type Errors: ResponseSet;
+    /// The security schemes this middleware reads, any one of which is
+    /// enough: `()` for an ordinary middleware, or a tuple such as
+    /// `(security::Bearer<SessionToken>,)`. A security middleware's layer
+    /// implements [`SecurityLayer`](crate::security::SecurityLayer) and
+    /// receives the decoded credential. See [`security`](crate::security).
+    type Security: SchemeList;
 
     /// Annotations on the error declarations, like
     /// [`Endpoint::errors`](crate::Endpoint::errors).
@@ -155,6 +166,7 @@ where
             level,
             key: std::any::TypeId::of::<M>(),
             name: std::any::type_name::<M>(),
+            security: <M::Security as SchemeList>::METAS,
             layer: None,
         });
         T::slots(level, out);
@@ -488,6 +500,7 @@ mod tests {
         type Provides = (Session,);
         type Requires = ();
         type Errors = ();
+        type Security = ();
     }
 
     struct TenantFromSession;
@@ -495,6 +508,7 @@ mod tests {
         type Provides = (Tenant,);
         type Requires = (Session,);
         type Errors = ();
+        type Security = ();
     }
 
     struct Ids;
@@ -502,6 +516,7 @@ mod tests {
         type Provides = (RequestId,);
         type Requires = ();
         type Errors = ();
+        type Security = ();
     }
 
     struct MyApi;

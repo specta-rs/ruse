@@ -188,15 +188,15 @@ steps. The untyped `ServerLayer` (§8) already covers server-only behaviour.
 
 Designed in [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md) §2.7.
 
-- [ ] Schemes:
+- [x] Schemes:
   - `Bearer` (with `bearerFormat`)
   - `Basic`, which yields `Credentials { username, password: Redacted }`
   - `ApiKey { in: Header | Query | Cookie, key }`
-- [ ] A middleware can list several schemes, tried in order.
-- [ ] `Redacted<T>` hides credentials from `Debug` output and logs.
+- [x] A middleware can list several schemes, tried in order.
+- [x] `Redacted<T>` hides credentials from `Debug` output and logs.
 - [ ] OpenAPI gets `securitySchemes`, a per-operation `security` list, and
   description annotations.
-- [ ] `security::set_cookie(..)` sets a cookie that is HttpOnly and Secure by
+- [x] `ApiKey::<N>::cookie(..)` sets a cookie that is HttpOnly and Secure by
   default.
 - [ ] The Rust client takes typed credentials and a call fails to compile
   without the ones the endpoint needs.

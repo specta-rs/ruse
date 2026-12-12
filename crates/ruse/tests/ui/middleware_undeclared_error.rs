@@ -5,6 +5,7 @@ impl Middleware for SessionAuth {
     type Provides = ();
     type Requires = ();
     type Errors = response::Of<errors::Unauthorized>;
+    type Security = ();
 }
 
 struct Users;

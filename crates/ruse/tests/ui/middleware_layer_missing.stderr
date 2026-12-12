@@ -1,7 +1,7 @@
 error[E0277]: the middleware `Cons<SessionAuth, Nil>` still need layers
-  --> tests/ui/middleware_layer_missing.rs:74:33
+  --> tests/ui/middleware_layer_missing.rs:76:33
    |
-74 |     let _ = Router::new().group(Group::<Users>::new().with(PING.handle(ping)));
+76 |     let _ = Router::new().group(Group::<Users>::new().with(PING.handle(ping)));
    |                           ----- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not every middleware has a layer
    |                           |
    |                           required by a bound introduced by this call

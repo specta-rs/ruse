@@ -1,7 +1,7 @@
 error[E0277]: this endpoint has middleware of its own: `Cons<RateLimit, Nil>`
-  --> tests/ui/middleware_handle_without_layers.rs:74:21
+  --> tests/ui/middleware_handle_without_layers.rs:76:21
    |
-74 |     let _ = LIMITED.handle(limited);
+76 |     let _ = LIMITED.handle(limited);
    |                     ^^^^^^ needs layers
    |
    = help: the trait `NoOwnMiddleware` is not implemented for `Cons<RateLimit, Nil>`

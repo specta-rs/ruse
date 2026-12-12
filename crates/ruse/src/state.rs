@@ -57,6 +57,7 @@ impl<T: Clone + Send + Sync + 'static> Middleware for Provide<T> {
     type Provides = (T,);
     type Requires = ();
     type Errors = ();
+    type Security = ();
 }
 
 /// The layer for [`Provide<T>`]: hands every request a clone of the value.

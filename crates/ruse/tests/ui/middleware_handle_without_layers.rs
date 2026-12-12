@@ -12,6 +12,7 @@ impl Middleware for SessionAuth {
     type Provides = (Session,);
     type Requires = ();
     type Errors = ();
+    type Security = ();
 }
 
 struct SessionAuthLayer;
@@ -32,6 +33,7 @@ impl Middleware for RateLimit {
     type Provides = ();
     type Requires = ();
     type Errors = ();
+    type Security = ();
 }
 
 struct RateLimitLayer;

@@ -66,6 +66,7 @@ mod payload;
 mod prefix;
 pub mod response;
 mod router;
+pub mod security;
 mod spawner;
 pub mod sse;
 mod state;

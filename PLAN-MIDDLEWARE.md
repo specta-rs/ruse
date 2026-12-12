@@ -442,6 +442,12 @@ let user = GET_USER.call(&client, args).await?;
 - `call` requires `Creds: Covers<SecurityOf<E>>`. Calling an endpoint behind
   `SessionAuth` without a bearer token fails to compile. Endpoints without
   security have `SecurityOf<E> = ()`, covered by every client.
+- *Revised during step 7:* "covers one of the schemes" can't be checked on
+  stable Rust (with two matching credentials the index is ambiguous). The
+  client authenticates per security middleware instead,
+  `client.authenticate::<SessionAuth>(credential)`, where the credential
+  value picks the scheme, and `call` requires an exact match for each
+  security middleware in the endpoint's stack.
 - The group prefix comes from `G::PREFIX`, so grouped endpoints get their
   full path without `Routes::of`. `Routes` stays for `nest`/`merge` prefixes.
 - `map_request`/`map_response` stay as the untyped escape hatch. Typed client
@@ -556,7 +562,13 @@ compression and timeouts. It never changes types or the spec.
    and nested routers no longer carry state scopes; each endpoint carries its
    own layers.)*
 7. **Security.** Schemes, decoding, `SecurityLayer`, try-in-order,
-   `Redacted`, cookies.
+   `Redacted`, cookies. *(done. Schemes are declared with a new required
+   `Middleware::Security` (`()` for none) rather than a `SecurityMiddleware`
+   subtrait, so `OpenAPI` and the client read them from every stack. Several
+   schemes give the layer a `one_of::Two`/`Three`/`Four` with the first
+   scheme the request carries. Unlike Effect, a failed scheme isn't retried
+   with the next: the layer sees one credential. `ApiKey::<N>::cookie(v)` is
+   the cookie helper.)*
 8. **OpenAPI.** Security schemes, middleware errors, snapshots.
 9. **Client.** `Client<T, Creds>`, `credential`, `Covers`, `G::PREFIX` paths.
 10. **Examples and docs.** `examples/middleware`; migrate

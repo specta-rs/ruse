@@ -18,6 +18,7 @@ multipart = ["dep:multer"]
 xml = ["dep:quick-xml"]
 
 [dependencies]
+base64.workspace = true
 bytes.workspace = true
 futures-channel.workspace = true
 futures-core.workspace = true

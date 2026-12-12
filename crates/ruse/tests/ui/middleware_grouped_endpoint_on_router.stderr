@@ -1,7 +1,7 @@
 error[E0308]: mismatched types
-  --> tests/ui/middleware_grouped_endpoint_on_router.rs:74:32
+  --> tests/ui/middleware_grouped_endpoint_on_router.rs:76:32
    |
-74 |     let _ = Router::new().with(PING.handle(ping));
+76 |     let _ = Router::new().with(PING.handle(ping));
    |                           ---- ^^^^^^^^^^^^^^^^^ expected `ErasedEndpoint`, found `Handled<Users>`
    |                           |
    |                           arguments to this method are incorrect
