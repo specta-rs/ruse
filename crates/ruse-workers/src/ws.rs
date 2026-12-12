@@ -10,7 +10,11 @@ use futures_core::Stream;
 use futures_sink::Sink;
 use futures_util::StreamExt;
 use ruse::ws::{CloseFrame, Message, OnUpgrade, SocketError};
-use worker::{WebSocket, WebSocketPair, WebsocketEvent, wasm_bindgen_futures::spawn_local};
+use worker::{
+    WebSocket, WebSocketPair, WebsocketEvent,
+    wasm_bindgen_futures::spawn_local,
+    web_sys::{self, BinaryType},
+};
 
 /// Runs the endpoint's socket handler if the router answered with an upgrade.
 ///
@@ -21,6 +25,10 @@ pub(crate) fn finish(response: &mut http::Response<ruse::Body>) -> worker::Resul
         return Ok(());
     };
     let WebSocketPair { client, server } = WebSocketPair::new()?;
+    // From compatibility date 2026-03-17 the runtime delivers binary frames as
+    // a `Blob` by default, which `MessageEvent::bytes` reads as empty. An
+    // `ArrayBuffer` can be copied out synchronously.
+    AsRef::<web_sys::WebSocket>::as_ref(&server).set_binary_type(BinaryType::Arraybuffer);
     server.accept()?;
 
     let (sender, incoming) = unbounded();
