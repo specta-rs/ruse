@@ -1,6 +1,7 @@
 # Ruse Plan: Middleware and Security
 
-**Status:** design approved, implementation in progress (see §6). This
+**Status:** implemented (see §6 for what each step became, including the
+places it deviated from this design). This
 replaces sections 4 and 5 of [PLAN-NEXT.md](./PLAN-NEXT.md).
 
 ## The problem
