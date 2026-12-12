@@ -1,4 +1,4 @@
-//! One test per rule in `PLAN.md`'s "Validation" section.
+//! One test per `Router::validate` rule (`ValidationErrorKind`).
 
 #![allow(dead_code)] // fields exist for their `specta` shape, not to be read
 

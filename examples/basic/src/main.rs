@@ -1,7 +1,8 @@
 //! A basic Ruse application.
 //!
-//! This is the reference for the MVP syntax in `PLAN.md`: every MVP feature
-//! appears here at least once. It compiles once the MVP is implemented.
+//! The reference for the core syntax: endpoints, request parts, typed
+//! responses and errors, handlers, the router and `OpenAPI`. Groups,
+//! middleware and the other features have their own examples.
 
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},

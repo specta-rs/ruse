@@ -421,3 +421,48 @@ async fn sse_keep_alive_needs_a_timer() {
         .unwrap();
     assert_eq!(body, "data: {\"n\":0}\n\n");
 }
+
+#[tokio::test]
+async fn a_websocket_upgrade_passes_through_middleware() {
+    struct Rooms;
+    impl ruse::GroupDef for Rooms {
+        const ID: &'static str = "rooms";
+        type Api = ();
+        type Middleware = (ruse::Provide<&'static str>,);
+    }
+
+    type GroupedChatApi =
+        Endpoint<Path<RoomPath>, (response::SwitchingProtocols<Chat>,), (), Rooms>;
+
+    let router = Router::new().group(ruse::Group::<Rooms>::new().state("greeting").with(
+        GroupedChatApi::get("chat", "/rooms/:room").handle(|req| async move {
+            let greeting: &'static str = req.provided.get::<&'static str, _>();
+            Ok(Responses::new(WebSocket::on_upgrade(
+                move |mut socket| async move {
+                    while let Some(Ok(ClientMessage::Say { text })) = socket.recv().await {
+                        let echo = format!("{greeting}: {text}");
+                        socket.send(ServerMessage { echo }).await.unwrap();
+                    }
+                },
+            )))
+        }),
+    ));
+
+    let mut response = router
+        .handle(request("GET", "/rooms/lobby", HANDSHAKE, Body::empty()))
+        .await;
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    let upgrade = response.extensions_mut().remove::<OnUpgrade>().unwrap();
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    upgrade
+        .run(Memory {
+            incoming: VecDeque::from([Message::Text(r#"{"type":"say","text":"hi"}"#.into())]),
+            sent: sent.clone(),
+        })
+        .await;
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [Message::Text(r#"{"echo":"greeting: hi"}"#.into())]
+    );
+}

@@ -61,9 +61,9 @@ impl ServerRequest {
 /// Layers are for behaviour only the server observes: tracing, logging,
 /// metrics and similar infrastructure. They never appear in an endpoint's
 /// type, the client or the `OpenAPI` document, and they cannot change what a
-/// handler receives or returns. That boundary is what `PLAN-MIDDLEWARE.md`
-/// calls the untyped server layer; typed middleware, which provides values or
-/// declares errors, is deferred.
+/// handler receives or returns. Middleware that provides values, declares
+/// errors or reads credentials is typed instead: see
+/// [`middleware`](crate::middleware).
 ///
 /// A layer receives the matched endpoint (or `None` for a `404`, `405` or
 /// fallback), the request metadata, and the rest of the pipeline as a boxed
