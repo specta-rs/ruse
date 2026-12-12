@@ -157,7 +157,7 @@ where
         let mut builder = http::Request::builder()
             .method(http_method(self.method()))
             .uri(uri);
-        for (name, value) in url::header_pairs(&args.headers) {
+        for (name, value) in url::header_pairs(&args.headers)? {
             let name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|error| RequestError::Encode(format!("invalid header name: {error}")))?;
             let value = HeaderValue::from_str(&value)

@@ -184,8 +184,11 @@ fn fields<T: Serialize>(value: &T) -> Result<Vec<(String, serde_json::Value)>, S
 }
 
 /// The typed headers as name/value pairs.
-pub(crate) fn header_pairs<T: Serialize>(value: &T) -> Vec<(String, String)> {
-    crate::codec::header_pairs(value)
+///
+/// A header value that can't be serialized is an error rather than a
+/// silently missing header.
+pub(crate) fn header_pairs<T: Serialize>(value: &T) -> Result<Vec<(String, String)>, String> {
+    crate::codec::try_header_pairs(value)
 }
 
 /// Appends a relative URL to `base_url`.

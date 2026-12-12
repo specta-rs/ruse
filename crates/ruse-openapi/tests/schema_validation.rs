@@ -74,9 +74,15 @@ fn a_byte_response_uses_its_content_type() {
             ["schema"]["type"],
         "string"
     );
+    let header = &document["paths"]["/file"]["get"]["responses"]["200"]["headers"]["cache-control"];
     assert_eq!(
-        document["paths"]["/file"]["get"]["responses"]["200"]["headers"]["cache-control"]["example"],
-        "public, max-age=60"
+        header["required"], true,
+        "a fixed header is always sent: {header}"
+    );
+    assert_eq!(
+        header["schema"],
+        serde_json::json!({"type": "string", "const": "public, max-age=60"}),
+        "the fixed value is part of the schema: {header}"
     );
 }
 

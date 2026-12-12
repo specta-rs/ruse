@@ -107,7 +107,17 @@ pub struct Docs {
 
 impl Docs {
     /// Creates a Swagger UI for `spec_url`, served at `path`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `path` contains a path parameter such as `/docs/:version`.
+    /// The UI's routes take no path input, so mounting them below a
+    /// parametrised path would build a route whose `:name` cannot be decoded.
     pub fn new(path: &'static str, spec_url: impl Into<String>) -> Self {
+        assert!(
+            !path.split('/').any(|segment| segment.starts_with(':')),
+            "the Swagger UI docs path must not contain path parameters (`:name`): {path}"
+        );
         Self {
             path,
             spec_url: spec_url.into(),

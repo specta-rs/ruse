@@ -196,10 +196,7 @@ fn plan_payload(payload: Option<ruse::PayloadMeta>) -> Result<Option<PayloadPlan
         BodyKind::WebSocket { .. } => return Err("WebSocket payloads aren't supported".into()),
         _ => return Err("this payload kind isn't supported".into()),
     }
-    let Some(media) = body.media().next() else {
-        return Err("the payload declares no media type".into());
-    };
-    let encoding = media_encoding(media).ok_or_else(|| unsupported_media(media))?;
+    let (media, encoding) = body_encoding(body)?;
     let value = match encoding {
         Encoding::Json | Encoding::Form => BodyValue::Structured(
             body.schema()
@@ -272,12 +269,47 @@ fn plan_media(body: BodyMeta) -> Result<Vec<(&'static str, Encoding)>, String> {
     if media.is_empty() {
         return Err("the body declares no media type".into());
     }
+    // A content type override hides the codec's own media types, but it only
+    // replaces the `Content-Type` header the response is sent with: the
+    // runtime still encodes with the body's first codec, and the Rust client
+    // decodes with it too, so the generated client lists one entry whose
+    // content type is the override and whose encoding is the codec's.
+    if body.is_overridden() {
+        let (media, encoding) = body_encoding(body)?;
+        return Ok(vec![(media.content_type(), encoding)]);
+    }
     let mut planned = Vec::with_capacity(media.len());
     for media in media {
         let encoding = media_encoding(media).ok_or_else(|| unsupported_media(media))?;
         planned.push((media.content_type(), encoding));
     }
     Ok(planned)
+}
+
+/// The media type a body's value is encoded with, and its encoding.
+///
+/// A declaration's content type override replaces the media type but not the
+/// codec: the runtime and the Rust client still encode and decode with the
+/// body's first codec. The encoding therefore comes from that codec's
+/// [`Format`], and the media type is only the `Content-Type` header.
+///
+/// The codec is read from [`BodyMeta::codec_media`], so a `Form` body keeps
+/// its form encoding under an override, and an `Xml` one stays unsupported.
+fn body_encoding(body: BodyMeta) -> Result<(MediaType, Encoding), String> {
+    let media = body
+        .media()
+        .next()
+        .ok_or_else(|| "the body declares no media type".to_owned())?;
+    let encoding = if body.is_overridden() {
+        let codec = body
+            .codec_media()
+            .next()
+            .ok_or_else(|| "the body declares no media type".to_owned())?;
+        media_encoding(codec).ok_or_else(|| unsupported_media(codec))?
+    } else {
+        media_encoding(media).ok_or_else(|| unsupported_media(media))?
+    };
+    Ok((media, encoding))
 }
 
 /// Maps a media type to the encoding the client understands.

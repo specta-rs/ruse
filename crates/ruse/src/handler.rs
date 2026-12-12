@@ -134,6 +134,7 @@ pub struct ErasedEndpoint {
     handler: Arc<dyn ErasedHandler>,
     decode_error: Option<DecodeErrorResponse>,
     uninterruptible: bool,
+    raw: bool,
     layers: Vec<Arc<dyn ServerLayer>>,
 }
 
@@ -169,6 +170,7 @@ impl ErasedEndpoint {
         handler: Arc<dyn ErasedHandler>,
         decode_error: Option<DecodeErrorResponse>,
         uninterruptible: bool,
+        raw: bool,
     ) -> Self {
         Self {
             method,
@@ -182,6 +184,7 @@ impl ErasedEndpoint {
             handler,
             decode_error,
             uninterruptible,
+            raw,
             layers: Vec::new(),
         }
     }
@@ -315,6 +318,17 @@ impl ErasedEndpoint {
         self.uninterruptible
     }
 
+    /// Whether the handler reads the body itself.
+    ///
+    /// Set by [`Endpoint::handle_raw`](crate::Endpoint::handle_raw) and
+    /// [`Endpoint::handle_raw_state`](crate::Endpoint::handle_raw_state),
+    /// which hand the body over undecoded. A raw endpoint never checks the
+    /// request's content type or body size, so it never answers `415` or
+    /// `413` itself.
+    pub const fn is_raw(&self) -> bool {
+        self.raw
+    }
+
     /// The name of the state type the handler needs, if any.
     ///
     /// This is the `S` of
@@ -435,6 +449,7 @@ impl fmt::Debug for ErasedEndpoint {
             .field("annotations", &self.annotations)
             .field("decode_error", &self.decode_error)
             .field("uninterruptible", &self.uninterruptible)
+            .field("raw", &self.raw)
             .finish_non_exhaustive()
     }
 }

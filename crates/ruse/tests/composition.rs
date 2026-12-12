@@ -720,3 +720,45 @@ async fn a_nested_handler_decodes_parameters_from_the_full_path() {
     assert_eq!(echo.org, "acme");
     assert_eq!(echo.id, 7);
 }
+
+// A builder call pushes an annotation, so a later one with the same key
+// replaces an earlier one for single-valued keys. `get_all` still exposes
+// every value in insertion order.
+#[test]
+fn a_later_annotation_replaces_an_earlier_one() {
+    let endpoint = Endpoint::<()>::get("ping", "/ping")
+        .annotate(Annotation::str::<Note>("endpoint first"))
+        .annotate(Annotation::str::<Note>("endpoint second"))
+        .handle(unit);
+    let group = Group::new("g")
+        .annotate(Annotation::str::<Note>("group first"))
+        .annotate(Annotation::str::<Note>("group second"))
+        .annotate_endpoints(Annotation::str::<Note>("default first"))
+        .annotate_endpoints(Annotation::str::<Note>("default second"))
+        .with(endpoint);
+    let router = Router::new()
+        .annotate(Annotation::str::<Note>("router first"))
+        .annotate(Annotation::str::<Note>("router second"))
+        .group(group);
+
+    let text = |annotation: Option<Annotation>| annotation.and_then(Annotation::as_str);
+
+    assert_eq!(
+        text(router.annotations().get::<Note>()),
+        Some("router second")
+    );
+    let endpoint = &router.endpoints()[0];
+    assert_eq!(
+        text(endpoint.group().unwrap().annotations().get::<Note>()),
+        Some("group second")
+    );
+    assert_eq!(text(endpoint.annotation::<Note>()), Some("endpoint second"));
+    assert_eq!(notes(endpoint), ["default second", "endpoint second"]);
+
+    let all = endpoint
+        .annotations()
+        .get_all::<Note>()
+        .filter_map(Annotation::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(all, ["endpoint first", "endpoint second"]);
+}

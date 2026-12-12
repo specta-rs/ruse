@@ -225,7 +225,10 @@ export const urls = {
   ["health"]: () => __ruseUrl("/health"),
   ["ping"]: () => __ruseUrl("/ping"),
   ["raw"]: () => __ruseUrl("/raw"),
+  ["urlEncodedJson"]: () => __ruseUrl("/url-encoded-json"),
+  ["vendored"]: () => __ruseUrl("/vendored"),
   ["version"]: () => __ruseUrl("/version"),
+  ["xmlJson"]: () => __ruseUrl("/xml-json"),
   ["admin"]: {
     ["stats"]: () => __ruseUrl("/admin/stats"),
   },
@@ -369,6 +372,88 @@ export function createClient(options: {
       }
       throw new globalThis.Error("unreachable");
     },
+    /** `POST /url-encoded-json` (`urlEncodedJson`). */
+    ["urlEncodedJson"]: async (args: { payload: CreateUser; init?: globalThis.RequestInit }) => {
+      const __init = args.init;
+      const __headers = __ruseHeaders(__globalHeaders(), __init?.headers);
+      const __body = JSON.stringify(args.payload);
+      if (!__headers.has("content-type")) __headers.set("content-type", "application/x-www-form-urlencoded");
+      const __url = __ruseUrl("/url-encoded-json");
+      const __response = await __fetch(__base + __url, {
+        ...__init,
+        method: "POST",
+        headers: __headers,
+        body: __body,
+      });
+      switch (__response.status) {
+        case 200: {
+          return {
+            ok: true as const,
+            status: 200 as const,
+            value: (await __response.json()) as Health,
+            response: __response,
+          };
+        }
+        case 400: {
+          return {
+            ok: false as const,
+            status: 400 as const,
+            error: (await __response.json()) as DecodeError,
+            response: __response,
+          };
+        }
+        default: {
+          return {
+            ok: false as const,
+            status: __response.status,
+            error: (await __response.text()) as unknown,
+            response: __response,
+          };
+        }
+      }
+      throw new globalThis.Error("unreachable");
+    },
+    /** `POST /vendored` (`vendored`). */
+    ["vendored"]: async (args: { payload: CreateUser; init?: globalThis.RequestInit }) => {
+      const __init = args.init;
+      const __headers = __ruseHeaders(__globalHeaders(), __init?.headers);
+      const __body = JSON.stringify(args.payload);
+      if (!__headers.has("content-type")) __headers.set("content-type", "application/vnd.api+json");
+      const __url = __ruseUrl("/vendored");
+      const __response = await __fetch(__base + __url, {
+        ...__init,
+        method: "POST",
+        headers: __headers,
+        body: __body,
+      });
+      switch (__response.status) {
+        case 200: {
+          return {
+            ok: true as const,
+            status: 200 as const,
+            value: (await __response.json()) as Health,
+            response: __response,
+          };
+        }
+        case 400: {
+          return {
+            ok: false as const,
+            status: 400 as const,
+            error: (await __response.json()) as DecodeError,
+            response: __response,
+          };
+        }
+        default: {
+          return {
+            ok: false as const,
+            status: __response.status,
+            error: (await __response.text()) as unknown,
+            response: __response,
+          };
+        }
+      }
+      throw new globalThis.Error("unreachable");
+    },
     /** `GET /version` (`version`). */
     ["version"]: async (init?: globalThis.RequestInit) => {
       const __init = init;
@@ -378,6 +463,47 @@ export function createClient(options: {
         ...__init,
         method: "GET",
         headers: __headers,
+      });
+      switch (__response.status) {
+        case 200: {
+          return {
+            ok: true as const,
+            status: 200 as const,
+            value: (await __response.json()) as Health,
+            response: __response,
+          };
+        }
+        case 400: {
+          return {
+            ok: false as const,
+            status: 400 as const,
+            error: (await __response.json()) as DecodeError,
+            response: __response,
+          };
+        }
+        default: {
+          return {
+            ok: false as const,
+            status: __response.status,
+            error: (await __response.text()) as unknown,
+            response: __response,
+          };
+        }
+      }
+      throw new globalThis.Error("unreachable");
+    },
+    /** `POST /xml-json` (`xmlJson`). */
+    ["xmlJson"]: async (args: { payload: CreateUser; init?: globalThis.RequestInit }) => {
+      const __init = args.init;
+      const __headers = __ruseHeaders(__globalHeaders(), __init?.headers);
+      const __body = JSON.stringify(args.payload);
+      if (!__headers.has("content-type")) __headers.set("content-type", "application/xml");
+      const __url = __ruseUrl("/xml-json");
+      const __response = await __fetch(__base + __url, {
+        ...__init,
+        method: "POST",
+        headers: __headers,
+        body: __body,
       });
       switch (__response.status) {
         case 200: {

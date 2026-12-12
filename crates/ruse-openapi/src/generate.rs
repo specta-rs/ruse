@@ -1,6 +1,6 @@
 //! Turning a router into an `OpenAPI` document.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use ruse::{
     Annotation, Annotations, BodyKind, BodyMeta, DecodeErrorResponse, ErasedEndpoint, Format,
@@ -61,10 +61,15 @@ impl Info {
 /// Every status, header, content type and schema comes from the endpoint
 /// definitions, so the document cannot drift from what the router serves.
 ///
-/// The router's own annotations fill `info`, `servers` and `externalDocs`,
-/// add extra components and can override or transform the result. Annotations
-/// on an endpoint, and the endpoint defaults of a group, merged router or
-/// nested router, document that operation.
+/// The top router's annotations fill `info`, `servers` and
+/// `externalDocs`, and can override or transform the result. Annotations on an
+/// endpoint, and the endpoint defaults of a group, merged router or nested
+/// router, document that operation. The one exception is
+/// [`OpenAPI::AdditionalSchemas`](crate::OpenAPI::AdditionalSchemas), which is
+/// additive: every merged or nested router's list is collected too. The other
+/// document metadata annotations on a merged or nested router stay scoped to
+/// that router's endpoints, or are ignored when they have no endpoint meaning,
+/// and never replace the top router's document fields.
 ///
 /// Endpoints annotated [`OpenAPI::Exclude(true)`](crate::OpenAPI) are left out, but
 /// are still validated and routed. Their types are not collected either, so an
@@ -87,16 +92,13 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     router.validate()?;
 
     let router_annotations = router.annotations();
-    let additional = router_annotations
-        .get::<keys::AdditionalSchemas>()
-        .and_then(Annotation::as_schemas)
-        .unwrap_or(&[]);
+    let additional = additional_schemas(router);
 
     let mut types = Types::default();
     for endpoint in included_endpoints(router) {
         register_types(endpoint, &mut types);
     }
-    for schema in additional {
+    for schema in &additional {
         schema.register(&mut types);
     }
 
@@ -121,7 +123,7 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     // Extra components are roots of their own: neither `paths` nor another
     // root has to reference them for them to stay in the document.
     let mut additional_roots = BTreeSet::new();
-    for schema in additional {
+    for schema in &additional {
         let name = schema::component_for(*schema, &types, Phase::Serialize).ok_or_else(|| {
             Error::UnsupportedType {
                 message: String::from(
@@ -577,6 +579,36 @@ fn included_endpoints(router: &Router) -> impl Iterator<Item = &ErasedEndpoint> 
         .filter(|endpoint| !is_excluded(endpoint))
 }
 
+/// Every additional schema the document needs, deduplicated by type.
+///
+/// `AdditionalSchemas` is additive, unlike the document metadata annotations:
+/// the top router's list and every merged or nested router scope contribute
+/// theirs. A schema reached through several routers is registered once, by
+/// its [`TypeId`](std::any::TypeId). Only included endpoints are visited, so
+/// an excluded endpoint still cannot affect the document.
+fn additional_schemas(router: &Router) -> Vec<Schema> {
+    let mut seen = HashSet::new();
+    let mut schemas = Vec::new();
+    let mut collect = |annotations: Annotations| {
+        for annotation in annotations.get_all::<keys::AdditionalSchemas>() {
+            for schema in annotation.as_schemas().unwrap_or(&[]) {
+                if seen.insert(schema.type_id()) {
+                    schemas.push(*schema);
+                }
+            }
+        }
+    };
+
+    collect(router.annotations());
+    for endpoint in included_endpoints(router) {
+        for scope in endpoint.annotation_scopes() {
+            collect(scope);
+        }
+    }
+
+    schemas
+}
+
 /// The definition keys `specta-serde` produced for a type split by wire
 /// direction, mapped to the key it split from.
 ///
@@ -937,9 +969,12 @@ fn responses(
     let payload = endpoint.input().payload();
     // Mirror the runtime: `match_media` picks a body for every request when
     // one of them accepts any content type, and a buffered body always has a
-    // limit.
-    let unsupported = payload.is_some_and(|payload| !payload.bodies().any(accepts_anything));
-    let too_large = payload.is_some_and(|payload| can_exceed_limit(&payload));
+    // limit. A raw handler reads the body itself, so the runtime checks
+    // neither and the document must not promise either response.
+    let raw = endpoint.is_raw();
+    let unsupported =
+        !raw && payload.is_some_and(|payload| !payload.bodies().any(accepts_anything));
+    let too_large = !raw && payload.is_some_and(|payload| can_exceed_limit(&payload));
     let websocket = endpoint
         .responses()
         .iter()
@@ -1009,7 +1044,7 @@ fn responses(
                 || json!({"description": format!("The request body is not {accepted}.")}),
             );
         }
-        if can_exceed_limit(&payload) {
+        if too_large {
             responses.entry("413".into()).or_insert_with(
                 || json!({"description": "The request body is larger than its limit."}),
             );
@@ -1053,11 +1088,14 @@ fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {
     for (name, value) in meta.static_headers() {
         let name = name.to_ascii_lowercase();
         if !header_map.contains_key(&name) {
+            // A fixed header is sent on every such response, including when
+            // the typed headers are absent, so it is required and its only
+            // possible value is part of the schema.
             header_map.insert(
                 name,
                 json!({
-                    "schema": {"type": "string"},
-                    "example": value,
+                    "required": true,
+                    "schema": {"type": "string", "const": value},
                 }),
             );
         }

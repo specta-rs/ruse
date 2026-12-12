@@ -101,6 +101,9 @@ impl Group {
     /// description. They aren't copied onto the group's endpoints; use
     /// [`annotate_endpoints`](Group::annotate_endpoints) for a default that
     /// applies to every endpoint.
+    ///
+    /// A later annotation with the same key replaces an earlier one for
+    /// single-valued keys.
     #[must_use]
     pub fn annotate(mut self, annotation: Annotation) -> Self {
         self.annotations = self.annotations.push(annotation);
@@ -111,7 +114,9 @@ impl Group {
     ///
     /// A group default is less specific than an endpoint's own annotation:
     /// [`ErasedEndpoint::annotation`](crate::ErasedEndpoint::annotation)
-    /// resolves the endpoint's value first and only then the group's.
+    /// resolves the endpoint's value first and only then the group's. A later
+    /// annotation with the same key replaces an earlier one for single-valued
+    /// keys.
     #[must_use]
     pub fn annotate_endpoints(mut self, annotation: Annotation) -> Self {
         self.defaults = self.defaults.push(annotation);

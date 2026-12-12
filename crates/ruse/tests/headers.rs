@@ -1,9 +1,11 @@
 //! Typed header lists: one line joined with `, ` and repeated lines both
 //! decode into every element, and an empty list omits its header.
 
+use http::HeaderValue;
 use ruse::{
     Endpoint, Headers, NoPayload, ReplyOf, RequestOf, Responses, Router, Text, WithHeaders,
-    client::Args, response,
+    client::{Args, ClientError},
+    response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -113,4 +115,121 @@ async fn an_empty_header_list_has_no_elements() {
         .take::<WithHeaders<String, Tags>, 0>()
         .unwrap();
     assert_eq!(decoded.tags, Vec::<String>::new());
+}
+
+// -- only the declared headers -------------------------------------------------
+//
+// A typed headers struct decodes the headers it declares, not every header the
+// request or response carries. `deny_unknown_fields` makes the difference
+// visible: `content-type`, `content-length` and other transport headers are
+// not fields of `StrictHeaders`.
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+struct StrictHeaders {
+    #[serde(rename = "x-token")]
+    token: String,
+}
+
+type StrictRequestApi = Endpoint<Headers<StrictHeaders>, response::Ok<Text>>;
+const STRICT_REQUEST: StrictRequestApi = Endpoint::get("strictRequest", "/strict-request");
+
+async fn strict_request(req: RequestOf<StrictRequestApi>) -> ReplyOf<StrictRequestApi> {
+    Ok(Responses::new(req.headers.token.clone()))
+}
+
+#[tokio::test]
+async fn a_request_decodes_only_its_declared_headers() {
+    let client = ruse::test::client(Router::new().with(STRICT_REQUEST.handle(strict_request)))
+        .map_request(|mut request| {
+            request.headers_mut().insert(
+                http::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            request
+        });
+    let token = STRICT_REQUEST
+        .call(
+            &client,
+            Args::new(
+                (),
+                (),
+                StrictHeaders {
+                    token: "secret".to_owned(),
+                },
+                NoPayload,
+            ),
+        )
+        .await
+        .unwrap()
+        .take::<String, 0>()
+        .unwrap();
+    assert_eq!(token, "secret");
+}
+
+type StrictResponseApi = Endpoint<(), response::Ok<Text, StrictHeaders>>;
+const STRICT_RESPONSE: StrictResponseApi = Endpoint::get("strictResponse", "/strict-response");
+
+async fn strict_response(_: RequestOf<StrictResponseApi>) -> ReplyOf<StrictResponseApi> {
+    Ok(Responses::new(WithHeaders(
+        "ok".to_owned(),
+        StrictHeaders {
+            token: "secret".to_owned(),
+        },
+    )))
+}
+
+#[tokio::test]
+async fn a_response_decodes_only_its_declared_headers() {
+    let client = ruse::test::client(Router::new().with(STRICT_RESPONSE.handle(strict_response)));
+    let WithHeaders(_, decoded) = STRICT_RESPONSE
+        .call(&client, Args::default())
+        .await
+        .unwrap()
+        .take::<WithHeaders<String, StrictHeaders>, 0>()
+        .unwrap();
+    assert_eq!(decoded.token, "secret");
+}
+
+// -- non-UTF-8 header values ---------------------------------------------------
+//
+// A declared header whose value isn't UTF-8 can't be decoded, so it's a
+// `ClientError::Decode` rather than an empty string. A header the declaration
+// doesn't read is ignored, so a binary transport header doesn't fail the call.
+
+#[tokio::test]
+async fn a_non_utf8_declared_header_is_a_decode_error() {
+    let client = ruse::test::client(Router::new().with(TAGS_RESPONSE.handle(tags_response)))
+        .map_response(|mut response| {
+            response
+                .headers_mut()
+                .insert("x-tag", HeaderValue::from_bytes(b"\xff").unwrap());
+            response
+        });
+    let error = TAGS_RESPONSE
+        .call(&client, Args::default())
+        .await
+        .unwrap_err();
+    let ClientError::Decode(message) = error else {
+        panic!("expected a decode error, got {error:?}");
+    };
+    assert!(message.contains("not valid UTF-8"), "{message}");
+}
+
+#[tokio::test]
+async fn an_undeclared_non_utf8_header_is_ignored() {
+    let client = ruse::test::client(Router::new().with(TAGS_RESPONSE.handle(tags_response)))
+        .map_response(|mut response| {
+            response
+                .headers_mut()
+                .insert("x-binary", HeaderValue::from_bytes(b"\xff").unwrap());
+            response
+        });
+    let WithHeaders(_, decoded) = TAGS_RESPONSE
+        .call(&client, Args::default())
+        .await
+        .unwrap()
+        .take::<WithHeaders<String, Tags>, 0>()
+        .unwrap();
+    assert_eq!(decoded.tags, ["a".to_owned(), "b".to_owned()]);
 }

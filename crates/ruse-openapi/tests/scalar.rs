@@ -133,3 +133,9 @@ async fn the_docs_endpoints_are_left_out_of_the_spec() {
     let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
     assert_eq!(spec.as_value()["paths"], serde_json::json!({}));
 }
+
+#[test]
+#[should_panic(expected = "must not contain path parameters")]
+fn a_docs_path_with_a_path_parameter_is_rejected() {
+    let _ = ruse_openapi::scalar::Docs::new("/docs/:version", "/openapi.json");
+}

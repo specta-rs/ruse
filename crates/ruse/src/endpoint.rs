@@ -182,6 +182,13 @@ where
     }
 
     /// Attaches an annotation to the endpoint.
+    ///
+    /// A later annotation with the same key replaces an earlier one for
+    /// single-valued keys; read it with
+    /// [`Annotations::get`](crate::Annotations::get). List-valued consumers
+    /// read every annotation with
+    /// [`Annotations::get_all`](crate::Annotations::get_all), in insertion
+    /// order.
     #[must_use]
     pub const fn annotate(mut self, annotation: Annotation) -> Self {
         self.annotations = self.annotations.push(annotation);
@@ -343,6 +350,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
             }),
             self.decode_error,
             self.uninterruptible,
+            false,
         )
     }
 
@@ -399,6 +407,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
             }),
             self.decode_error,
             self.uninterruptible,
+            false,
         )
     }
 
@@ -449,6 +458,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
             }),
             self.decode_error,
             self.uninterruptible,
+            true,
         )
     }
 
@@ -491,6 +501,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
             }),
             self.decode_error,
             self.uninterruptible,
+            true,
         )
     }
 

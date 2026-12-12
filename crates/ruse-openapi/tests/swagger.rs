@@ -172,3 +172,9 @@ async fn serves_the_page_with_the_cdn_assets() {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }
+
+#[test]
+#[should_panic(expected = "must not contain path parameters")]
+fn a_docs_path_with_a_path_parameter_is_rejected() {
+    let _ = ruse_openapi::swagger::Docs::new("/docs/:version", "/openapi.json");
+}

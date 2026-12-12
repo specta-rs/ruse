@@ -424,14 +424,15 @@ async fn unknown_path_is_404() {
 async fn wrong_method_is_405_with_allow() {
     let reply = send(&router(), "PUT", "/users", &[], &[]).await;
     assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(reply.headers.get("allow").unwrap(), "GET, POST");
+    // `HEAD` is allowed wherever `GET` is, even without a `HEAD` endpoint.
+    assert_eq!(reply.headers.get("allow").unwrap(), "GET, HEAD, POST");
 }
 
 #[tokio::test]
 async fn wrong_method_on_param_route_lists_its_methods() {
     let reply = send(&router(), "POST", "/users/1", &[], &[]).await;
     assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(reply.headers.get("allow").unwrap(), "GET, DELETE");
+    assert_eq!(reply.headers.get("allow").unwrap(), "GET, HEAD, DELETE");
 }
 
 #[tokio::test]
@@ -1070,6 +1071,117 @@ async fn a_head_response_has_no_body() {
         "application/json"
     );
     assert!(reply.headers.get("content-length").is_none());
+}
+
+// Regression: a `HEAD` request for a path with no `HEAD` endpoint answered
+// `405`. RFC 9110 §9.3.2 lets the `GET` endpoint serve it; the response keeps
+// the status and headers and loses its body.
+#[tokio::test]
+async fn an_implicit_head_is_served_by_the_get_route() {
+    let router = router();
+
+    let reply = send(&router, "HEAD", "/users/42", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.is_empty(), "HEAD response carried a body");
+    assert_eq!(
+        reply.headers.get("content-type").unwrap(),
+        "application/json"
+    );
+    assert!(reply.headers.get("content-length").is_none());
+
+    // The `GET` handler's error status is kept too, with its body stripped.
+    let reply = send(&router, "HEAD", "/users/0", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert!(reply.body.is_empty(), "HEAD response carried a body");
+
+    let reply = send(&router, "HEAD", "/nope", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_explicit_head_route_wins_over_the_get_route() {
+    let router = Router::new()
+        .with(Endpoint::<(), (response::Ok<Health>,)>::get("bothGet", "/both").handle(head))
+        .with(Endpoint::<()>::head("bothHead", "/both").handle(noop));
+
+    let reply = send(&router, "GET", "/both", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(!reply.body.is_empty(), "the GET response has a body");
+
+    // The explicit handler answers with its own status, not the `GET` one.
+    let reply = send(&router, "HEAD", "/both", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    assert_eq!(reply.body, Vec::<u8>::new());
+}
+
+#[tokio::test]
+async fn head_is_not_allowed_where_no_get_is() {
+    let reply = send(&router(), "HEAD", "/protected", &[], &[]).await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.headers.get("allow").unwrap(), "POST");
+}
+
+// Layers and uninterruptible endpoints take the same path as an explicit
+// `GET` match, so an implicit `HEAD` reaches them too.
+#[tokio::test]
+async fn an_implicit_head_runs_layers_and_the_spawner() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    struct Record(Arc<AtomicUsize>);
+
+    impl ruse::ServerLayer for Record {
+        fn wrap(
+            &self,
+            endpoint: Option<&ruse::ErasedEndpoint>,
+            _request: &ruse::ServerRequest,
+            next: ruse::ServerFuture,
+        ) -> ruse::ServerFuture {
+            if endpoint.is_some_and(|endpoint| endpoint.id() == "layered") {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+            next
+        }
+    }
+
+    let layers = Arc::new(AtomicUsize::new(0));
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&spawns);
+    let spawner = ruse::Spawner::new(move |future: Pin<Box<dyn Future<Output = ()> + Send>>| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        tokio::spawn(future);
+    });
+
+    let router = Router::new()
+        .with(
+            Endpoint::<(), (response::Ok<Health>,)>::get("layered", "/layered")
+                .uninterruptible()
+                .handle(head),
+        )
+        .layer(Record(Arc::clone(&layers)));
+
+    let mut request = HttpRequest::builder()
+        .method("HEAD")
+        .uri("/layered")
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(spawner);
+    let response = router.handle(request).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(layers.load(Ordering::SeqCst), 1);
+    assert_eq!(spawns.load(Ordering::SeqCst), 1);
+    let (_, body) = response.into_parts();
+    assert!(
+        body.collect().await.unwrap().is_empty(),
+        "HEAD response carried a body"
+    );
 }
 
 // Regression: `Annotations::push` wrote past its fixed array, which was an

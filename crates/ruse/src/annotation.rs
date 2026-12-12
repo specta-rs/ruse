@@ -284,9 +284,12 @@ impl Annotation {
 
 /// A fixed-capacity list of [`Annotation`]s.
 ///
-/// Annotations are looked up by marker type. Pushing beyond the fixed
-/// capacity of 16 panics, with a message naming the limit: at compile time
-/// for a `const` endpoint, and at runtime otherwise.
+/// Annotations are looked up by marker type. A single-valued lookup
+/// ([`Annotations::get`]) reads the last annotation with that key, so pushing
+/// one again replaces it; [`Annotations::get_all`] keeps every value in
+/// insertion order. Pushing beyond the fixed capacity of 16 panics, with a
+/// message naming the limit: at compile time for a `const` endpoint, and at
+/// runtime otherwise.
 #[derive(Clone, Copy)]
 pub struct Annotations {
     items: [Option<Annotation>; CAPACITY],
@@ -322,11 +325,13 @@ impl Annotations {
 
     /// Reads the annotation for the marker type `K`, if any.
     ///
-    /// If a key was pushed several times, this is the first one. Use
-    /// [`Annotations::get_all`] to read every value, which is what a
-    /// list-valued consumer such as an exporter does.
+    /// If a key was pushed several times, this is the last one: like the
+    /// builder calls that push them, a later annotation replaces an earlier
+    /// one for a single-valued key. Use [`Annotations::get_all`] to read
+    /// every value in insertion order, which is what a list-valued consumer
+    /// such as an exporter does.
     pub fn get<K: 'static>(&self) -> Option<Annotation> {
-        self.get_all::<K>().next()
+        self.get_all::<K>().last()
     }
 
     /// Iterates over every annotation for the marker type `K`, in insertion

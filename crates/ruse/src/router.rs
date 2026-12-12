@@ -164,6 +164,9 @@ impl Router {
     /// so they aren't copied onto its endpoints. They become a merged scope
     /// on every endpoint when this router is merged or nested into another
     /// one.
+    ///
+    /// A later annotation with the same key replaces an earlier one for
+    /// single-valued keys.
     #[must_use]
     pub fn annotate(mut self, annotation: Annotation) -> Self {
         self.annotations = self.annotations.push(annotation);
@@ -306,6 +309,12 @@ impl Router {
     /// which RFC 9110 §9.3.2 requires. Neither a `Content-Length` nor the
     /// body is invented for it.
     ///
+    /// A `HEAD` request for a path whose only route is a `GET` is served by
+    /// that `GET` endpoint, again as RFC 9110 §9.3.2 allows; an explicit
+    /// `HEAD` endpoint on the same path wins. This implicit route doesn't
+    /// appear in `OpenAPI`. A `405` lists `HEAD` in its `Allow` wherever a
+    /// `GET` is allowed.
+    ///
     /// [Layers](Self::layer) wrap the matched endpoint, or the `404`, `405`
     /// or fallback response. An
     /// [uninterruptible](crate::Endpoint::uninterruptible) endpoint is run
@@ -321,6 +330,10 @@ impl Router {
         let spawner = parts.extensions.get::<Spawner>().cloned();
 
         let mut matched = None;
+        // A `HEAD` request with no explicit `HEAD` endpoint is served by the
+        // matching `GET` one, as RFC 9110 §9.3.2 allows. An explicit `HEAD`
+        // endpoint found later ends the scan and wins.
+        let mut implicit_head = None;
         let mut allowed = Vec::new();
         for endpoint in &self.endpoints {
             let Some(params) = match_path(endpoint.path(), path) else {
@@ -330,12 +343,21 @@ impl Router {
                 matched = Some((endpoint, params));
                 break;
             }
-            if !allowed.contains(&endpoint.method()) {
+            if method == Some(Method::Head)
+                && endpoint.method() == Method::Get
+                && implicit_head.is_none()
+            {
+                implicit_head = Some((endpoint, params));
+            } else if !allowed.contains(&endpoint.method()) {
                 allowed.push(endpoint.method());
+            }
+            // `HEAD` is allowed wherever `GET` is, implicitly or explicitly.
+            if endpoint.method() == Method::Get && !allowed.contains(&Method::Head) {
+                allowed.push(Method::Head);
             }
         }
 
-        if let Some((endpoint, params)) = matched {
+        if let Some((endpoint, params)) = matched.or(implicit_head) {
             // Only a layered request pays for the metadata copy.
             let metadata = (!endpoint.layers().is_empty()).then(|| ServerRequest::new(&parts));
             let raw = Incoming {

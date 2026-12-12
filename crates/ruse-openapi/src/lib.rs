@@ -21,7 +21,9 @@
 //! ([`Router::annotate`](ruse::Router::annotate)) fill the document's
 //! `info`, `servers` and `externalDocs`, add unused components and can
 //! [`Override`](OpenAPI::Override) or [`Transform`](OpenAPI::Transform) any
-//! part of the output.
+//! part of the output. Only the top router's annotations reach the document
+//! metadata, except [`AdditionalSchemas`](OpenAPI::AdditionalSchemas), whose
+//! lists are additive across merged and nested routers.
 //!
 //! # Scalar UI
 //!

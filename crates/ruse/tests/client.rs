@@ -69,6 +69,20 @@ struct Tags {
     tags: Vec<String>,
 }
 
+/// A header value whose serializer fails, so the client has something to
+/// report instead of silently dropping the header.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+struct FailingHeaders {
+    #[serde(rename = "x-bad")]
+    value: String,
+}
+
+impl Serialize for FailingHeaders {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("this header cannot be encoded"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 struct MyBadRequest {
     reason: String,
@@ -163,6 +177,9 @@ const NO_CONTENT_DEFAULT: NoContentDefaultApi =
 
 type TagsResponseApi = Endpoint<(), response::Ok<Text, Tags>>;
 const TAGS_RESPONSE: TagsResponseApi = Endpoint::get("tagsResponse", "/tags-response");
+
+type FailingHeadersApi = Endpoint<Headers<FailingHeaders>, response::Ok<Text>>;
+const FAILING_HEADERS: FailingHeadersApi = Endpoint::get("failingHeaders", "/failing-headers");
 
 type DeclaredBadRequestApi =
     Endpoint<Json<Health>, response::Ok<Health>, response::Of<MyBadRequest>>;
@@ -310,6 +327,10 @@ async fn tags_response(_: RequestOf<TagsResponseApi>) -> ReplyOf<TagsResponseApi
             tags: vec!["a".to_owned(), "b".to_owned()],
         },
     )))
+}
+
+async fn failing_headers(req: RequestOf<FailingHeadersApi>) -> ReplyOf<FailingHeadersApi> {
+    Ok(Responses::new(req.headers.value))
 }
 
 async fn declared_bad_request(
@@ -1010,6 +1031,29 @@ fn dot_path_segments_are_percent_encoded() {
         ),
         "/names/a.b"
     );
+}
+
+#[tokio::test]
+async fn a_header_that_cannot_be_serialized_is_an_encode_error() {
+    let client = ruse::test::client(Router::new().with(FAILING_HEADERS.handle(failing_headers)));
+    let error = FAILING_HEADERS
+        .call(
+            &client,
+            ruse::client::Args::new(
+                (),
+                (),
+                FailingHeaders {
+                    value: "value".to_owned(),
+                },
+                NoPayload,
+            ),
+        )
+        .await
+        .unwrap_err();
+    let ClientError::Encode(message) = error else {
+        panic!("expected an encoding error, got {error:?}");
+    };
+    assert!(message.contains("cannot be encoded"), "{message}");
 }
 
 #[test]

@@ -55,9 +55,15 @@ be skipped.
   `Router::handle` takes any `http_body::Body` and returns `Response<Body>`.
 - [x] `HEAD` responses keep their status and headers but `Router::handle`
   drops the body, as RFC 9110 requires; a `Content-Length` is kept only if
-  an encoder set one. Typed request headers decode a list from one
-  comma-separated line or several lines, and a non-UTF-8 value is a `400`
-  `headers` decode error.
+  an encoder set one. A `HEAD` request with no explicit `HEAD` endpoint is
+  served by the matching `GET` endpoint, which an explicit `HEAD` endpoint
+  overrides, and a `405` lists `HEAD` in `Allow` wherever `GET` is allowed.
+  The implicit route is not documented in OpenAPI. Typed request headers
+  decode a list from one comma-separated line or several lines, and a
+  non-UTF-8 value is a `400` `headers` decode error.
+- [x] A response's fixed headers (`Response::new().header(..)`) are validated
+  with the router, so a name or value `http` rejects is a `ValidationError`
+  instead of being silently dropped at serve time.
 - [x] `Sse<T, E>`: items are `T`, `Event<T>` or `Result<_, E>`; a failure is a
   final `ruse/failure` event. Streams are rejected in errors and on `HEAD`.
 - [x] WebSockets: `response::SwitchingProtocols<WebSocket<In, Out, C = Json>>`,
@@ -68,7 +74,8 @@ be skipped.
 - [x] OpenAPI: one content entry per media type, binary schemas for bytes and
   files, `x-ruse-stream` for SSE and byte streams, `x-ruse-websocket` on `101`,
   `413` only when a payload has a size limit, `415` only when the payload
-  constrains its media type, and `426`.
+  constrains its media type, and `426`. A `handle_raw` endpoint gets neither
+  `413` nor `415`, because it reads the body itself.
 - [x] `OneOf<(A, B, ..)>`: payloads of different types and encodings in one
   endpoint. The content type picks one and the handler gets a positional
   enum (`one_of::Two`, `Three`, `Four`). Alternatives can't share a content
@@ -81,7 +88,8 @@ be skipped.
 - [x] Escape hatches:
   - `req.raw()` returns the request's `http::request::Parts`;
   - `.handle_raw(f)` hands the handler a `RawRequest<In>` whose `body` is the
-    undecoded `ruse::Body`, with no content-type check or `415`;
+    undecoded `ruse::Body`, with no content-type check or `415`; its OpenAPI
+    operation documents the declared payload but never `413` or `415`;
   - `Responses::raw(..)` and `Errors::raw(..)` take an `http::Response<Body>`
     for redirects and other responses the schema doesn't describe;
   - `ResponseExt` adds extra headers and `Set-Cookie` to either union, on
@@ -140,7 +148,9 @@ be skipped.
   endpoint. A router's own annotations describe the router/document and are
   not copied to its endpoints; they become a merged scope when it's merged or
   nested. `ErasedEndpoint::annotation::<K>()` resolves a key and
-  `annotation_scopes()` lists every scope.
+  `annotation_scopes()` lists every scope. A later annotation with the same
+  key replaces an earlier one for single-valued keys, while `get_all` keeps
+  every value in insertion order for list-valued consumers such as tags.
 - [x] `Router::fallback(handler)`: answers unmatched paths instead of the
   `404` (`405` is unchanged) and stays out of OpenAPI. A nested router's
   fallback applies under its prefix, a merged one at its root, and the
@@ -202,8 +212,12 @@ Deferred with §4; see [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
 - [x] Router-level annotations fill the document: `Description` and
   `Summary` (`info`), `License`, `Servers`, `ExternalDocs` and
   `AdditionalSchemas` (extra components for types no endpoint references).
-  `Info` keeps the title and version. Merged or nested routers contribute
-  these only as endpoint defaults.
+  `Info` keeps the title and version. Only the top router's `Description`,
+  `Summary`, `License`, `Servers`, `ExternalDocs`, document `Override` and
+  `Transform` reach the document; on a merged or nested router they stay
+  endpoint defaults (or have no effect). `AdditionalSchemas` is the exception:
+  its lists are additive across every merged and nested scope, deduplicated by
+  schema identity.
   - `ExternalDocs` also applies to a group's tag and an endpoint's
     operation; a group `Description` is its tag description.
   - `Servers` and `AdditionalSchemas` borrow a `'static` list instead of
@@ -225,9 +239,12 @@ Deferred with §4; see [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
   differ becomes `<name>_Serialize` / `<name>_Deserialize` when both
   directions use it; a type used in one direction keeps its plain component
   name.
-- [x] Scalar, with bundled and CDN modes and themes.
+- [x] Scalar, with bundled and CDN modes and themes. `Docs::new` rejects a
+  docs path containing `:parameters`, which would mount a route with no path
+  input.
 - [x] Swagger UI, with bundled and CDN modes, a syntax-highlighting theme and
   Swagger's own configuration; the CDN assets are pinned and SHA-384 checked.
+  Its `Docs::new` rejects a docs path containing `:parameters` too.
 
 ## 7. Client and testing
 - [x] `ruse::client` is platform-agnostic: a `Transport` returns an
@@ -251,6 +268,13 @@ Deferred with §4; see [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
 - [x] `ruse::test::client(router)`: a typed in-memory client that panics on
   an invalid router. `Responses` and `Errors` gain
   `get/take/is::<T, _>()` for their declared types.
+- [x] Typed headers decode only the names the declaration has fields for, on
+  both the client's response and the server's request, so a
+  `#[serde(deny_unknown_fields)]` struct works while `content-type`,
+  `content-length` and other transport headers are present. A typed request
+  header that fails to serialize is `ClientError::Encode` rather than a
+  silently missing header, and a declared response header whose value isn't
+  UTF-8 is `ClientError::Decode`.
 - [x] `ruse-typescript` generates one self-contained `.ts` module from
   `generate(&router, Config)`: the specta types, a `urls` helper, and
   `createClient` grouped like the router. Each method takes the declared path,
@@ -258,7 +282,11 @@ Deferred with §4; see [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
   of every declared response and error, plus the default `400 DecodeError`
   when nothing replaces it. Multipart, streams, SSE, WebSockets, `OneOf` and
   XML/custom codecs are omitted with a generated note; `OpenAPI::Exclude`
-  doesn't affect it.
+  doesn't affect it. A `Payload::content_type` or `Response::content_type`
+  override is only the `Content-Type` header the client sends or expects: the
+  codec comes from the body's own media types (`BodyMeta::codec_media`), so a
+  `Json<T>` body declared as form or as a vendor JSON type is still JSON and a
+  `Form<T>` body stays a form, like the Rust server and client.
 
 ## 8. Runtime and platforms
 - [x] `.uninterruptible()`: `Endpoint::uninterruptible()` (const) and

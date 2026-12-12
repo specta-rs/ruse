@@ -3,7 +3,7 @@
 #![allow(dead_code)] // fields exist for their `specta` shape, not to be read
 
 use ruse::{
-    Endpoint, Errors, Headers, Json, Path, Query, Request, Responses, Result, Router,
+    Endpoint, Errors, Headers, Json, Path, Query, Request, Response, Responses, Result, Router,
     ValidationErrorKind, WithHeaders, response,
 };
 use serde::{Deserialize, Serialize};
@@ -495,6 +495,52 @@ fn a_bodyless_status_cannot_declare_a_body() {
 
     Router::new()
         .with(MARKED_NO_CONTENT.handle(no_content_marked))
+        .validate()
+        .unwrap();
+}
+
+// Static response headers ---------------------------------------------------
+
+// Regression: `build_response` converts a fixed header's name and value with
+// `http` and silently dropped one it rejected. Validation now reports it.
+#[test]
+fn static_response_headers_are_valid_http() {
+    async fn ok(_req: Request<()>) -> Result<Responses<(response::Ok,)>> {
+        Ok(Responses::new(()))
+    }
+
+    async fn bad_request(
+        _req: Request<()>,
+    ) -> Result<Responses<()>, Errors<(response::BadRequest,)>> {
+        Ok(Responses::empty())
+    }
+
+    let invalid_name = Router::new().with(
+        Endpoint::<(), (response::Ok,)>::get("badHeaderName", "/x")
+            .responses((Response::new().header("bad name", "value"),))
+            .handle(ok),
+    );
+    assert_eq!(
+        invalid_name.validate().unwrap_err().kind(),
+        ValidationErrorKind::InvalidHeader
+    );
+
+    let invalid_value = Router::new().with(
+        Endpoint::<(), (), (response::BadRequest,)>::get("badHeaderValue", "/x")
+            .errors((Response::new().header("x-note", "line\nbreak"),))
+            .handle(bad_request),
+    );
+    assert_eq!(
+        invalid_value.validate().unwrap_err().kind(),
+        ValidationErrorKind::InvalidHeader
+    );
+
+    Router::new()
+        .with(
+            Endpoint::<(), (response::Ok,)>::get("goodHeader", "/x")
+                .responses((Response::new().header("cache-control", "no-store"),))
+                .handle(ok),
+        )
         .validate()
         .unwrap();
 }

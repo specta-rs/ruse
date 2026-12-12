@@ -118,6 +118,14 @@ type DeleteUserApi = Endpoint<Path<UserPath>, response::NoContent, ValidationErr
 type LoginApi = Endpoint<Form<Login>, response::Ok, ValidationErr>;
 type RawApi = Endpoint<(), response::Ok<BytesBody>>;
 type FormApi = Endpoint<(), response::Ok<Form<Login>>, ValidationErr>;
+/// A `Json` body declared as a vendor JSON type.
+type VendoredApi = Endpoint<Json<CreateUser>, response::Ok<Json<Health>>>;
+/// A `Json` body declared as a form type: the header is form, the body is
+/// still JSON.
+type UrlEncodedJsonApi = Endpoint<Json<CreateUser>, response::Ok<Json<Health>>>;
+/// A `Json` body declared as XML: the header is XML, the body is still JSON,
+/// so the endpoint isn't left out as an unsupported XML body.
+type XmlJsonApi = Endpoint<Json<CreateUser>, response::Ok<Json<Health>>>;
 type StatsApi = Endpoint<(), response::Ok<Health>>;
 type HealthApi = Endpoint<(), response::Ok<Health>>;
 type VersionApi = Endpoint<(), response::Ok<Health>>;
@@ -131,6 +139,17 @@ const LOGIN: LoginApi = Endpoint::post("login", "/login");
 const RAW: RawApi = Endpoint::get("raw", "/raw");
 const FORM: FormApi = Endpoint::get("form", "/form");
 const STATS: StatsApi = Endpoint::get("stats", "/stats");
+const VENDORED: VendoredApi = Endpoint::post("vendored", "/vendored")
+    .payload(ruse::Payload::new().content_type("application/vnd.api+json"))
+    .responses(response::Ok::<Json<Health>>::new().content_type("application/vnd.api+json"));
+const URL_ENCODED_JSON: UrlEncodedJsonApi = Endpoint::post("urlEncodedJson", "/url-encoded-json")
+    .payload(ruse::Payload::new().content_type("application/x-www-form-urlencoded"))
+    .responses(
+        response::Ok::<Json<Health>>::new().content_type("application/x-www-form-urlencoded"),
+    );
+const XML_JSON: XmlJsonApi = Endpoint::post("xmlJson", "/xml-json")
+    .payload(ruse::Payload::new().content_type("application/xml"))
+    .responses(response::Ok::<Json<Health>>::new().content_type("application/xml"));
 const HEALTH: HealthApi = Endpoint::get("health", "/health");
 const VERSION: VersionApi = Endpoint::get("version", "/version");
 const PING: PingApi = Endpoint::get("ping", "/ping");
@@ -191,6 +210,24 @@ async fn stats(_: RequestOf<StatsApi>) -> ReplyOf<StatsApi> {
     }))
 }
 
+async fn vendored(_: RequestOf<VendoredApi>) -> ReplyOf<VendoredApi> {
+    Ok(Responses::new(Health {
+        status: "ok".into(),
+    }))
+}
+
+async fn url_encoded_json(_: RequestOf<UrlEncodedJsonApi>) -> ReplyOf<UrlEncodedJsonApi> {
+    Ok(Responses::new(Health {
+        status: "ok".into(),
+    }))
+}
+
+async fn xml_json(_: RequestOf<XmlJsonApi>) -> ReplyOf<XmlJsonApi> {
+    Ok(Responses::new(Health {
+        status: "ok".into(),
+    }))
+}
+
 async fn health(_: RequestOf<HealthApi>) -> ReplyOf<HealthApi> {
     Ok(Responses::new(Health {
         status: "ok".into(),
@@ -233,5 +270,8 @@ pub(crate) fn router() -> Router {
         .group(health)
         .with(RAW.handle(raw))
         .with(VERSION.handle(version))
+        .with(VENDORED.handle(vendored))
+        .with(URL_ENCODED_JSON.handle(url_encoded_json))
+        .with(XML_JSON.handle(xml_json))
         .with(PING.handle(ping))
 }

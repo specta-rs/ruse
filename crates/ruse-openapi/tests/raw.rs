@@ -1,8 +1,9 @@
 //! `handle_raw` endpoints are documented from their declared types.
 //!
 //! Skipping body decoding doesn't change the endpoint's type, so `OpenAPI`
-//! documents the declared payload, its media type and its `415` just as for
-//! [`Endpoint::handle`].
+//! documents the declared payload, its media type and its schema just as for
+//! [`Endpoint::handle`]. It does not document `413` or `415`: a raw handler
+//! receives the body before any content-type or size check.
 
 use ruse::{Endpoint, Json, RawRequest, Request, Responses, Result, Router, response};
 use ruse_openapi::{Info, generate};
@@ -34,7 +35,7 @@ async fn typed(_request: Request<Json<Upload>>) -> Result<Responses<response::Ok
 }
 
 #[test]
-fn a_raw_handler_is_documented_like_a_typed_one() {
+fn a_raw_handler_is_documented_like_a_typed_one_without_the_body_checks() {
     let raw_router = Router::new().with(RawApi::post("upload", "/upload").handle_raw(raw));
     let typed_router = Router::new().with(RawApi::post("upload", "/upload").handle(typed));
 
@@ -47,15 +48,24 @@ fn a_raw_handler_is_documented_like_a_typed_one() {
 
     let raw_operation = &raw_spec["paths"]["/upload"]["post"];
     let typed_operation = &typed_spec["paths"]["/upload"]["post"];
-    assert_eq!(raw_operation, typed_operation);
     assert_eq!(raw_operation["operationId"], "upload");
     assert_eq!(
         raw_operation["requestBody"]["content"]["application/json"]["schema"]["$ref"],
         "#/components/schemas/Upload"
     );
-    assert!(raw_operation["responses"]["415"].is_object());
+    assert_eq!(
+        raw_operation["requestBody"], typed_operation["requestBody"],
+        "the payload is still documented"
+    );
     assert!(
         raw_spec["components"]["schemas"]["Answer"].is_object(),
         "the declared response body is still a component"
     );
+
+    // A raw handler reads the body itself, so the runtime never answers 413
+    // or 415 and the document must not promise them.
+    assert!(typed_operation["responses"]["413"].is_object());
+    assert!(typed_operation["responses"]["415"].is_object());
+    assert!(raw_operation["responses"]["413"].is_null());
+    assert!(raw_operation["responses"]["415"].is_null());
 }

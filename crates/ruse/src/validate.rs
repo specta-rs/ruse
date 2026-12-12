@@ -8,7 +8,7 @@
 
 use std::{any::TypeId, fmt};
 
-use http::StatusCode;
+use http::{HeaderName, HeaderValue, StatusCode};
 use specta::{
     Types,
     datatype::{DataType, Field, Fields, NamedReferenceType, Reference},
@@ -17,7 +17,7 @@ use specta::{
 use crate::{
     DecodeErrorResponse,
     handler::ErasedEndpoint,
-    meta::{BodyKind, Schema},
+    meta::{BodyKind, ResponseMeta, Schema},
     method::Method,
     state::StateEntry,
 };
@@ -75,6 +75,9 @@ pub enum ValidationErrorKind {
     /// being a [`Response::no_content`](crate::Response::no_content)
     /// declaration.
     BodylessStatus,
+    /// A response or error declares a fixed header whose name or value isn't
+    /// valid HTTP, so serving it would silently drop the header.
+    InvalidHeader,
 }
 
 impl fmt::Display for ValidationErrorKind {
@@ -99,6 +102,7 @@ impl fmt::Display for ValidationErrorKind {
             Self::PathField => "invalid path field",
             Self::HeaderName => "invalid header name",
             Self::BodylessStatus => "bodyless status declares a body",
+            Self::InvalidHeader => "invalid static response header",
         })
     }
 }
@@ -340,6 +344,7 @@ fn validate_responses(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> 
             let fields = flat_struct_fields(headers, endpoint, "response headers")?;
             validate_header_names(&fields, endpoint, "response headers")?;
         }
+        validate_static_headers(meta, endpoint)?;
 
         if statuses.contains(&meta.status()) {
             return Err(ValidationError::new(
@@ -588,6 +593,38 @@ fn resolve(mut data_type: DataType, types: &Types) -> DataType {
 /// `Option` and a list field before a request could fail to decode it.
 fn is_path_scalar(data_type: &DataType) -> bool {
     !matches!(data_type, DataType::Nullable(_) | DataType::List(_))
+}
+
+/// Checks that a response's fixed headers are valid HTTP.
+///
+/// `build_response` converts the name and value with `http`, which rejects an
+/// invalid one and drops the header. The same conversion here turns that
+/// silent loss into a validation error.
+fn validate_static_headers(
+    meta: &ResponseMeta,
+    endpoint: &ErasedEndpoint,
+) -> Result<(), ValidationError> {
+    for (name, value) in meta.static_headers() {
+        if HeaderName::from_bytes(name.as_bytes()).is_err() {
+            return Err(ValidationError::new(
+                ValidationErrorKind::InvalidHeader,
+                format!(
+                    "{} declares the fixed response header name `{name}`, which is not a valid header name",
+                    route(endpoint)
+                ),
+            ));
+        }
+        if HeaderValue::from_str(value).is_err() {
+            return Err(ValidationError::new(
+                ValidationErrorKind::InvalidHeader,
+                format!(
+                    "{} declares the fixed response header `{name}` with a value that is not valid HTTP",
+                    route(endpoint)
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Checks that typed header names are lowercase, as `http` matches them.

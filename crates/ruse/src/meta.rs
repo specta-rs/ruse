@@ -212,8 +212,21 @@ impl BodyMeta {
     }
 
     /// Whether a declared content type replaced the body's own.
-    pub(crate) const fn is_overridden(self) -> bool {
+    ///
+    /// The override changes only the `Content-Type` a body is sent or
+    /// accepted as: the value is still encoded and decoded with the body's
+    /// first codec, whose media types [`BodyMeta::codec_media`] lists.
+    pub const fn is_overridden(self) -> bool {
         self.content_type.is_some()
+    }
+
+    /// The media types of the body's own codecs, ignoring any content type
+    /// set on the declaration.
+    ///
+    /// Exporters that pick a codec, such as `ruse-typescript`, read this so
+    /// an override is used as a header rather than mistaken for a codec.
+    pub fn codec_media(self) -> impl Iterator<Item = MediaType> {
+        self.media.iter().copied()
     }
 }
 

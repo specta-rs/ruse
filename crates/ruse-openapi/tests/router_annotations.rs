@@ -282,3 +282,68 @@ fn a_group_external_docs_describes_its_tag() {
         "the group's own annotations describe its tag, not its operations"
     );
 }
+
+#[test]
+fn a_merged_router_contributes_its_additional_schemas() {
+    #[derive(Serialize, Deserialize, Type)]
+    struct MergedOnly {
+        id: u32,
+    }
+
+    let inner = Router::new()
+        .annotate(OpenAPI::AdditionalSchemas(
+            const { &[Schema::of::<MergedOnly>()] },
+        ))
+        .with(endpoint("inner", "/inner"));
+    let top = Router::new()
+        .annotate(OpenAPI::AdditionalSchemas(SCHEMAS))
+        .merge(inner);
+
+    let spec = spec(&top);
+    let schemas = spec["components"]["schemas"].as_object().unwrap();
+    assert!(schemas.contains_key("Webhook"), "{schemas:?}");
+    assert!(
+        schemas.contains_key("MergedOnly"),
+        "a merged router's extra components are additive: {schemas:?}"
+    );
+}
+
+#[test]
+fn a_nested_router_contributes_its_additional_schemas() {
+    #[derive(Serialize, Deserialize, Type)]
+    struct NestedOnly {
+        id: u32,
+    }
+
+    let inner = Router::new()
+        .annotate(OpenAPI::AdditionalSchemas(
+            const { &[Schema::of::<NestedOnly>()] },
+        ))
+        .with(endpoint("inner", "/inner"));
+    let top = Router::new().nest("/v1", inner);
+
+    let spec = spec(&top);
+    assert!(
+        spec["components"]["schemas"].get("NestedOnly").is_some(),
+        "a nested router's extra components are additive: {spec}"
+    );
+}
+
+#[test]
+fn a_schema_contributed_by_several_routers_is_documented_once() {
+    let inner = Router::new()
+        .annotate(OpenAPI::AdditionalSchemas(SCHEMAS))
+        .with(endpoint("inner", "/inner"));
+    let top = Router::new()
+        .annotate(OpenAPI::AdditionalSchemas(SCHEMAS))
+        .merge(inner);
+
+    let spec = spec(&top);
+    let schemas = spec["components"]["schemas"].as_object().unwrap();
+    assert!(schemas.contains_key("Webhook"), "{schemas:?}");
+    assert_eq!(
+        schemas.keys().filter(|name| *name == "Webhook").count(),
+        1,
+        "the same schema is not added twice: {schemas:?}"
+    );
+}

@@ -8,7 +8,10 @@ use serde::{
     Deserializer, Serialize,
     de::{self, DeserializeOwned, MapAccess, SeqAccess, Visitor},
 };
-use specta::Type;
+use specta::{
+    Type, Types,
+    datatype::{DataType, Field, Fields, NamedReferenceType, Reference},
+};
 
 use crate::meta::Schema;
 
@@ -37,6 +40,11 @@ pub(crate) fn from_headers<T: DeserializeOwned + Type + 'static>(
 
 /// Decodes the request's typed headers.
 ///
+/// Only the headers the type declares are read: every other header, such as
+/// `content-type` or `content-length`, is left out of the value, so a
+/// `#[serde(deny_unknown_fields)]` struct decodes a request or response that
+/// carries them.
+///
 /// Field names are matched against the lower-case header names `http`
 /// stores. A repeated header is combined into one comma-separated value, as
 /// RFC 9110 recommends, so a list field reads every element and a scalar
@@ -46,20 +54,57 @@ pub(crate) fn from_headers<T: DeserializeOwned + Type + 'static>(
 /// A list field with no header decodes as an empty list, because a client
 /// sends an empty list as no header.
 ///
-/// A value that isn't valid UTF-8 can't be decoded into a typed headers
-/// struct, so it fails the whole header part. The message names the header.
+/// A declared header whose value isn't valid UTF-8 can't be decoded, so it
+/// fails the whole header part. The message names the header. A header the
+/// type doesn't declare is never read, so its encoding doesn't matter.
 pub(crate) fn from_headers_with<T: DeserializeOwned>(
     headers: &HeaderMap,
     schema: Option<Schema>,
 ) -> Result<T, String> {
-    T::deserialize(Pairs::new(combined_headers(headers)?, true, schema))
-        .map_err(|error| error.to_string())
+    // Only the headers `T` declares are decoded. A struct with
+    // `#[serde(deny_unknown_fields)]` then ignores the request's or
+    // response's other headers, such as `content-type` and `content-length`,
+    // exactly as a body's decoder ignores the parts of the request it doesn't
+    // model.
+    let fields = schema.and_then(header_fields);
+    T::deserialize(Pairs::new(
+        combined_headers(headers, fields.as_deref())?,
+        true,
+        schema,
+    ))
+    .map_err(|error| error.to_string())
 }
 
-/// The request's headers as one combined value per name, in a stable order.
-fn combined_headers(headers: &HeaderMap) -> Result<Vec<(String, String)>, String> {
+/// The header names a typed headers struct declares, in serde's wire form.
+///
+/// A type that isn't a flat struct has no names, and every header is decoded
+/// for it. The names are matched against the lower-case names `http` stores,
+/// so a declaration's field names have to be lowercase (validation checks
+/// that).
+fn header_fields(schema: Schema) -> Option<Vec<String>> {
+    let mut types = Types::default();
+    let data_type = schema.data_type(&mut types);
+    let types = types.format(&specta_serde::Format).ok()?;
+    struct_fields(&data_type, &types)
+        .map(|fields| fields.into_iter().map(|(name, _)| name).collect())
+}
+
+/// The request's or response's headers as one combined value per name, in a
+/// stable order.
+///
+/// `fields`, when present, is the set of header names the typed headers
+/// struct declares; every other header is skipped before its value is read,
+/// so a header that isn't valid UTF-8 only fails when the declaration reads
+/// it.
+fn combined_headers(
+    headers: &HeaderMap,
+    fields: Option<&[String]>,
+) -> Result<Vec<(String, String)>, String> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (name, value) in headers {
+        if fields.is_some_and(|fields| !fields.iter().any(|field| field == name.as_str())) {
+            continue;
+        }
         let value = value
             .to_str()
             .map_err(|_| format!("the `{}` header value is not valid UTF-8", name.as_str()))?;
@@ -75,6 +120,30 @@ fn combined_headers(headers: &HeaderMap) -> Result<Vec<(String, String)>, String
         }
     }
     Ok(pairs)
+}
+
+/// The fields of a flat struct, or `None` when `data_type` isn't one.
+fn struct_fields(data_type: &DataType, types: &Types) -> Option<Vec<(String, Field)>> {
+    match data_type {
+        DataType::Struct(data) => match &data.fields {
+            Fields::Named(named) => Some(
+                named
+                    .fields
+                    .iter()
+                    .map(|(name, field)| (name.to_string(), field.clone()))
+                    .collect(),
+            ),
+            Fields::Unit | Fields::Unnamed(_) => None,
+        },
+        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+            NamedReferenceType::Inline { dt, .. } => struct_fields(dt, types),
+            _ => types
+                .get(reference)
+                .and_then(|named| named.ty.as_ref())
+                .and_then(|data_type| struct_fields(data_type, types)),
+        },
+        _ => None,
+    }
 }
 
 /// Parses a query string into decoded name/value pairs.
@@ -146,13 +215,29 @@ fn percent_decode(value: &str, plus_is_space: bool) -> String {
 /// An empty list omits its header, and a client decodes that as an empty
 /// list.
 pub(crate) fn header_pairs<T: Serialize + ?Sized>(headers: &T) -> Vec<(String, String)> {
-    let Ok(serde_json::Value::Object(fields)) = serde_json::to_value(headers) else {
-        return Vec::new();
+    try_header_pairs(headers).unwrap_or_default()
+}
+
+/// Turns serialized typed headers into header name/value pairs, reporting a
+/// value that can't be serialized.
+///
+/// The client uses this so a header value that fails to serialize is a
+/// request encoding error rather than a silently missing header. The server
+/// uses the infallible [`header_pairs`]: a response header that can't be
+/// serialized is skipped, because the response is already being sent.
+pub(crate) fn try_header_pairs<T: Serialize + ?Sized>(
+    headers: &T,
+) -> Result<Vec<(String, String)>, String> {
+    let value = serde_json::to_value(headers).map_err(|error| error.to_string())?;
+    let fields = match value {
+        serde_json::Value::Null => return Ok(Vec::new()),
+        serde_json::Value::Object(fields) => fields,
+        _ => return Err("a typed headers value must serialize to a struct or map".to_owned()),
     };
-    fields
+    Ok(fields
         .into_iter()
         .filter_map(|(name, value)| header_value(&value).map(|value| (name, value)))
-        .collect()
+        .collect())
 }
 
 fn header_value(value: &serde_json::Value) -> Option<String> {
