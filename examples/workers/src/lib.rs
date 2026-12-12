@@ -12,8 +12,9 @@ use std::sync::{
 mod encodings;
 
 use ruse::{
-    Declared, Endpoint, Errors, Headers, HttpStatus, Json, Path, Payload, Query, Reply, ReplyOf,
-    Request, RequestOf, Response, Responses, Router, State, StatusCode, WithHeaders, response,
+    Declared, Endpoint, Errors, Headers, HttpStatus, Json, Path, Payload, Provide, Query, Reply,
+    ReplyOf, Request, RequestOf, Response, Responses, Router, State, StatusCode, With, WithHeaders,
+    response,
 };
 use ruse_openapi::{OpenAPI, scalar};
 use serde::{Deserialize, Serialize};
@@ -93,8 +94,8 @@ struct Hello {
     message: String,
 }
 
-/// Values read from the Worker's `Env` when the router is built, shared with
-/// handlers through [`Router::state`].
+/// Values read from the Worker's `Env` when the router is built, handed to
+/// the `hello` handler by a `Provide<Bindings>` middleware.
 #[derive(Clone)]
 struct Bindings {
     greeting: String,
@@ -136,7 +137,7 @@ const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
 const DELETE_USER: Endpoint<Path<UserPath>> =
     Endpoint::delete("deleteUser", "/users/:id").annotate(OpenAPI::Exclude(true));
 
-type HelloApi = Endpoint<(), response::Ok<Hello>>;
+type HelloApi = Endpoint<(), response::Ok<Hello>, (), With<(), (Provide<Bindings>,)>>;
 
 const HELLO: HelloApi = Endpoint::get("hello", "/hello")
     .annotate(OpenAPI::Summary(
@@ -175,9 +176,10 @@ async fn delete_user(_req: Request<Path<UserPath>>) -> Reply {
     Ok(Responses::empty())
 }
 
-async fn hello(state: State<Bindings>, _req: RequestOf<HelloApi>) -> ReplyOf<HelloApi> {
+async fn hello(req: RequestOf<HelloApi>) -> ReplyOf<HelloApi> {
+    let bindings: &Bindings = req.provided.get();
     Ok(Responses::new(Hello {
-        message: format!("{}, Ferris!", state.greeting),
+        message: format!("{}, Ferris!", bindings.greeting),
     }))
 }
 
@@ -188,8 +190,7 @@ fn router(greeting: String) -> Router {
     let next_id = Arc::new(AtomicU32::new(1));
 
     let router = Router::new()
-        .state(Bindings { greeting })
-        .with(HELLO.handle_state(hello))
+        .with(HELLO.handle_with((State(Bindings { greeting }),), hello))
         .with(GET_USER.handle(get_user))
         .with(LIST_USERS.handle(list_users))
         .with(DELETE_USER.handle(delete_user))

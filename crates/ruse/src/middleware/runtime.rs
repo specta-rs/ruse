@@ -431,7 +431,6 @@ pub(crate) struct Rest {
     pub(crate) index: usize,
     pub(crate) handler: Arc<dyn ErasedHandler>,
     pub(crate) decode_errors: DecodeErrors,
-    pub(crate) state: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl Rest {
@@ -446,9 +445,7 @@ impl Rest {
                     ..self
                 },
             ),
-            None => self
-                .handler
-                .call(request, self.decode_errors, self.state, cx),
+            None => self.handler.call(request, self.decode_errors, cx),
         }
     }
 }

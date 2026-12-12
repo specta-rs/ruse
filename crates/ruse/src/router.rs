@@ -17,7 +17,6 @@ use crate::{
     method::Method,
     middleware::{Complete, GroupDef},
     prefix,
-    state::{self, StateEntry},
     status::HttpStatus,
     validate::{self, ValidationError},
 };
@@ -36,7 +35,6 @@ pub struct Router {
     endpoints: Vec<ErasedEndpoint>,
     decode_error: Option<DecodeErrorResponse>,
     annotations: Annotations,
-    states: Vec<StateEntry>,
     fallbacks: Vec<FallbackEntry>,
     invalid_prefixes: Vec<&'static str>,
     layers: Vec<Arc<dyn ServerLayer>>,
@@ -48,7 +46,6 @@ impl Default for Router {
             endpoints: Vec::new(),
             decode_error: None,
             annotations: Annotations::EMPTY,
-            states: Vec::new(),
             fallbacks: Vec::new(),
             invalid_prefixes: Vec::new(),
             layers: Vec::new(),
@@ -182,19 +179,6 @@ impl Router {
         self.annotations
     }
 
-    /// Registers a value by type for every endpoint in this router.
-    ///
-    /// A [`handle_state`](crate::Endpoint::handle_state) handler receives a
-    /// clone of it as [`State<T>`](crate::State). A group's value is more
-    /// specific, and so is one from a merged or nested router: this value is
-    /// the last resort for every endpoint whose own scopes don't provide the
-    /// type. Registering a second value of the same type replaces the first.
-    #[must_use]
-    pub fn state<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
-        state::insert(&mut self.states, value);
-        self
-    }
-
     /// Adds a server-only layer around every request this router handles.
     ///
     /// Layers are for behaviour the server observes, such as tracing and
@@ -288,7 +272,6 @@ impl Router {
         validate::validate(
             &self.endpoints,
             self.decode_error,
-            &self.states,
             &fallbacks,
             &self.invalid_prefixes,
         )
@@ -369,7 +352,7 @@ impl Router {
                 body: Body::new(body),
             };
             let decode_errors = DecodeErrors::new(self.on_decode_error_for(endpoint));
-            let response = endpoint.call(raw, decode_errors, &self.states);
+            let response = endpoint.call(raw, decode_errors);
             let response = match &metadata {
                 Some(metadata) => {
                     layer::wrap(endpoint.layers(), Some(endpoint), metadata, response)
@@ -419,7 +402,6 @@ impl Router {
             endpoints,
             decode_error,
             annotations,
-            states,
             fallbacks,
             invalid_prefixes,
             layers: _,
@@ -427,7 +409,6 @@ impl Router {
         let scope = Arc::new(EndpointScope {
             annotations,
             decode_error,
-            states,
         });
         for mut endpoint in endpoints {
             if let Some(prefix) = prefix {
@@ -462,7 +443,6 @@ impl fmt::Debug for Router {
             .field("endpoints", &self.endpoints)
             .field("decode_error", &self.decode_error)
             .field("annotations", &self.annotations)
-            .field("states", &self.states)
             .field("fallbacks", &self.fallbacks)
             .field("invalid_prefixes", &self.invalid_prefixes)
             .field("layers", &self.layers.len())

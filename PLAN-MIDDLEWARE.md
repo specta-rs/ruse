@@ -548,7 +548,13 @@ compression and timeouts. It never changes types or the spec.
    `Merge<Err, Merge<(), ..>>`, so handlers should name `ReplyOf<E>`.
    Streaming and WebSocket pass-through aren't tested yet.)*
 6. **State.** `Provide<T>`, `.state(v)` sugar; remove `State`/`handle_state`
-   and the validate-time state check.
+   and the validate-time state check. *(done. `State<T>` is now the layer for
+   `Provide<T>`, so `.middleware(State(v))` and `Group::state(v)`/
+   `Api::state(v)` supply a value. `Router::state` is gone because a router
+   has no stack type: an ungrouped endpoint declares
+   `With<(), (Provide<T>,)>` and uses `handle_with((State(v),), f)`. Merged
+   and nested routers no longer carry state scopes; each endpoint carries its
+   own layers.)*
 7. **Security.** Schemes, decoding, `SecurityLayer`, try-in-order,
    `Redacted`, cookies.
 8. **OpenAPI.** Security schemes, middleware errors, snapshots.

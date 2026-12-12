@@ -19,7 +19,6 @@ use crate::{
     handler::ErasedEndpoint,
     meta::{BodyKind, ResponseMeta, Schema},
     method::Method,
-    state::StateEntry,
 };
 
 /// What kind of validation rule a router broke.
@@ -55,9 +54,6 @@ pub enum ValidationErrorKind {
     UndeclaredDecodeError,
     /// A prefix doesn't start with `/` or ends with `/`.
     InvalidPrefix,
-    /// An endpoint needs a state type that no group, merged or nested router,
-    /// or router provides.
-    MissingState,
     /// An endpoint's middleware has no layer. Typed groups and APIs rule
     /// this out at compile time; it's checked in case a router was built
     /// some other way.
@@ -99,7 +95,6 @@ impl fmt::Display for ValidationErrorKind {
             Self::DecodeErrorStatus => "decode error response conflicts with a declared response",
             Self::UndeclaredDecodeError => "decode error response is not declared",
             Self::InvalidPrefix => "invalid prefix",
-            Self::MissingState => "missing state",
             Self::MissingMiddleware => "missing middleware layer",
             Self::DuplicateFallback => "duplicate fallback",
             Self::PathPattern => "invalid path pattern",
@@ -155,7 +150,6 @@ fn route(endpoint: &ErasedEndpoint) -> String {
 pub(crate) fn validate(
     endpoints: &[ErasedEndpoint],
     decode_error: Option<DecodeErrorResponse>,
-    states: &[StateEntry],
     fallbacks: &[&str],
     invalid_prefixes: &[&'static str],
 ) -> Result<(), ValidationError> {
@@ -181,19 +175,6 @@ pub(crate) fn validate(
             return Err(invalid_prefix(prefix));
         }
         validate_endpoint(endpoint, endpoint.local_decode_error().or(decode_error))?;
-
-        if let Some(key) = endpoint.state_key()
-            && !endpoint.has_state(key, states)
-        {
-            return Err(ValidationError::new(
-                ValidationErrorKind::MissingState,
-                format!(
-                    "{} needs the state `{}`, which no group, merged or nested router, or router provides",
-                    route(endpoint),
-                    key.name
-                ),
-            ));
-        }
 
         if let Some(name) = endpoint.missing_middleware() {
             return Err(ValidationError::new(

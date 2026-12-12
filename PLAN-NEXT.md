@@ -159,12 +159,10 @@ be skipped.
   longest prefix wins. The prefix is matched segment by segment, so it may
   declare `:params` like the routes under it. Two fallbacks at the same
   prefix fail validation.
-- [x] `State<T>`: `Router::state` and `Group::state` register a cloneable
-  value by type, and `Endpoint::handle_state` (or `handle_raw_state`) takes
-  `State<S>` before the request. The most specific scope wins: group, merged
-  or nested router, then the router. Validation rejects an endpoint whose state
-  type isn't provided. Closures remain how handlers share values without a
-  declared type.
+- [x] State is a `Provide<T>` middleware: declared in an API, group or
+  `With`, supplied with a `State<T>` layer (`Group::state`/`Api::state` are
+  shorthand), and read from `req.provided`. `handle_state` and
+  `Router::state` are gone, and a missing value fails to compile.
 - [x] Async router construction: builders stay sync. `ruse_workers::App::lazy`
   gets each request's `worker::Env`, so a router can be built from bindings,
   and its future needn't be `Send` (an isolate is one thread). It builds and
@@ -182,7 +180,7 @@ steps. The untyped `ServerLayer` (§8) already covers server-only behaviour.
   sees them once grouped endpoints can be handled.)
 - [x] `req.provided`, typed from the endpoint.
 - [x] Layers, typed `Api`/`Group` with typestate, `handle_with`.
-- [ ] `State<S>` folded into a `Provide<T>` middleware.
+- [x] `State<S>` folded into a `Provide<T>` middleware.
 - [ ] Typed client middleware: not in v1, tracked in
   [#3](https://github.com/specta-rs/ruse/issues/3).
 

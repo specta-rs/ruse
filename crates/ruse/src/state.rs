@@ -1,34 +1,71 @@
-//! Router state shared with handlers.
+//! State: a value every endpoint in a stack can read.
 //!
-//! A value is registered with [`Router::state`](crate::Router::state) or
-//! [`Group::state`](crate::Group::state) and handed to a
-//! [`handle_state`](crate::Endpoint::handle_state) handler as a
-//! [`State<T>`]. The core stores it type-erased and hands each request a
-//! clone, so a state type must be `Clone + Send + Sync`.
+//! State is a middleware like any other. [`Provide<T>`] declares that a
+//! stack provides a `T`, and [`State<T>`] is its layer, holding the value:
+//!
+//! ```ignore
+//! impl GroupDef for Users {
+//!     const ID: &'static str = "users";
+//!     type Api = ();
+//!     type Middleware = (Provide<AppState>,);
+//! }
+//!
+//! let users = Group::<Users>::new()
+//!     .state(app_state) // or `.middleware(State(app_state))`
+//!     .with(GET_USER.handle(get_user));
+//!
+//! async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
+//!     let state: &AppState = req.provided.get();
+//!     // ..
+//! }
+//! ```
+//!
+//! Because it's declared in the endpoint's type, a handler can only read a
+//! state its stack provides, and a group or API that doesn't supply the value
+//! fails to compile. Each request gets a clone, so share expensive values
+//! with an `Arc`.
 
 use std::{
-    any::{Any, TypeId},
     fmt,
+    future::Future,
+    marker::PhantomData,
     ops::{Deref, DerefMut},
-    sync::Arc,
 };
 
-/// A value registered on a router or group, handed to a
-/// [`handle_state`](crate::Endpoint::handle_state) handler.
+use http::Response as HttpResponse;
+
+use crate::{
+    body::Body,
+    middleware::{Layer, LayerRequest, Middleware, Next},
+    union::Errors,
+};
+
+/// A middleware declaration that provides a `T` and does nothing else.
 ///
-/// `State` dereferences to `T`, so a handler reads the value directly:
+/// List it in an [`ApiDef`](crate::ApiDef), a [`GroupDef`](crate::GroupDef)
+/// or a [`With`](crate::With), and supply the value with a [`State<T>`]
+/// layer.
+pub struct Provide<T>(PhantomData<fn() -> T>);
+
+impl<T> fmt::Debug for Provide<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Provide")
+    }
+}
+
+impl<T: Clone + Send + Sync + 'static> Middleware for Provide<T> {
+    type Provides = (T,);
+    type Requires = ();
+    type Errors = ();
+}
+
+/// The layer for [`Provide<T>`]: hands every request a clone of the value.
 ///
-/// ```ignore
-/// async fn whoami(state: State<AppState>, _req: Request<()>) -> Reply {
-///     Ok(Responses::new(Greeting { name: state.name.clone() }))
-/// }
-/// ```
-///
-/// The most specific registration wins: a group's state over a router it was
-/// merged or nested into, and that over the router the endpoint was added to.
+/// Supply it with `.middleware(State(value))`, or with the `state(value)`
+/// shorthand on [`Group`](crate::Group) and [`Api`](crate::Api).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct State<T>(
-    /// The registered value.
+    /// The value.
     pub T,
 );
 
@@ -46,59 +83,15 @@ impl<T> DerefMut for State<T> {
     }
 }
 
-/// The type a stateful handler asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StateKey {
-    pub(crate) id: TypeId,
-    pub(crate) name: &'static str,
-}
+impl<T: Clone + Send + Sync + 'static> Layer for State<T> {
+    type Middleware = Provide<T>;
 
-impl StateKey {
-    /// Captures `T`'s identity and a readable name.
-    pub(crate) fn of<T: 'static>() -> Self {
-        Self {
-            id: TypeId::of::<T>(),
-            name: std::any::type_name::<T>(),
-        }
+    fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<Provide<T>>,
+    ) -> impl Future<Output = Result<HttpResponse<Body>, Errors<()>>> + Send {
+        let run = next.run(request, (self.0.clone(),));
+        async move { Ok(run.await) }
     }
-}
-
-/// A registered state value, stored by type.
-pub(crate) struct StateEntry {
-    pub(crate) key: StateKey,
-    pub(crate) value: Arc<dyn Any + Send + Sync>,
-}
-
-impl StateEntry {
-    /// Registers `value` under its type.
-    pub(crate) fn new<T: Clone + Send + Sync + 'static>(value: T) -> Self {
-        Self {
-            key: StateKey::of::<T>(),
-            value: Arc::new(value),
-        }
-    }
-}
-
-impl fmt::Debug for StateEntry {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StateEntry")
-            .field("type", &self.key.name)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Registers `value` in `entries`, replacing an earlier value of the same
-/// type.
-pub(crate) fn insert<T: Clone + Send + Sync + 'static>(entries: &mut Vec<StateEntry>, value: T) {
-    let key = StateKey::of::<T>();
-    entries.retain(|entry| entry.key.id != key.id);
-    entries.push(StateEntry::new(value));
-}
-
-/// The value registered for `key` in `entries`, if any.
-pub(crate) fn find(entries: &[StateEntry], key: StateKey) -> Option<&Arc<dyn Any + Send + Sync>> {
-    entries
-        .iter()
-        .find(|entry| entry.key.id == key.id)
-        .map(|entry| &entry.value)
 }

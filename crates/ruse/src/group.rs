@@ -12,7 +12,7 @@ use crate::{
         Complete, GroupDef, Handled, Layer, Level, Supplied,
         list::{Nil, Remove, TypeList},
     },
-    state::{self, StateEntry},
+    state::{Provide, State},
 };
 
 /// The endpoints of the group `G`, with the layers for its middleware.
@@ -47,7 +47,6 @@ pub struct Group<G, Missing = Nil> {
     defaults: Annotations,
     decode_error: Option<DecodeErrorResponse>,
     uninterruptible: bool,
-    states: Vec<StateEntry>,
     layers: Vec<Supplied>,
     endpoints: Vec<ErasedEndpoint>,
     _marker: PhantomData<fn() -> (G, Missing)>,
@@ -62,7 +61,6 @@ impl<G: GroupDef> Group<G> {
             defaults: Annotations::EMPTY,
             decode_error: None,
             uninterruptible: false,
-            states: Vec::new(),
             layers: Vec::new(),
             endpoints: Vec::new(),
             _marker: PhantomData,
@@ -87,7 +85,6 @@ impl<G: GroupDef, Missing> Group<G, Missing> {
             defaults: self.defaults,
             decode_error: self.decode_error,
             uninterruptible: self.uninterruptible,
-            states: self.states,
             layers: self.layers,
             endpoints: self.endpoints,
             _marker: PhantomData,
@@ -162,16 +159,18 @@ impl<G: GroupDef, Missing> Group<G, Missing> {
         self
     }
 
-    /// Registers a value for every endpoint in the group.
+    /// Supplies the value for the group's [`Provide<T>`] middleware.
     ///
-    /// Works like [`Router::state`](crate::Router::state); a group's value is
-    /// more specific than one registered on a router the group was merged or
-    /// nested into. Registering a second value of the same type replaces the
-    /// first.
+    /// Shorthand for `.middleware(State(value))`: every request gets a
+    /// clone, read with `req.provided.get::<T, _>()`. The group must declare
+    /// `Provide<T>`.
     #[must_use]
-    pub fn state<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
-        state::insert(&mut self.states, value);
-        self
+    pub fn state<T, I>(self, value: T) -> Group<G, Missing::Rest>
+    where
+        T: Clone + Send + Sync + 'static,
+        Missing: Remove<Provide<T>, I>,
+    {
+        self.middleware(State(value))
     }
 }
 
@@ -184,7 +183,6 @@ impl<G: GroupDef, Missing: Complete> Group<G, Missing> {
             defaults,
             decode_error,
             uninterruptible,
-            states,
             layers,
             mut endpoints,
             _marker,
@@ -200,7 +198,6 @@ impl<G: GroupDef, Missing: Complete> Group<G, Missing> {
                 defaults,
                 decode_error,
                 uninterruptible,
-                states,
             },
             endpoints,
         )
@@ -215,7 +212,6 @@ impl<G, Missing> std::fmt::Debug for Group<G, Missing> {
             .field("defaults", &self.defaults)
             .field("decode_error", &self.decode_error)
             .field("uninterruptible", &self.uninterruptible)
-            .field("states", &self.states)
             .field("endpoints", &self.endpoints)
             .finish_non_exhaustive()
     }
@@ -234,7 +230,6 @@ pub struct GroupInfo {
     defaults: Annotations,
     decode_error: Option<DecodeErrorResponse>,
     uninterruptible: bool,
-    states: Vec<StateEntry>,
 }
 
 impl GroupInfo {
@@ -266,11 +261,6 @@ impl GroupInfo {
     /// Whether the group made its endpoints uninterruptible.
     pub(crate) const fn uninterruptible(&self) -> bool {
         self.uninterruptible
-    }
-
-    /// The values registered with [`Group::state`].
-    pub(crate) fn states(&self) -> &[StateEntry] {
-        &self.states
     }
 }
 

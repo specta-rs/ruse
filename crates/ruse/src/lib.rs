@@ -112,7 +112,7 @@ pub use response::{NoHeaders, Response, WithHeaders};
 pub use router::Router;
 pub use spawner::Spawner;
 pub use sse::{Event, Sse};
-pub use state::State;
+pub use state::{Provide, State};
 pub use status::HttpStatus;
 pub use timer::Timer;
 pub use union::{

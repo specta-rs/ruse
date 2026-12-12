@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use http::{HeaderValue, StatusCode, header};
 use ruse::{
-    DecodeError, Endpoint, Group, GroupDef, HttpStatus, Path, ReplyOf, Request, RequestOf,
-    Responses, Router, State, StatusCode as RuseStatusCode, response,
+    DecodeError, Endpoint, Group, GroupDef, HttpStatus, Path, Provide, ReplyOf, Request, RequestOf,
+    Responses, Router, State, StatusCode as RuseStatusCode, With, response,
 };
 use ruse_openapi::{Info, License, OpenAPI, generate};
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,7 @@ struct AppState {
     greeting: Arc<str>,
 }
 
-/// The router-scoped state, shared by the rest of the application.
+/// The version endpoint's own state.
 #[derive(Clone)]
 struct ServerState {
     version: &'static str,
@@ -78,13 +78,14 @@ const LICENSE: License = License {
 
 // Groups --------------------------------------------------------------------
 
-/// User management, under `/users`. Its operation ids are `users.*`.
+/// User management, under `/users`. Its operation ids are `users.*`, and
+/// every handler in it reads the shared `AppState`.
 struct Users;
 impl GroupDef for Users {
     const ID: &'static str = "users";
     const PREFIX: Option<&'static str> = Some("/users");
     type Api = ();
-    type Middleware = ();
+    type Middleware = (Provide<AppState>,);
 }
 
 /// Liveness checks. A top-level group keeps plain operation ids.
@@ -104,7 +105,8 @@ type ListUsersApi = Endpoint<(), response::Ok<Vec<User>>, response::Of<Validatio
 type GetUserApi =
     Endpoint<Path<UserPath>, response::Ok<User>, response::Of<ValidationError>, Users>;
 type HealthApi = Endpoint<(), response::Ok<Health>, (), HealthChecks>;
-type VersionApi = Endpoint<(), response::Ok<Version>>;
+// An ungrouped endpoint can still take state: its own `Provide` middleware.
+type VersionApi = Endpoint<(), response::Ok<Version>, (), With<(), (Provide<ServerState>,)>>;
 
 const LIST_USERS: ListUsersApi = Endpoint::get("list", "/");
 const GET_USER: GetUserApi = Endpoint::get("get", "/:id");
@@ -114,17 +116,16 @@ const VERSION: VersionApi = Endpoint::get("version", "/version").prefix("/api");
 
 // Handlers ------------------------------------------------------------------
 
-async fn list_users(
-    state: State<AppState>,
-    _req: RequestOf<ListUsersApi>,
-) -> ReplyOf<ListUsersApi> {
+async fn list_users(req: RequestOf<ListUsersApi>) -> ReplyOf<ListUsersApi> {
+    let state: &AppState = req.provided.get();
     Ok(Responses::new(vec![User {
         id: 1,
         name: state.greeting.to_string(),
     }]))
 }
 
-async fn get_user(state: State<AppState>, req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
+async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
+    let state: &AppState = req.provided.get();
     Ok(Responses::new(User {
         id: req.path.id,
         name: format!("{}, user {}", state.greeting, req.path.id),
@@ -137,7 +138,8 @@ async fn health(_req: RequestOf<HealthApi>) -> ReplyOf<HealthApi> {
     }))
 }
 
-async fn version(state: State<ServerState>, _req: RequestOf<VersionApi>) -> ReplyOf<VersionApi> {
+async fn version(req: RequestOf<VersionApi>) -> ReplyOf<VersionApi> {
+    let state: &ServerState = req.provided.get();
     Ok(Responses::new(Version {
         version: state.version.into(),
     }))
@@ -191,8 +193,8 @@ async fn build() -> Router {
             greeting: "hello".into(),
         })
         .on_decode_error::<ValidationError>()
-        .with(LIST_USERS.handle_state(list_users))
-        .with(GET_USER.handle_state(get_user));
+        .with(LIST_USERS.handle(list_users))
+        .with(GET_USER.handle(get_user));
 
     let health = Group::<HealthChecks>::new()
         .annotate(OpenAPI::Description("Liveness checks"))
@@ -201,10 +203,12 @@ async fn build() -> Router {
     let router = Router::new()
         .group(users)
         .group(health)
-        .with(VERSION.handle_state(version))
-        .state(ServerState {
-            version: env!("CARGO_PKG_VERSION"),
-        })
+        .with(VERSION.handle_with(
+            (State(ServerState {
+                version: env!("CARGO_PKG_VERSION"),
+            }),),
+            version,
+        ))
         .nest("/admin", admin())
         .merge(legacy())
         // Router annotations describe the generated document, not its

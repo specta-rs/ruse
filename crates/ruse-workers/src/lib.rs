@@ -15,11 +15,15 @@
 //! bindings such as KV, D1 and secrets:
 //!
 //! ```no_run
+//! # fn hello(greeting: String) -> ruse::ErasedEndpoint {
+//! #     ruse::Endpoint::<(), ruse::response::Ok<String>>::get("hello", "/hello")
+//! #         .handle(move |_| { let greeting = greeting.clone(); async move { Ok(ruse::Responses::new(greeting)) } })
+//! # }
 //! let app = ruse_workers::App::lazy(|env| async move {
 //!     // `env` is the request's `worker::Env`. The build future doesn't need
 //!     // to be `Send`, so `!Send` bindings can be used directly.
 //!     let greeting = env.var("GREETING").map(|value| value.to_string());
-//!     ruse::Router::new().state(greeting.unwrap_or_else(|_| "Hello".to_owned()))
+//!     ruse::Router::new().with(hello(greeting.unwrap_or_else(|_| "Hello".to_owned())))
 //! });
 //! # let _ = app;
 //! ```
@@ -87,10 +91,14 @@ impl App {
     ///
     /// ```no_run
     /// use ruse::Router;
+    /// # fn hello(greeting: String) -> ruse::ErasedEndpoint {
+    /// #     ruse::Endpoint::<(), ruse::response::Ok<String>>::get("hello", "/hello")
+    /// #         .handle(move |_| { let greeting = greeting.clone(); async move { Ok(ruse::Responses::new(greeting)) } })
+    /// # }
     ///
     /// let app = ruse_workers::App::lazy(|env| async move {
     ///     let greeting = env.var("GREETING").map(|value| value.to_string());
-    ///     Router::new().state(greeting.unwrap_or_else(|_| "Hello".to_owned()))
+    ///     Router::new().with(hello(greeting.unwrap_or_else(|_| "Hello".to_owned())))
     /// });
     /// ```
     pub fn lazy<F, Fut>(build: F) -> Self

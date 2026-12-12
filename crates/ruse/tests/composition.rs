@@ -3,7 +3,8 @@
 use http::{Request as HttpRequest, Response as HttpResponse, StatusCode, header};
 use ruse::{
     Annotation, Body, DecodeError, Endpoint, ErasedEndpoint, Group, GroupDef, HttpStatus, Json,
-    Path, ReplyOf, Request, RequestOf, Responses, Router, State, ValidationErrorKind, response,
+    Path, Provide, ReplyOf, Request, RequestOf, Responses, Router, State, ValidationErrorKind,
+    With, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -668,6 +669,9 @@ fn two_fallbacks_at_the_same_prefix_fail_validation() {
 }
 
 // State ---------------------------------------------------------------------
+//
+// State is a `Provide<T>` middleware: declared in the stack, supplied with a
+// `State<T>` layer, and read from `req.provided`.
 
 #[derive(Clone)]
 struct Config {
@@ -679,62 +683,61 @@ struct Greeting {
     name: String,
 }
 
-async fn greet(
-    state: State<Config>,
-    _req: Request<()>,
-) -> ruse::Result<Responses<response::Ok<Greeting>>> {
+struct Configured;
+impl GroupDef for Configured {
+    const ID: &'static str = "configured";
+    type Api = ();
+    type Middleware = (Provide<Config>,);
+}
+
+type GreetApi = Endpoint<(), response::Ok<Greeting>, (), Configured>;
+type OwnStateApi = Endpoint<(), response::Ok<Greeting>, (), With<(), (Provide<Config>,)>>;
+
+async fn greet(req: RequestOf<GreetApi>) -> ReplyOf<GreetApi> {
     Ok(Responses::new(Greeting {
-        name: state.name.to_owned(),
+        name: req.provided.get::<Config, _>().name.to_owned(),
     }))
 }
 
-fn stateful(id: &'static str, path: &'static str) -> ErasedEndpoint {
-    Endpoint::<(), response::Ok<Greeting>>::get(id, path).handle_state(greet)
+async fn greet_own(req: RequestOf<OwnStateApi>) -> ReplyOf<OwnStateApi> {
+    Ok(Responses::new(Greeting {
+        name: req.provided.get::<Config, _>().name.to_owned(),
+    }))
+}
+
+fn own_state(id: &'static str, path: &'static str, name: &'static str) -> ErasedEndpoint {
+    OwnStateApi::get(id, path).handle_with((State(Config { name }),), greet_own)
 }
 
 #[tokio::test]
-async fn state_is_registered_by_type() {
-    let router = Router::new()
-        .with(stateful("router", "/router"))
-        .state(Config { name: "router" });
+async fn a_group_provides_state() {
+    let group = Group::<Configured>::new()
+        .with(GreetApi::get("grouped", "/grouped").handle(greet))
+        .state(Config { name: "group" });
+    let router = Router::new().group(group);
     router.validate().unwrap();
-    let greeting: Greeting = send(&router, "GET", "/router", &[], b"").await.json();
-    assert_eq!(greeting.name, "router");
+
+    let greeting: Greeting = send(&router, "GET", "/grouped", &[], b"").await.json();
+    assert_eq!(greeting.name, "group");
 }
 
 #[tokio::test]
-async fn a_group_state_is_more_specific_than_the_router_state() {
-    let group = Group::<G>::new().state(Config { name: "group" }).with(
-        Endpoint::<(), response::Ok<Greeting>, (), G>::get("grouped", "/grouped")
-            .handle_state(greet),
-    );
+async fn an_endpoint_provides_its_own_state() {
     let router = Router::new()
-        .with(stateful("router", "/router"))
-        .group(group)
-        .state(Config { name: "router" });
+        .with(own_state("first", "/first", "first"))
+        .with(own_state("second", "/second", "second"));
 
-    let grouped: Greeting = send(&router, "GET", "/grouped", &[], b"").await.json();
-    assert_eq!(grouped.name, "group");
-    let router_scoped: Greeting = send(&router, "GET", "/router", &[], b"").await.json();
-    assert_eq!(router_scoped.name, "router");
-}
-
-#[test]
-fn a_missing_state_is_a_validation_error() {
-    let router = Router::new().with(stateful("missing", "/missing"));
-    let error = router.validate().unwrap_err();
-    assert_eq!(error.kind(), ValidationErrorKind::MissingState);
-    assert!(error.message().contains("Config"), "{}", error.message());
+    let first: Greeting = send(&router, "GET", "/first", &[], b"").await.json();
+    assert_eq!(first.name, "first");
+    let second: Greeting = send(&router, "GET", "/second", &[], b"").await.json();
+    assert_eq!(second.name, "second");
 }
 
 #[tokio::test]
-async fn a_merged_state_is_scoped_to_its_endpoints() {
-    let inner = Router::new()
-        .with(stateful("inner", "/inner"))
-        .state(Config { name: "inner" });
+async fn merged_routers_keep_their_endpoints_state() {
+    let inner = Router::new().with(own_state("inner", "/inner", "inner"));
     let router = Router::new()
-        .with(stateful("outer", "/outer"))
-        .state(Config { name: "outer" })
+        .with(own_state("outer", "/outer", "outer"))
         .merge(inner);
 
     let inner: Greeting = send(&router, "GET", "/inner", &[], b"").await.json();
@@ -744,19 +747,19 @@ async fn a_merged_state_is_scoped_to_its_endpoints() {
 }
 
 #[tokio::test]
-async fn a_stateful_raw_handler_reads_the_body() {
-    let router = Router::new()
-        .with(
-            Endpoint::<Body, response::Ok<Greeting>>::post("raw", "/raw").handle_raw_state(
-                |state: State<Config>, req: ruse::RawRequest<Body>| async move {
-                    let bytes = req.body.collect().await.unwrap();
-                    Ok(Responses::new(Greeting {
-                        name: format!("{}:{}", state.name, String::from_utf8_lossy(&bytes)),
-                    }))
-                },
-            ),
-        )
-        .state(Config { name: "raw" });
+async fn a_raw_handler_reads_state_and_the_body() {
+    type RawStateApi = Endpoint<Body, response::Ok<Greeting>, (), With<(), (Provide<Config>,)>>;
+
+    let router = Router::new().with(RawStateApi::post("raw", "/raw").handle_raw_with(
+        (State(Config { name: "raw" }),),
+        |req| async move {
+            let name = req.provided.get::<Config, _>().name;
+            let bytes = req.body.collect().await.unwrap();
+            Ok(Responses::new(Greeting {
+                name: format!("{name}:{}", String::from_utf8_lossy(&bytes)),
+            }))
+        },
+    ));
 
     let reply = send(&router, "POST", "/raw", &[], b"hello").await;
     let greeting: Greeting = reply.json();

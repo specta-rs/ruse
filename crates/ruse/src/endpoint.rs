@@ -7,8 +7,7 @@ use crate::{
     annotation::{Annotation, Annotations},
     decode_error::DecodeErrorResponse,
     handler::{
-        Decoded, ErasedEndpoint, ErasedHandler, HandlerAdapter, RawRequest, Request,
-        StateHandlerAdapter, Undecoded,
+        Decoded, ErasedEndpoint, ErasedHandler, HandlerAdapter, RawRequest, Request, Undecoded,
     },
     input::{DeclaredPayload, InputType},
     meta::ResponseMeta,
@@ -21,7 +20,6 @@ use crate::{
     },
     payload::{Payload, PayloadOptions},
     prefix,
-    state::State,
     status::HttpStatus,
     union::ResponseSet,
 };
@@ -568,120 +566,6 @@ where
             self.uninterruptible,
             raw,
             slots,
-        ))
-    }
-}
-
-// State handlers predate typed middleware and only take endpoints whose stack
-// has no middleware. They're replaced by a `Provide<T>` middleware in step 6
-// of PLAN-MIDDLEWARE.md.
-impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
-where
-    Out: ResponseSet,
-    Err: ResponseSet,
-    G: Stack<Middleware = Nil, Own = Nil>,
-{
-    /// Attaches a handler that takes a clone of a registered state value.
-    ///
-    /// The handler must be
-    /// `Fn(State<S>, Request<In>) -> impl Future<Output = Reply<Out, Err>>`.
-    /// It is checked against the endpoint exactly like
-    /// [`Endpoint::handle`], and the endpoint's types are never inferred from
-    /// it.
-    ///
-    /// `S` is the handler's own type. It is inferred from a typed closure
-    /// parameter or an `async fn`, which is the only part of the signature
-    /// the endpoint doesn't declare:
-    ///
-    /// ```ignore
-    /// async fn whoami(state: State<AppState>, _req: Request<()>) -> Reply { .. }
-    ///
-    /// Endpoint::<()>::get("whoami", "/whoami").handle_state(whoami);
-    /// ```
-    ///
-    /// Register the value with [`Router::state`](crate::Router::state) or
-    /// [`Group::state`](crate::Group::state). Validation rejects an endpoint
-    /// whose state type isn't provided by its group, a merged or nested
-    /// router, or the router it was added to.
-    pub fn handle_state<F, Fut, HIn, HOut, HErr, S>(
-        self,
-        handler: F,
-    ) -> <G::Group as Membership>::Handled
-    where
-        In: Specifies<HIn>,
-        Out: Specifies<HOut>,
-        Err: Specifies<HErr>,
-        HIn: InputType + 'static,
-        HOut: 'static,
-        HErr: 'static,
-        S: Clone + Send + Sync + 'static,
-        F: Fn(State<S>, Request<HIn>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
-    {
-        let (path, invalid_prefix) = self.resolved_path();
-        <G::Group as Membership>::wrap(ErasedEndpoint::new(
-            self.method,
-            self.id,
-            path.clone(),
-            path,
-            invalid_prefix,
-            self.annotations,
-            Arc::new(StateHandlerAdapter::<_, HIn, HOut, HErr, Decoded, S> {
-                handler,
-                input: HIn::metadata(self.payload),
-                responses: self.responses.metas(),
-                errors: self.errors.metas(),
-                _marker: PhantomData,
-            }),
-            self.decode_error,
-            self.uninterruptible,
-            false,
-            Vec::new(),
-        ))
-    }
-
-    /// Attaches a raw handler that also takes a clone of a registered state
-    /// value.
-    ///
-    /// The handler must be
-    /// `Fn(State<S>, RawRequest<In>) -> impl Future<Output = Reply<Out, Err>>`.
-    /// It combines [`handle_state`](Self::handle_state) with
-    /// [`handle_raw`](Self::handle_raw): the body is handed over undecoded
-    /// and the rest works like `handle_state`.
-    pub fn handle_raw_state<F, Fut, HIn, HOut, HErr, S>(
-        self,
-        handler: F,
-    ) -> <G::Group as Membership>::Handled
-    where
-        In: Specifies<HIn>,
-        Out: Specifies<HOut>,
-        Err: Specifies<HErr>,
-        HIn: InputType + 'static,
-        HOut: 'static,
-        HErr: 'static,
-        S: Clone + Send + Sync + 'static,
-        F: Fn(State<S>, RawRequest<HIn>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
-    {
-        let (path, invalid_prefix) = self.resolved_path();
-        <G::Group as Membership>::wrap(ErasedEndpoint::new(
-            self.method,
-            self.id,
-            path.clone(),
-            path,
-            invalid_prefix,
-            self.annotations,
-            Arc::new(StateHandlerAdapter::<_, HIn, HOut, HErr, Undecoded, S> {
-                handler,
-                input: HIn::metadata(self.payload),
-                responses: self.responses.metas(),
-                errors: self.errors.metas(),
-                _marker: PhantomData,
-            }),
-            self.decode_error,
-            self.uninterruptible,
-            true,
-            Vec::new(),
         ))
     }
 }

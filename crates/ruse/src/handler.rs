@@ -16,7 +16,6 @@ use crate::{
     middleware::{Context, Level, Provided, Rest, Slot, Supplied, TakeValues, list::Nil, supply},
     prefix,
     response::{EncodeCx, EncodeError, Encoding},
-    state::{self, State, StateEntry, StateKey},
     timer::Timer,
     union::{Errors, ResponseParts, Responses},
     ws,
@@ -159,7 +158,6 @@ pub struct ErasedEndpoint {
 pub(crate) struct EndpointScope {
     pub(crate) annotations: Annotations,
     pub(crate) decode_error: Option<DecodeErrorResponse>,
-    pub(crate) states: Vec<StateEntry>,
 }
 
 impl fmt::Debug for EndpointScope {
@@ -167,7 +165,6 @@ impl fmt::Debug for EndpointScope {
         f.debug_struct("EndpointScope")
             .field("annotations", &self.annotations)
             .field("decode_error", &self.decode_error)
-            .field("states", &self.states)
             .finish_non_exhaustive()
     }
 }
@@ -337,20 +334,12 @@ impl ErasedEndpoint {
     /// Whether the handler reads the body itself.
     ///
     /// Set by [`Endpoint::handle_raw`](crate::Endpoint::handle_raw) and
-    /// [`Endpoint::handle_raw_state`](crate::Endpoint::handle_raw_state),
+    /// [`Endpoint::handle_raw_with`](crate::Endpoint::handle_raw_with),
     /// which hand the body over undecoded. A raw endpoint never checks the
     /// request's content type or body size, so it never answers `415` or
     /// `413` itself.
     pub const fn is_raw(&self) -> bool {
         self.raw
-    }
-
-    /// The name of the state type the handler needs, if any.
-    ///
-    /// This is the `S` of
-    /// [`Endpoint::handle_state`](crate::Endpoint::handle_state).
-    pub fn state_type(&self) -> Option<&'static str> {
-        self.handler.state().map(|key| key.name)
     }
 
     /// The decode error replacement most specific to this endpoint: its own,
@@ -403,54 +392,17 @@ impl ErasedEndpoint {
         self.path = Cow::Owned(prefix::join(prefix, &self.path));
     }
 
-    /// The state type the handler needs, if any.
-    pub(crate) fn state_key(&self) -> Option<StateKey> {
-        self.handler.state()
-    }
-
-    /// Whether this endpoint's group, merged routers or `router_states`
-    /// provide `key`.
-    pub(crate) fn has_state(&self, key: StateKey, router_states: &[StateEntry]) -> bool {
-        self.find_state(key, router_states).is_some()
-    }
-
-    /// The most specific clone of the value registered for `key`.
-    ///
-    /// The search is a linear scan over a handful of entries: no map is built
-    /// per request.
-    fn find_state(
-        &self,
-        key: StateKey,
-        router_states: &[StateEntry],
-    ) -> Option<Arc<dyn Any + Send + Sync>> {
-        let value = self
-            .group
-            .as_ref()
-            .and_then(|group| state::find(group.states(), key))
-            .or_else(|| {
-                self.scopes
-                    .iter()
-                    .find_map(|scope| state::find(&scope.states, key))
-            })
-            .or_else(|| state::find(router_states, key))?;
-        Some(Arc::clone(value))
-    }
-
     /// Decodes a request, calls the handler and encodes the result.
     pub(crate) fn call(
         &self,
         request: Incoming,
         decode_errors: DecodeErrors,
-        router_states: &[StateEntry],
     ) -> BoxFuture<HttpResponse<Body>> {
-        let state = self
-            .state_key()
-            .and_then(|key| self.find_state(key, router_states));
         if self.middleware.is_empty() {
             return self
                 .handler
                 .clone()
-                .call(request, decode_errors, state, Context::new());
+                .call(request, decode_errors, Context::new());
         }
         // Validation reports a missing layer; an unvalidated router still
         // answers rather than panicking.
@@ -469,7 +421,6 @@ impl ErasedEndpoint {
             index: 0,
             handler: Arc::clone(&self.handler),
             decode_errors,
-            state,
         }
         .run(request, Context::new())
     }
@@ -854,16 +805,12 @@ pub(crate) trait ErasedHandler: Send + Sync + 'static {
 
     fn errors(&self) -> &[ResponseMeta];
 
-    /// The state type the handler takes, if any.
-    fn state(&self) -> Option<StateKey>;
-
     /// Decodes `request`, calls the handler with the values in `cx` and
     /// encodes the result.
     fn call(
         self: Arc<Self>,
         request: Incoming,
         decode_errors: DecodeErrors,
-        state: Option<Arc<dyn Any + Send + Sync>>,
         cx: Context,
     ) -> BoxFuture<HttpResponse<Body>>;
 }
@@ -900,15 +847,10 @@ where
         &self.errors
     }
 
-    fn state(&self) -> Option<StateKey> {
-        None
-    }
-
     fn call(
         self: Arc<Self>,
         request: Incoming,
         decode_errors: DecodeErrors,
-        _state: Option<Arc<dyn Any + Send + Sync>>,
         mut cx: Context,
     ) -> BoxFuture<HttpResponse<Body>> {
         Box::pin(async move {
@@ -925,84 +867,6 @@ where
             };
 
             match (self.handler)(request).await {
-                Ok(responses) => encode_selected(
-                    &self.responses,
-                    responses.into_parts(),
-                    &negotiation,
-                    StatusCode::NO_CONTENT,
-                ),
-                Err(errors) => encode_selected(
-                    &self.errors,
-                    errors.into_parts(),
-                    &negotiation,
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                ),
-            }
-        })
-    }
-}
-
-/// A handler adapter that takes a state value before the request.
-#[allow(clippy::large_types_passed_by_value)]
-pub(crate) struct StateHandlerAdapter<F, In, Out, Err, M, S> {
-    pub(crate) handler: F,
-    pub(crate) input: InputMeta,
-    pub(crate) responses: Vec<ResponseMeta>,
-    pub(crate) errors: Vec<ResponseMeta>,
-    #[allow(clippy::type_complexity)]
-    pub(crate) _marker: PhantomData<fn(In, S, M) -> (Out, Err)>,
-}
-
-impl<F, Fut, In, Out, Err, M, S> ErasedHandler for StateHandlerAdapter<F, In, Out, Err, M, S>
-where
-    F: Fn(State<S>, M::Request<Nil>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static,
-    In: InputType + 'static,
-    M: HandlerMode<In>,
-    Out: 'static,
-    Err: 'static,
-    S: Clone + Send + Sync + 'static,
-{
-    fn input(&self) -> InputMeta {
-        self.input
-    }
-
-    fn responses(&self) -> &[ResponseMeta] {
-        &self.responses
-    }
-
-    fn errors(&self) -> &[ResponseMeta] {
-        &self.errors
-    }
-
-    fn state(&self) -> Option<StateKey> {
-        Some(StateKey::of::<S>())
-    }
-
-    fn call(
-        self: Arc<Self>,
-        request: Incoming,
-        decode_errors: DecodeErrors,
-        state: Option<Arc<dyn Any + Send + Sync>>,
-        _cx: Context,
-    ) -> BoxFuture<HttpResponse<Body>> {
-        Box::pin(async move {
-            let negotiation = Negotiation::of(&request);
-            let request = match M::decode(&self.input, request, decode_errors).await {
-                Ok(request) => request,
-                Err(response) => return response,
-            };
-            // Validation catches a missing state before a router is served.
-            // An unvalidated router still answers rather than panicking.
-            let Some(state) = state else {
-                return status_response(StatusCode::INTERNAL_SERVER_ERROR);
-            };
-            let Ok(state) = state.downcast::<S>() else {
-                return status_response(StatusCode::INTERNAL_SERVER_ERROR);
-            };
-            let state = State((*state).clone());
-
-            match (self.handler)(state, request).await {
                 Ok(responses) => encode_selected(
                     &self.responses,
                     responses.into_parts(),

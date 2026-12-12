@@ -247,23 +247,23 @@ fn only_raw_handlers_are_marked_raw() {
 }
 
 #[test]
-fn handle_raw_state_is_also_marked_raw() {
+fn handle_raw_with_is_also_marked_raw() {
     #[derive(Clone)]
     struct AppState;
 
-    type StateApi = Endpoint<(), response::Ok<Text>>;
+    type StateApi =
+        Endpoint<(), response::Ok<Text>, (), ruse::With<(), (ruse::Provide<AppState>,)>>;
 
-    async fn raw_with_state(
-        _state: ruse::State<AppState>,
-        request: RawRequestOf<StateApi>,
-    ) -> ReplyOf<StateApi> {
+    async fn raw_with_state(request: RawRequestOf<StateApi>) -> ReplyOf<StateApi> {
+        let _state: &AppState = request.provided.get();
         let body = request.body.collect().await.unwrap();
         Ok(Responses::new(String::from_utf8(body.to_vec()).unwrap()))
     }
 
-    let router = Router::new()
-        .state(AppState)
-        .with(StateApi::post("rawState", "/raw-state").handle_raw_state(raw_with_state));
+    let router = Router::new().with(
+        StateApi::post("rawState", "/raw-state")
+            .handle_raw_with((ruse::State(AppState),), raw_with_state),
+    );
 
     assert!(router.endpoints()[0].is_raw());
 }

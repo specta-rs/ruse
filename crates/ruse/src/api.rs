@@ -10,6 +10,7 @@ use crate::{
         ApiDef, Complete, GroupDef, Layer, Level, Supplied,
         list::{Nil, Remove, TypeList},
     },
+    state::{Provide, State},
 };
 
 /// The groups of the API `A`, with the layers for its middleware.
@@ -79,6 +80,17 @@ impl<A: ApiDef, Missing> Api<A, Missing> {
             groups: self.groups,
             _marker: PhantomData,
         }
+    }
+
+    /// Supplies the value for the API's [`Provide<T>`](crate::Provide)
+    /// middleware: shorthand for `.middleware(State(value))`.
+    #[must_use]
+    pub fn state<T, I>(self, value: T) -> Api<A, Missing::Rest>
+    where
+        T: Clone + Send + Sync + 'static,
+        Missing: Remove<Provide<T>, I>,
+    {
+        self.middleware(State(value))
     }
 
     /// Adds a complete group of this API.
