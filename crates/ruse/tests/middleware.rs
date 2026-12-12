@@ -354,3 +354,43 @@ fn endpoints_without_middleware_keep_their_errors() {
     fn same<A: ruse::Specifies<B>, B>() {}
     same::<ruse::MergedErrors<Plain>, response::Of<NotFound>>();
 }
+
+#[tokio::test]
+async fn streamed_responses_pass_through_middleware() {
+    use futures_util::stream;
+
+    struct Downloads;
+    impl GroupDef for Downloads {
+        const ID: &'static str = "downloads";
+        type Api = ();
+        type Middleware = (ruse::Provide<&'static str>,);
+    }
+
+    type DownloadApi = Endpoint<(), response::Ok<Body>, (), Downloads>;
+
+    let router = Router::new().group(Group::<Downloads>::new().state("chunk").with(
+        DownloadApi::get("download", "/download").handle(|req| async move {
+            let chunk: &'static str = req.provided.get::<&'static str, _>();
+            let chunks = stream::iter([chunk, "-", chunk].map(|part| {
+                Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(part.as_bytes()))
+            }));
+            Ok(Responses::new(Body::from_stream(chunks).with_length(11)))
+        }),
+    ));
+
+    let response = router
+        .handle(
+            http::Request::builder()
+                .uri("/download")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    let mut body = response.into_body();
+    assert_eq!(body.size_hint().exact(), Some(11));
+    let mut chunks = Vec::new();
+    while let Some(chunk) = body.chunk().await {
+        chunks.push(chunk.unwrap());
+    }
+    assert_eq!(chunks, ["chunk", "-", "chunk"], "chunks arrive one by one");
+}

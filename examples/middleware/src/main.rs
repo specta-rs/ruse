@@ -1,0 +1,432 @@
+//! Typed middleware, state and security.
+//!
+//! Middleware here works like Effect's `HttpApiMiddleware`: a middleware is
+//! declared once as a type, an API, a group or an endpoint lists it, and its
+//! implementation (a layer) is supplied separately. An endpoint names only
+//! its group, `Endpoint<In, Out, Err, Users>`; everything the group's and the
+//! API's middleware provide, fail with or require is part of the endpoint's
+//! type, so the handler, the client and `OpenAPI` all see it.
+//!
+//! The application:
+//!
+//! - `MyApi` gives every request an id (`RequestIds`), and echoes it in an
+//!   `x-request-id` header;
+//! - `Users` reads the shared `AppState` (`Provide<AppState>`) and needs a
+//!   session (`SessionAuth`, a bearer token), which its handlers receive;
+//! - renaming yourself is rate limited (`RateLimit`, endpoint-level), which
+//!   reads the session `SessionAuth` provided;
+//! - `Public` has the login endpoint that hands out tokens.
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use http::{HeaderValue, Response as HttpResponse};
+use ruse::{
+    Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, HttpStatus, Json, LayerRequest,
+    Middleware, Next, Provide, ReplyOf, RequestOf, Responses, Router, StatusCode, With, errors,
+    response,
+    security::{Bearer, CredentialOf, Name, SecurityLayer},
+};
+use ruse_openapi::{Info, generate};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+// Types -----------------------------------------------------------------------
+
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
+struct User {
+    name: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+struct Login {
+    name: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+struct Token {
+    token: String,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+struct Rename {
+    name: String,
+}
+
+/// Sent when a user renames themselves too often.
+#[derive(Debug, Deserialize, Serialize, Type)]
+struct TooManyRequests {
+    limit: u32,
+}
+
+impl HttpStatus for TooManyRequests {
+    const STATUS: StatusCode = StatusCode::TOO_MANY_REQUESTS;
+}
+
+/// The request's id, provided by `RequestIds`.
+#[derive(Clone, Debug)]
+struct RequestId(u64);
+
+/// The signed-in user, provided by `SessionAuth`.
+#[derive(Clone, Debug)]
+struct Session {
+    token: String,
+    user: String,
+}
+
+/// State shared by the `Users` handlers. Cloned per request, so it's
+/// `Arc`-backed.
+#[derive(Clone, Default)]
+struct AppState {
+    sessions: Arc<Mutex<HashMap<String, String>>>,
+}
+
+// Middleware declarations -------------------------------------------------------
+//
+// A declaration is a type with no behaviour: what it provides, what it reads
+// from middleware outside it, what it fails with, and which security schemes
+// it accepts. Every associated type is written out; `()` means none.
+
+struct RequestIds;
+impl Middleware for RequestIds {
+    type Provides = (RequestId,);
+    type Requires = ();
+    type Errors = ();
+    type Security = ();
+}
+
+/// Names the bearer scheme in `OpenAPI`.
+struct SessionToken;
+impl Name for SessionToken {
+    const NAME: &'static str = "session";
+    const DESCRIPTION: Option<&'static str> = Some("A token from `POST /login`");
+}
+
+struct SessionAuth;
+impl Middleware for SessionAuth {
+    type Provides = (Session,);
+    type Requires = ();
+    type Errors = response::Of<errors::Unauthorized>;
+    type Security = (Bearer<SessionToken>,);
+}
+
+struct RateLimit;
+impl Middleware for RateLimit {
+    type Provides = ();
+    // Checked at compile time: `SessionAuth` runs outside `RateLimit`.
+    type Requires = (Session,);
+    type Errors = response::Of<TooManyRequests>;
+    type Security = ();
+}
+
+// The API and its groups --------------------------------------------------------
+
+struct MyApi;
+impl ApiDef for MyApi {
+    type Middleware = (RequestIds,);
+}
+
+struct Users;
+impl GroupDef for Users {
+    const ID: &'static str = "users";
+    const PREFIX: Option<&'static str> = Some("/users");
+    type Api = MyApi;
+    type Middleware = (Provide<AppState>, SessionAuth);
+}
+
+struct Public;
+impl GroupDef for Public {
+    const ID: &'static str = "public";
+    const TOP_LEVEL: bool = true;
+    type Api = MyApi;
+    type Middleware = ();
+}
+
+// Endpoints ---------------------------------------------------------------------
+//
+// Each endpoint names its group. `ME` can fail with `Unauthorized` and
+// `RENAME` with `TooManyRequests` too, though neither lists them.
+
+type MeApi = Endpoint<(), response::Ok<User>, (), Users>;
+type RenameApi = Endpoint<Json<Rename>, response::Ok<User>, (), With<Users, (RateLimit,)>>;
+type LoginApi = Endpoint<Json<Login>, response::Ok<Token>, (), Public>;
+
+const ME: MeApi = Endpoint::get("me", "/me");
+const RENAME: RenameApi = Endpoint::post("rename", "/me/name");
+const LOGIN: LoginApi = Endpoint::post("login", "/login");
+
+// Handlers ----------------------------------------------------------------------
+
+async fn me(req: RequestOf<MeApi>) -> ReplyOf<MeApi> {
+    let session: &Session = req.provided.get();
+    Ok(Responses::new(User {
+        name: session.user.clone(),
+    }))
+}
+
+async fn rename(req: RequestOf<RenameApi>) -> ReplyOf<RenameApi> {
+    let session: &Session = req.provided.get();
+    let state: &AppState = req.provided.get();
+    let name = req.payload.name;
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(session.token.clone(), name.clone());
+    Ok(Responses::new(User { name }))
+}
+
+/// A demo login: every name gets a fresh token. The handler can read the
+/// request id the API's middleware provided.
+fn login(state: AppState) -> impl Fn(RequestOf<LoginApi>) -> std::future::Ready<ReplyOf<LoginApi>> {
+    move |req| {
+        let id: &RequestId = req.provided.get();
+        let token = format!("token-{}", id.0);
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(token.clone(), req.payload.name);
+        std::future::ready(Ok(Responses::new(Token { token })))
+    }
+}
+
+// Layers --------------------------------------------------------------------------
+//
+// A layer implements one declaration. Its dependencies are fields; what it
+// provides goes to `next.run`, and it can only fail with the declaration's
+// errors.
+
+#[derive(Default)]
+struct RequestIdsLayer {
+    next: AtomicU64,
+}
+
+impl ruse::Layer for RequestIdsLayer {
+    type Middleware = RequestIds;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<RequestIds>,
+    ) -> Result<HttpResponse<Body>, Errors<()>> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut response = next.run(request, (RequestId(id),)).await;
+        response
+            .headers_mut()
+            .insert("x-request-id", HeaderValue::from(id));
+        Ok(response)
+    }
+}
+
+/// A security layer receives the bearer token already decoded. A missing
+/// token is an empty one.
+struct SessionAuthLayer {
+    state: AppState,
+}
+
+impl SecurityLayer for SessionAuthLayer {
+    type Middleware = SessionAuth;
+
+    async fn authenticate(
+        &self,
+        token: CredentialOf<SessionAuth>,
+        request: LayerRequest,
+        next: Next<SessionAuth>,
+    ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
+        let user = self
+            .state
+            .sessions
+            .lock()
+            .unwrap()
+            .get(token.expose())
+            .cloned();
+        let Some(user) = user else {
+            return Err(Errors::new(errors::Unauthorized));
+        };
+        let session = Session {
+            token: token.into_inner(),
+            user,
+        };
+        Ok(next.run(request, (session,)).await)
+    }
+}
+
+struct RateLimitLayer {
+    limit: u32,
+    counts: Mutex<HashMap<String, u32>>,
+}
+
+impl ruse::Layer for RateLimitLayer {
+    type Middleware = RateLimit;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<RateLimit>,
+    ) -> Result<HttpResponse<Body>, Errors<response::Of<TooManyRequests>>> {
+        let session: &Session = next.get();
+        let over = {
+            let mut counts = self.counts.lock().unwrap();
+            let count = counts.entry(session.token.clone()).or_default();
+            *count += 1;
+            *count > self.limit
+        };
+        if over {
+            return Err(Errors::new(TooManyRequests { limit: self.limit }));
+        }
+        Ok(next.run(request, ()).await)
+    }
+}
+
+// The router --------------------------------------------------------------------
+
+fn build(rename_limit: u32) -> Router {
+    let state = AppState::default();
+
+    // Every layer the group's type declares must be supplied before the
+    // group can be added; a missing or extra one fails to compile.
+    let users = Group::<Users>::new()
+        .state(state.clone())
+        .middleware(SessionAuthLayer {
+            state: state.clone(),
+        })
+        .with(ME.handle(me))
+        .with(RENAME.handle_with(
+            (RateLimitLayer {
+                limit: rename_limit,
+                counts: Mutex::default(),
+            },),
+            rename,
+        ));
+
+    let public = Group::<Public>::new().with(LOGIN.handle(login(state)));
+
+    let router = Api::<MyApi>::new()
+        .middleware(RequestIdsLayer::default())
+        .group(users)
+        .group(public)
+        .into_router();
+
+    let spec = generate(&router, Info::new("Middleware", "0.1.0")).expect("the router is valid");
+    router
+        .with(ruse_openapi::json_endpoint("/openapi.json", spec))
+        .merge(ruse_openapi::scalar::docs("/docs", "/openapi.json"))
+}
+
+#[tokio::main]
+async fn main() {
+    ruse_hyper::serve("0.0.0.0:3000", build(5)).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use ruse::{
+        client::{Args, ClientError},
+        security::Redacted,
+    };
+
+    use super::*;
+
+    fn none() -> Args<()> {
+        Args::new((), (), (), ruse::NoPayload)
+    }
+
+    #[test]
+    fn the_router_is_valid() {
+        build(5).validate().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_client_signs_in_and_calls_the_users_group() {
+        let client = ruse::test::client(build(2));
+
+        // `Public` needs no credentials.
+        let token = LOGIN
+            .call(
+                &client,
+                Args::new(
+                    (),
+                    (),
+                    (),
+                    Login {
+                        name: "ferris".into(),
+                    },
+                ),
+            )
+            .await
+            .unwrap()
+            .take::<Token, _>()
+            .unwrap()
+            .token;
+
+        // `ME.call(&client, ..)` wouldn't compile yet: `Users` has
+        // `SessionAuth`, and the client hasn't authenticated for it.
+        let client = client.authenticate::<SessionAuth>(Redacted::new(token));
+
+        let (me, parts) = ME.call_with_raw(&client, none()).await.unwrap();
+        assert_eq!(me.take::<User, _>().unwrap().name, "ferris");
+        assert!(parts.headers.contains_key("x-request-id"));
+
+        let rename = |name: &str| Args::new((), (), (), Rename { name: name.into() });
+        let renamed = RENAME.call(&client, rename("crab")).await.unwrap();
+        assert_eq!(renamed.take::<User, _>().unwrap().name, "crab");
+        RENAME.call(&client, rename("ferris")).await.unwrap();
+
+        // The third rename is over the limit: a declared, typed error.
+        let Err(ClientError::Declared(errors)) = RENAME.call(&client, rename("again")).await else {
+            panic!("expected the rate limit");
+        };
+        assert_eq!(errors.take::<TooManyRequests, _>().unwrap().limit, 2);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_token_is_unauthorized() {
+        let client = ruse::test::client(build(5))
+            .authenticate::<SessionAuth>(Redacted::new("nope".to_owned()));
+        let Err(ClientError::Declared(errors)) = ME.call(&client, none()).await else {
+            panic!("expected a 401");
+        };
+        assert!(errors.is::<errors::Unauthorized, _>());
+    }
+
+    #[test]
+    fn the_document_describes_security_and_middleware_errors() {
+        let router = Api::<MyApi>::new()
+            .middleware(RequestIdsLayer::default())
+            .group(
+                Group::<Users>::new()
+                    .state(AppState::default())
+                    .middleware(SessionAuthLayer {
+                        state: AppState::default(),
+                    })
+                    .with(ME.handle(me))
+                    .with(RENAME.handle_with(
+                        (RateLimitLayer {
+                            limit: 1,
+                            counts: Mutex::default(),
+                        },),
+                        rename,
+                    )),
+            )
+            .into_router();
+        let spec = generate(&router, Info::new("Middleware", "0.1.0"))
+            .unwrap()
+            .into_value();
+        assert_eq!(
+            spec["components"]["securitySchemes"]["session"]["scheme"],
+            "bearer"
+        );
+        assert_eq!(
+            spec["paths"]["/users/me"]["get"]["security"],
+            serde_json::json!([{"session": []}])
+        );
+        let rename = &spec["paths"]["/users/me/name"]["post"]["responses"];
+        assert!(rename["401"].is_object() && rename["429"].is_object());
+    }
+}

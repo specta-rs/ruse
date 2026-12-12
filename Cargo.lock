@@ -1520,6 +1520,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruse-example-middleware"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "ruse",
+ "ruse-hyper",
+ "ruse-openapi",
+ "serde",
+ "serde_json",
+ "specta",
+ "tokio",
+]
+
+[[package]]
 name = "ruse-example-workers"
 version = "0.1.0"
 dependencies = [

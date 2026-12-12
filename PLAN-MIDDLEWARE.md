@@ -583,7 +583,12 @@ compression and timeouts. It never changes types or the spec.
    this endpoint's security middleware". Credentials are only sent to
    endpoints behind their middleware.)*
 10. **Examples and docs.** `examples/middleware`; migrate
-    `examples/composition`; update PLAN-NEXT §4/§5 checkboxes.
+    `examples/composition`; update PLAN-NEXT §4/§5 checkboxes. *(done.
+    `examples/middleware` has an API-wide request id, a group with state and
+    bearer auth, an endpoint-level rate limit that requires the session, a
+    login endpoint and client tests. A streaming response is tested through
+    middleware; WebSocket upgrades go through the same response path but
+    aren't tested separately.)*
 
 ---
 

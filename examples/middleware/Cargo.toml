@@ -1,0 +1,23 @@
+[package]
+name = "ruse-example-middleware"
+description = "Typed middleware, state and security in Ruse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+http.workspace = true
+ruse.workspace = true
+ruse-hyper.workspace = true
+ruse-openapi = { workspace = true, features = ["scalar-bundled"] }
+serde = { workspace = true, features = ["derive"] }
+specta = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

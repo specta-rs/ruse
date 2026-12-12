@@ -35,6 +35,15 @@
 //! [`Responses::raw`] and [`Errors::raw`] send a response the schema doesn't
 //! describe. [`ResponseExt`] adds headers and cookies to either union.
 //!
+//! Middleware that the handler or a client can observe is typed, as in
+//! Effect's `HttpApiMiddleware`. An endpoint names its group
+//! (`Endpoint<In, Out, Err, Users>`); the group's [`GroupDef`] and its API's
+//! [`ApiDef`] list [`Middleware`] declarations, whose provided values reach
+//! the handler as `req.provided`, whose errors join the endpoint's, and whose
+//! [`security`] schemes the client must authenticate for. Implementations
+//! are [`Layer`]s supplied to [`Group`] and [`Api`], and a missing one fails
+//! to compile. State is a [`Provide`] middleware. See [`middleware`].
+//!
 //! Server-only behaviour stays out of the endpoint's type:
 //! [`Router::layer`] wraps every request with a [`ServerLayer`] for tracing or
 //! logging, and [`Endpoint::uninterruptible`] finishes the handler on the
