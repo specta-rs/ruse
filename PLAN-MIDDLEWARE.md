@@ -1,22 +1,47 @@
 # Ruse Plan: Middleware and Security
 
-**Status:** research / design proposal. This replaces sections 4 and 5 of
-[PLAN-NEXT.md](./PLAN-NEXT.md) once approved. No code is changed here.
+**Status:** design approved, implementation in progress (see §6). This
+replaces sections 4 and 5 of [PLAN-NEXT.md](./PLAN-NEXT.md).
 
-The owner deferred middleware and security with one concern:
+## The problem
 
-> middleware changing types breaks the idea of having a Rust client because
-> the endpoint would need to have the middleware typed in which means they
-> are not cleanly composable.
+A typed Rust client needs to know which errors a call can return and which
+credentials it has to send. At the call site, `GET_USER.call(&client, args)`,
+the compiler sees two types: the endpoint's and the client's. Middleware that
+adds errors or needs credentials therefore has to be reachable from one of
+them.
 
-That concern is correct about the plan as written, but it is a problem with
-*where* types change, not with compile-time checking. The recommendation is:
-**contract middleware lives in the endpoint type and implementations are
-supplied with the handler; groups and routers never rewrite endpoint types;
-server-only behaviour is an untyped layer.**
+The first draft of this plan (Design A) put the full middleware list on every
+endpoint: `Endpoint<In, Out, Err, (SessionAuth, RateLimit)>`. That works, but
+every endpoint has to restate the stack it runs under, and adding auth to a
+group means editing every endpoint in it.
+
+Effect avoids this because its client is built from the whole API value
+(`HttpApiClient.make(api)`): middleware lives on the API and its groups, and
+the endpoint never lists it. Ruse copies that hierarchy, but with **types**
+instead of a value. An endpoint names its group type, the group type names its
+middleware and its API type, and the API type names API-wide middleware. The
+endpoint names one type. Everything else is found from it.
+
+## Decisions
+
+| Question | Decision |
+|---|---|
+| Where the middleware set lives | The endpoint names a group type; `GroupDef` and `ApiDef` list middleware |
+| Levels | API, group and endpoint, like Effect. Endpoint extras are `With<G, M>` in the group slot |
+| Handler signature | One fixed signature, `Fn(RequestOf<E>) -> ReplyOf<E>`, never inferred from the handler |
+| Provided values | `req.provided`, typed from the endpoint's stack; `get::<T>()` finds a value by type |
+| `State<S>` | Folded into Provides; `handle_state` and its inference go away |
+| Implementations | Supplied on the runtime `Api`/`Group` values and `handle_with`; a missing one is a compile error (typestate) |
+| `Requires` | Values provided by middleware outside it (API, then group, then endpoint); external dependencies are layer fields |
+| Duplicate Provides | Compile error |
+| Middleware errors | Merged into `ReplyOf<E>`, the client and `OpenAPI` |
+| Client credentials | Typed set on the client, checked per call |
+| Client-side middleware | Not in v1, tracked in [#3](https://github.com/specta-rs/ruse/issues/3) |
+| Groups | `Endpoint<.., G = ()>`; typed `Group<G>` replaces `Group::new("id")` |
+| Limits, `Redacted`, `base64`, cookie helper, scheme decoding | As in the first draft (kept in §4.7) |
 
 ---
-
 ## 1. How Effect does it
 
 Source: `Effect-TS/effect-smol`, branch `main`,
@@ -163,530 +188,363 @@ argument without the ambient environment means group rewriting must go.
 
 ---
 
-## 2. Constraints in Ruse today
-
-`crates/ruse/src/endpoint.rs`:
-
-```rust
-pub struct Endpoint<In = (), Out = (), Err = ()> { /* metadata only */ }
-```
-
-`In`, `Out`, `Err` are checked at construction (`In: InputType`, `Out/Err:
-ResponseSet`) and the alias is shared by const and handler. `.handle` links
-them with `Specifies`:
-
-```rust
-pub fn handle<F, Fut, HIn, HOut, HErr>(self, handler: F) -> ErasedEndpoint
-where In: Specifies<HIn>, Out: Specifies<HOut>, Err: Specifies<HErr>, ...
-```
-
-`Specifies<T>` is implemented for `T` and `NotInferred<T>`: a known endpoint
-pins the handler's type, an unknown one is ambiguous. Handling erases
-immediately: `ErasedEndpoint` (`handler.rs`) keeps only method,
-id, path, annotations and `Arc<dyn ErasedHandler>`; `HandlerAdapter` keeps the
-input metadata and `Vec<ResponseMeta>` for successes and errors. Routers,
-groups, validation and OpenAPI never see `In`/`Out`/`Err` again. This is why
-PLAN-NEXT says groups/routers must be generic and rewrite endpoint types: there
-is no later place to add a type parameter.
-
-Error membership uses `Contains<T, const I: usize>` (`union/mod.rs`, generated
-tuples up to 16). `I` makes a type declared twice ambiguous; the runtime finds
-the declaration by `TypeId`. Merging middleware errors into the tuple reuses
-all of this, up to the 16 limit, and makes duplicate status/body a validation
-error.
-
-`Request<In>` exposes `path`, `query`, `headers`, `payload`, decoded in
-`decode_request`; request-scoped context is separate. `Router::validate` and
-`generate` read erased metadata only, so contract contributions must be folded
-into `ResponseMeta`s (and `security()`) at `.handle` time.
-
 ---
 
-## 3. Design space
+## 2. Design
 
-Criteria: compile-time guarantees, endpoint/handler reuse, Rust and TypeScript
-client ergonomics, error growth, compile cost/diagnostics, no user macros,
-security/OpenAPI fit.
-
-### Design A — `Mid` as a fourth endpoint parameter, implementation at the handler
+### 2.1 Declarations
 
 ```rust
-pub struct Endpoint<In = (), Out = (), Err = (), Mid = ()> { /* .. */ }
-
-type GetUserApi = Endpoint<
-    Path<UserPath>, response::Ok<User>, response::Of<UserNotFound>,
-    (SessionAuth,),
->;
-pub const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id");
-
-pub trait Middleware: Send + Sync + 'static {
-    type Provides: TypeList;   // inserted before the handler
-    type Requires: TypeList;   // read from earlier middleware
-    type Errors: ResponseSet;  // merged into the reply and the client
+/// A middleware declaration. Inert: no behaviour, only types.
+pub trait Middleware: 'static {
+    type Provides: TypeList;  // values inserted for everything inside it
+    type Requires: TypeList;  // values it reads from middleware outside it
+    type Errors: ResponseSet; // merged into every endpoint it applies to
 }
-pub trait SecurityMiddleware: Middleware { type Schemes: SchemeList; }
+
+/// API-wide middleware, like `HttpApi.middleware`.
+pub trait ApiDef: 'static {
+    type Middleware: MiddlewareList;
+}
+
+/// A group: identity, prefix, API and middleware, like `HttpApiGroup`.
+pub trait GroupDef: 'static {
+    const ID: &'static str;
+    const PREFIX: Option<&'static str> = None;
+    const TOP_LEVEL: bool = false;
+    type Api: ApiDef;              // `()` for no API-wide middleware
+    type Middleware: MiddlewareList;
+}
+
+/// Endpoint-specific middleware on top of a group's (or none).
+pub struct With<G, M>(PhantomData<fn() -> (G, M)>);
 ```
 
+`TypeList` and `MiddlewareList` are flat tuples up to 8 in user code;
+internally they're converted to cons lists (§3). Associated type defaults are
+unstable, so `type Api = ();` and `type Middleware = ();` are written out.
+
+The endpoint's last slot is anything implementing the sealed `Stack` trait:
+`()`, any `G: GroupDef` (blanket impl) and `With<S, M>`. `Stack` computes the
+effective middleware, outermost first: `Api::Middleware ++
+Group::Middleware ++ M`.
+
 ```rust
+pub struct Users;
+impl GroupDef for Users {
+    const ID: &'static str = "users";
+    const PREFIX: Option<&'static str> = Some("/users");
+    type Api = MyApi;
+    type Middleware = (SessionAuth,);
+}
+
+pub struct MyApi;
+impl ApiDef for MyApi { type Middleware = (RequestId,); }
+```
+
+### 2.2 Endpoints
+
+```rust
+pub struct Endpoint<In = (), Out = (), Err = (), G = ()> { .. }
+
+// Most endpoints name only their group.
+type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::Of<UserNotFound>, Users>;
+pub const GET_USER: GetUserApi = Endpoint::get("getUser", "/:id");
+
+// Endpoint-level extras, like Effect's `endpoint.middleware(..)`.
+type CreateUserApi = Endpoint<Json<NewUser>, response::Created<User>, (), With<Users, (RateLimit,)>>;
+
+// Groupless, with or without middleware.
+type HealthApi = Endpoint;
+type WebhookApi = Endpoint<Bytes, (), (), With<(), (Signature,)>>;
+```
+
+`G = ()` keeps every existing endpoint compiling unchanged.
+
+### 2.3 Handlers
+
+There is one handler signature, and every type in it comes from the endpoint:
+
+```rust
+pub type RequestOf<E> = Request<InOf<E>, ProvidesOf<E>>;
+pub type ReplyOf<E> = Reply<OutOf<E>, MergedErrors<E>>;
+
 async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
-    let session: &Session = req.provided();  // Mid: Provides<Session>
+    let session: &Session = req.provided.get();   // index trick, I inferred
+    let id: &RequestIdValue = req.provided.get();
     // ..
 }
-
-Router::new().with(GET_USER.handle_with((SessionAuthLayer::new(store),), get_user))
 ```
 
-`handle_with(layers, handler)` requires `Layers<Mid>`: one implementation per
-declaration, in order. `Mid = ()` keeps `.handle(f)`; `.handle` on middleware
-endpoints is a compile error ("use `handle_with`"). The runtime is an onion:
-each layer gets raw request parts and `Next<Requires, Provides>`, and
-`next.run(provided_tuple)` inserts the declared values into a per-request
-context before the handler.
-
-- Compile time: `Mid: Provides<T>`, `Layers<Mid>`, `Mid: Chain` (ordering,
-  disjoint provides), `Errors<M::Errors>`, scheme types.
-- Reuse: endpoint consts are unchanged across routers; handlers are reused
-  under the same alias. Groups never rewrite; group-wide middleware is an
-  alias or a typed `Group<Id, Mid>` constructor.
-- Client: the alias is the contract; Rust and TS see the same errors and
-  security. Cost: one defaulted parameter.
-
-**Typed group constructor (sugar):**
-
 ```rust
-pub struct Group<Id, Mid = ()> { /* .. */ }
-impl<Id, Mid: MiddlewareList + Chain> Group<Id, Mid> {
-    pub const fn get<In, Out, Err>(&self, id: &'static str, path: &'static str)
-        -> Endpoint<In, Out, Err, Mid> { Endpoint::get(id, path) }
-}
-pub const USERS: Group<UsersGroup, (SessionAuth,)> = Group::new(UsersGroup);
-```
-
-### Design B — Effect-style typed `Api`/`Group` with endpoint rewriting
-
-The literal PLAN-NEXT design:
-
-```rust
-let users = Group::new("users")
-    .add(GET_USER)                 // Endpoint<In, Out, Err>
-    .middleware::<SessionAuth>();  // rewrites to Endpoint<In, Out, Err, (SessionAuth,)>
-```
-
-`get_user: fn(RequestOf<GetUserApi>)` no longer matches the rewritten group;
-every handler must be re-annotated or generic over `Mid` (closures cannot
-be). TypeScript does not see this (structural types, one `api` value); Rust
-does.
-
-- Compile time: excellent; group-wide typed middleware is ergonomic.
-- Reuse: worst. Different group middleware means new handlers; `Group` and
-  `Router` become generic, `merge` needs type-level union or trait objects,
-  diagnostics and type sizes grow.
-- Client: must come from the rewritten API type, not the endpoint alias;
-  "client from the same `Endpoint` const" stops being true. TS is unaffected
-  (the spec is the same).
-- This is exactly the owner's failure mode. **Do not build.**
-
-### Design C — Security as an input part; everything else untyped layers
-
-No `Mid`; add a fifth input slot `Auth<S, T>`:
-
-```rust
-type GetUserApi = Endpoint<
-    (Path<UserPath>, Auth<Bearer<SessionToken>, Session>),
-    response::Ok<User>, response::Of<UserNotFound>,
->;
-```
-
-`Auth` decodes before the handler (`req.auth: Session`); `Authenticate`
-returns `Result<Session, E>` and `E` must be declared. All other middleware is
-an untyped `Router::layer`/`Group::layer`: no type changes, no documented
-errors.
-
-- Compile time: security yes, general `Provides` no. Reuse is perfect; the
-  Rust client calls `client.call(&EP, req)` with auth as a normal input, TS
-  sees `securitySchemes`; error growth is only the auth error.
-- Gap: request-scoped values (tenant, request id, flags) cannot reach the
-  handler with a guarantee; no `Provided<T>`.
-
-**Verdict:** the best minimal design if middleware means "security plus
-infrastructure"; it cannot express `Provided<T>`.
-
-### Design D — Runtime registry validated by `Router::validate()`
-
-Middleware is a trait object on the router; the endpoint type is unchanged;
-handlers read `req.get::<T>() -> Option<&T>` and declare requirements
-somewhere for validation. Provides/errors are not compile-time checked. The
-Rust client and TS output are unchanged, but missing typed errors. Only useful
-for server-only behaviour, where A's `ServerLayer` is simpler.
-
-### Comparison
-
-| | A: endpoint `Mid` | B: typed API rewriting | C: auth part + layers | D: runtime registry |
-|---|---|---|---|---|
-| Handler `Provides` checked | yes | yes | n/a | no |
-| Implementation/ordering checked | yes | yes | auth only | no |
-| Middleware errors in reply | yes | yes | only auth | no |
-| Endpoint const reuse | unchanged | rewritten per group | unchanged | unchanged |
-| Handler reuse across groups | same alias | no | yes | yes |
-| Rust client from endpoint alias | yes | no | yes | partly |
-| TypeScript client | spec-only | spec-only | spec-only | spec-only |
-| Group-wide typed middleware | alias/typed group | built in | auth only | no |
-| Error-union growth | bounded concat | union | only auth | none |
-| Compile cost/diagnostics | bounded | heavy | low | low |
-| Security fit | first-class | first-class | good | ad hoc |
-
-None of the designs needs user-facing macros; generated tuple impls are
-committed Rust, like `union/tuples.rs`.
-
----
-
-## 4. Recommended design (A)
-
-### 4.1 The contract boundary
-
-> If the handler or a client can observe it, it is in the endpoint type. If
-> only the server's infrastructure observes it, it is an untyped layer.
-
-Observable: provides a value the handler reads, fails with a client-visible
-error, or changes the spec (security). Logging, tracing, metrics, CORS,
-compression, timeouts and rate limiting are not.
-
-> **Status:** the untyped half is implemented. `Router::layer(impl
-> ServerLayer)` wraps each request with the matched endpoint, the request
-> metadata and the inner future, and `ruse-tracing` uses it for request spans.
-> Typed middleware (§4 above) and security (§5) remain deferred.
-
-### 4.2 Endpoint, request and handler
-
-```rust
-pub struct Endpoint<In = (), Out = (), Err = (), Mid = ()> { /* .. */ }
-
-pub trait EndpointTypes { type In; type Out; type Err; type Mid; }
-pub type RequestOf<E> = Request<<E as EndpointTypes>::In, <E as EndpointTypes>::Mid>;
-pub type ReplyOf<E> = Reply<<E as EndpointTypes>::Out, MergedErrors<E>>;
-
-pub struct Request<In: InputType, Mid = ()> {
+pub struct Request<In: InputType, P = Nil> {
     pub path: In::Path,
     pub query: In::Query,
     pub headers: In::Headers,
     pub payload: <In::Payload as PayloadPart>::Value,
-    context: Context,                 // TypeId -> Box<dyn Any + Send + Sync>
-    _marker: PhantomData<fn() -> Mid>,
+    pub provided: Provided<P>,
+    // raw parts, cookies
 }
 
-impl<In: InputType, Mid: MiddlewareList> Request<In, Mid> {
-    pub fn provided<T: Send + Sync + 'static>(&self) -> &T where Mid: Provides<T>;
-    pub fn provided_cloned<T: Clone + Send + Sync + 'static>(&self) -> T where Mid: Provides<T>;
-}
-```
-
-`Context` is private: the accessor is the only way in, so availability is the
-endpoint's type.
-
-```rust
-impl<In, Out, Err, Mid> Endpoint<In, Out, Err, Mid>
-where Mid: NoMiddleware {  // sealed, only ()
-    pub fn handle<F, ..>(self, handler: F) -> ErasedEndpoint { /* existing */ }
-}
-
-impl<In, Out, Err, Mid: MiddlewareList + Chain> Endpoint<In, Out, Err, Mid> {
-    pub fn handle_with<L, F, Fut, HIn, HMid, HOut, HErr>(
-        self, layers: L, handler: F,
-    ) -> ErasedEndpoint
-    where
-        In: Specifies<HIn>,
-        Mid: Specifies<HMid>,
-        MergedErrors<Self>: Specifies<HErr>,
-        L: Layers<Mid>,
-        HIn: InputType + 'static,
-        HMid: MiddlewareList,
-        F: Fn(Request<HIn, HMid>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static;
+impl<P> Provided<P> {
+    pub fn get<T, I>(&self) -> &T where P: Has<T, I>;
+    pub fn take<T, I>(self) -> (T, Provided<P::Rest>) where P: Remove<T, I>;
 }
 ```
 
-`NoMiddleware` is sealed with an `on_unimplemented` message: "this endpoint
-declares middleware; use `handle_with`". `Specifies` preserves the
-no-inference-from-handler rule for `Mid`. The existing `handle_raw` stays for
-`Mid = ()`; middleware endpoints that need an undecoded body use
-`handle_raw_with(layers, handler)`. `RawRequest<In, Mid>` gains the same
-context and accessors.
+`ProvidesOf<E>` is the concatenation of every effective middleware's
+`Provides`. The handler is checked with `Specifies` exactly like `In`, `Out`
+and `Err` today, so a closure takes `req`'s type from the endpoint and a named
+function must match it. `RawRequest<In, P>` gains the same field.
 
-### 4.3 Declarations and well-formedness
+### 2.4 Implementations and typestate
+
+A layer implements one declaration:
 
 ```rust
-pub trait TypeList: 'static {}
-pub trait Provides<T> {}
-pub trait Concat<Rhs> { type Output; }
+pub trait Layer: Send + Sync + 'static {
+    type Middleware: Middleware;
 
-pub trait Middleware: Send + Sync + 'static {
-    type Provides: TypeList;
-    type Requires: TypeList;
-    type Errors: ResponseSet;
+    fn call<'a>(
+        &'a self,
+        request: &'a mut RequestParts,
+        next: Next<'a, Self::Middleware>,
+    ) -> BoxFuture<'a, Result<HttpResponse<Body>, Errors<ErrorsOf<Self::Middleware>>>>;
 }
+
+impl<'a, M: Middleware> Next<'a, M> {
+    /// A value from middleware outside this one. Bounded by `M::Requires`.
+    pub fn get<T, I>(&self) -> &'a T where RequiresOf<M>: Has<T, I>;
+    /// Runs the rest of the stack. Takes every provided value, so none can be forgotten.
+    pub fn run(self, provided: M::Provides) -> BoxFuture<'a, HttpResponse<Body>>;
+}
+```
+
+The layer's failures are `Errors<M::Errors>`, typed, so it can only fail with
+what it declared. `next.run` returns the encoded inner response, which keeps
+middleware failures apart from handler failures (security needs this for
+"try the next scheme").
+
+`RequestParts` is the raw request plus matched path parameters: method, URI,
+headers, body and timer. Middleware runs before decoding; taking the body is
+terminal.
+
+Implementations are supplied on runtime values that carry a typestate list of
+what's still missing. Each `.middleware(layer)` call removes
+`L::Middleware` from it (`Remove<M, I>`, index inferred), so supplying one
+twice, or one the type doesn't declare, fails to compile. Only a complete
+value can be used:
+
+```rust
+let users = Group::<Users>::new()                  // Group<Users, Missing = (SessionAuth,)>
+    .middleware(SessionAuthLayer::new(store))      // Group<Users, ()>
+    .annotate(OpenAPI::Description("User management"))
+    .with(GET_USER.handle(get_user))
+    .with(CREATE_USER.handle_with((RateLimitLayer::new(10),), create_user));
+
+let router = Api::<MyApi>::new()                   // Api<MyApi, Missing = (RequestId,)>
+    .middleware(RequestIdLayer)
+    .group(users)                                  // requires Users::Api = MyApi and a complete group
+    .into_router();                                // requires the API to be complete
+```
+
+- `Endpoint::handle` exists only when the endpoint has no endpoint-level
+  middleware (`G` is `()` or a group). `With<_, M>` endpoints use
+  `handle_with(layers, f)`, where `layers` supplies every element of `M` in any
+  order (same typestate removal, all at once).
+- `handle` returns `Handled<G>`, which is an `ErasedEndpoint` tagged with its
+  group. `Group<G>::with` takes `Handled<G>`, and `Router::with` takes
+  `Handled<()>`. A grouped endpoint can't be added anywhere else.
+- `Router::group` takes complete groups whose `Api` is `()`. Groups under an
+  API go through `Api::group`.
+- `Api` and `Group` erase into the existing untyped `Router`, so `merge`,
+  `nest`, `ServerLayer`s and the adapters don't change.
+
+The runtime is an onion built once per endpoint when it's added, outermost
+first. Each `next.run(values)` moves the values into a per-request type map;
+the adapter builds `Provided<P>` from it by `TypeId` before calling the
+handler.
+
+### 2.5 State becomes a middleware
+
+`State<S>` and `handle_state` are removed. A built-in declaration provides a
+value with no behaviour:
+
+```rust
+pub struct Provide<T>(PhantomData<T>);  // Provides = (T,), Requires = (), Errors = ()
+
+impl GroupDef for Users { type Middleware = (Provide<AppState>, SessionAuth); .. }
+
+Group::<Users>::new().state(app_state)     // sugar for .middleware(ProvideLayer(app_state))
+```
+
+A missing state value is now a compile error instead of a
+`Router::validate` failure, and handlers read it with
+`req.provided.get::<AppState>()`.
+
+### 2.6 Errors
+
+```rust
+pub type MergedErrors<E> = Merge<ErrOf<E>, MiddlewareErrorsOf<E>>;
+```
+
+`Merge<A, B>` is a response set union. `Contains` moves from a `const I:
+usize` index to a type-level one, which lets `Merge` forward to either side
+(`Left<I>`/`Right<I>`) without const generic arithmetic. User code doesn't
+change because the index is always inferred (`take::<T, _>()` still works).
+`ResponseSet::metas` and `DecodeResponses` concatenate both sides, so the
+handler, the client and `OpenAPI` see one list. An endpoint with no
+middleware keeps `MergedErrors<E> = Err`.
+
+The same status or body declared by both the endpoint and a middleware is a
+`DuplicateStatus`/`DuplicateBody` validation error. A type declared twice
+can't be built (`Errors::new` is ambiguous), which is the MVP's existing
+trade-off.
+
+### 2.7 Security
+
+Security is a middleware whose declaration also lists schemes:
+
+```rust
 pub trait SecurityMiddleware: Middleware { type Schemes: SchemeList; }
+pub trait SecurityLayer: Send + Sync + 'static {
+    type Middleware: SecurityMiddleware;
+    fn call<'a>(&'a self, credential: CredentialOf<Self::Middleware>,
+                request: &'a mut RequestParts, next: Next<'a, Self::Middleware>)
+        -> BoxFuture<'a, Result<HttpResponse<Body>, Errors<ErrorsOf<Self::Middleware>>>>;
+}
 ```
 
-`Mid: Chain` checks, with generated tuple impls up to 8:
+These are unchanged from the first draft:
+- `Name` gives the `OpenAPI` name and description.
+- `Bearer<N>`, `Basic<N>` and `ApiKey<N>` decode per RFC 9110 §11.1 and RFC 7617 §2.
+- A missing credential decodes to an empty value, and the layer decides on the 401.
+- Several schemes are OR, tried in order with an `Either` credential.
+- `Redacted<T>` lives in core, with no `Serialize` or `Type` impls.
+- Core takes a pure `base64` dependency.
+- `security::set_cookie(..) -> Cookie` is `Secure` and `HttpOnly` by default.
+- Caps: 8 middleware per effective stack and 16 merged errors.
 
-1. each `Requires[i]` is a subset of `Provides[0..i]`;
-2. all `Provides` are pairwise disjoint (otherwise an accessor could silently
-   see one of two values).
+### 2.8 Rust client
 
-Violations fail at the endpoint definition; diagnostics name the position and
-missing type. External dependencies (database, clock) are layer fields, not
-`Requires`: the "no Effect `Layer` system" non-goal.
-
-### 4.4 Implementations, ordering and the runtime
+The client gets everything from the endpoint's type:
 
 ```rust
-pub trait Layer<M: Middleware>: Send + Sync + 'static {
-    fn call<'a>(&'a self, request: &'a mut RequestParts,
-                next: Next<'a, M::Requires, M::Provides>)
-        -> BoxFuture<'a, Result<HttpResponse<Body>, ErasedErrors>>;
-}
-pub trait SecurityLayer<M: SecurityMiddleware>: Send + Sync + 'static {
-    fn call<'a>(&'a self, credential: Credential<M::Schemes>,
-                request: &'a mut RequestParts,
-                next: Next<'a, M::Requires, M::Provides>)
-        -> BoxFuture<'a, Result<HttpResponse<Body>, ErasedErrors>>;
-}
-pub struct Next<'a, R: TypeList, P: TypeList>;
-impl<'a, R: TypeList, P: TypeList> Next<'a, R, P> {
-    pub fn get<T: Send + Sync + 'static>(&self) -> &'a T where R: Provides<T>;
-    pub fn run(self, provided: P) -> BoxFuture<'a, Result<HttpResponse<Body>, ErasedErrors>>;
-}
+let client = Client::new(transport)
+    .base_url("http://localhost:3000")
+    .credential::<Bearer<SessionToken>>(token);   // Client<T, Creds = (Bearer<SessionToken>,)>
+
+let user = GET_USER.call(&client, args).await?;
+// Ok:  Responses<response::Ok<User>>
+// Err: ClientError<Errors<MergedErrors<GetUserApi>>>, including Unauthorized
 ```
 
-`run` takes `P`, so a middleware cannot forget a provided value; the adapter
-inserts every tuple element before the next layer. `get` is bounded by `R`, so
-it cannot read a later value. `Chain` guarantees the runtime values exist.
+- `call` requires `Creds: Covers<SecurityOf<E>>`. Calling an endpoint behind
+  `SessionAuth` without a bearer token fails to compile. Endpoints without
+  security have `SecurityOf<E> = ()`, covered by every client.
+- The group prefix comes from `G::PREFIX`, so grouped endpoints get their
+  full path without `Routes::of`. `Routes` stays for `nest`/`merge` prefixes.
+- `map_request`/`map_response` stay as the untyped escape hatch. Typed client
+  middleware is #3.
 
-`Layers<Mid>` takes layer values in declaration order
-(`GET_USER.handle_with((SessionAuthLayer::new(store),), get_user)`). Matching
-in order keeps generated impls and errors simple; one middleware may take a
-bare layer. Order-independent registration needs a `TypeId` registry (open).
+### 2.9 OpenAPI and TypeScript
 
-`RequestParts` is the raw request plus matched path parameters: method, path,
-query string, headers, body, timer. It excludes decoded parts because
-middleware runs before decoding (auth rejects before a body is read) and must
-not accidentally consume a streaming payload. Taking the body is terminal.
-Security reads only headers and the query string.
+When an endpoint is handled, the adapter records:
+- the merged `ResponseMeta`s;
+- `security(): &'static [SecurityScheme]` from the effective stack.
 
-### 4.5 Errors
+`generate` then:
+- writes `components.securitySchemes`;
+- writes one `{ name: [] }` per scheme per operation;
+- rejects one name with two definitions;
+- documents middleware errors like endpoint errors.
 
-```rust
-type MergedErrors<E> = <<E as EndpointTypes>::Err as Concat<
-    ErrorsOf<<E as EndpointTypes>::Mid>>>::Output;
-```
+The TypeScript client comes from the spec, so it inherits all of this.
+`ServerLayer`s never reach the spec.
 
-`ErrorsOf<Mid>` concatenates each middleware's `Errors`. `ReplyOf<E>` accepts
-endpoint and middleware errors; client and OpenAPI see the same list. At
-`.handle_with` the adapter appends middleware `ResponseMeta`s, so encoding,
-duplicate validation and the spec need no special cases.
-
-- The merged list must fit the generated tuple impls (16); eight middleware and
-  eight endpoint errors is the practical ceiling.
-- A status or body declared by both endpoint and middleware is a
-  `DuplicateStatus`/`DuplicateBody` validation error. The compile-time symptom
-  remains "type annotations needed" at `Errors::new`, the MVP's existing
-  trade-off.
-- A security middleware's `Unauthorized` belongs only there, not in `Err`;
-  existing 401 declarations need migrating.
-- Middleware errors and handler errors are distinguished internally, which
-  security needs for "try the next scheme".
-
-### 4.6 Security
-
-```rust
-pub trait Name { const NAME: &'static str; const DESCRIPTION: Option<&'static str> = None; }
-pub trait Scheme: Send + Sync + 'static {
-    const SCHEME: SecurityScheme;
-    type Credential: Send + Sync + 'static;
-}
-// Bearer<N>, Basic<N> and ApiKey<N>; credential is Redacted<String> or Credentials.
-
-pub struct SessionAuth;
-impl Middleware for SessionAuth {
-    type Provides = (Session,);
-    type Requires = ();
-    type Errors = (errors::Unauthorized,);
-}
-impl SecurityMiddleware for SessionAuth {
-    type Schemes = (security::Bearer<SessionToken>,);
-}
-```
-
-`SessionToken: security::Name` supplies the OpenAPI name, description and
-`bearerFormat`. The layer receives the decoded credential and proves what it
-provides:
-
-```rust
-impl SecurityLayer<SessionAuth> for SessionAuthLayer {
-    fn call<'a>(&'a self, token: Redacted<String>, _request: &'a mut RequestParts,
-                next: Next<'a, (), (Session,)>) -> BoxFuture<'a, ..> {
-        Box::pin(async move {
-            match self.sessions.verify(token.expose()).await {
-                Ok(session) => next.run((session,)).await,
-                Err(_) => Err(Errors::new(errors::Unauthorized).erase()),
-            }
-        })
-    }
-}
-```
-
-Decoding mirrors Effect: Bearer is a case-insensitive scheme match after one
-or more spaces (RFC 9110 §11.1); Basic is base64 split at the first colon
-(RFC 7617 §2) with a `Redacted` password; ApiKey is a lowercase header, query
-parameter or cookie. Missing/malformed credentials decode to an empty value;
-the layer decides whether that is a 401. `SchemeList` gives `Credential`: one
-scheme uses its own credential, several use a generated `Either` enum, tried
-in order (auth failure means "try next", handler failure propagates).
-
-`Redacted<T>` lives in the core (`new`, `expose`, `into_inner`; `Debug` prints
-`Redacted(..)`). It deliberately does **not** implement `Serialize`/`Type`
-(credentials never enter a schema) and is not constant-time.
-
-`Basic` needs a small pure `base64` dependency. Cookies already exist:
-ApiKey-in-cookie reads `Request::cookie`/`RawRequest::cookie`, and
-`security::set_cookie(scheme, value) -> Cookie` defaults `Secure` and
-`HttpOnly` on; the handler attaches it with `ResponseExt::set_cookie`.
-
-### 4.7 Groups, routers, server-only layers
-
-- `Group`/`Router` stay non-generic over `Mid` and never rewrite endpoint
-  types. `Group<Id, Mid>` stamps `Mid` onto endpoints made through it, which
-  is how "every endpoint in the group has auth" is written.
-- `Router::layer`/`Group::layer` take an untyped `ServerLayer`:
-
-```rust
-pub trait ServerLayer: Send + Sync + 'static {
-    fn call(&self, request: http::Request<Body>, next: ServerNext<'_>)
-        -> BoxFuture<http::Response<Body>>;
-}
-```
-
-It sees the request before routing/decoding and the response after encoding.
-It may short-circuit, but that response is outside the contract: no typed
-error, schema or client type. Tracing, logging, compression, CORS and rate
-limiting belong here. This deliberately drops PLAN-NEXT's generic group/router
-rewriting, which is what breaks handler and client reuse.
-
-### 4.8 Rust client
-
-The client is built from the endpoint alias, which includes `Mid`:
-
-```rust
-let user = GET_USER.call(&client, &GetUserRequest { path: UserPath { id } }).await?;
-// Ok: Responses<response::Ok<User>>
-// Err: ClientError<MergedErrors<GetUserApi>>
-
-pub struct Client<C = ()>;
-impl<C> Client<C> {
-    pub fn with<S: Scheme>(self, credential: S::Credential) -> Client<(S, C)>;
-    pub async fn call<E, Req>(&self, endpoint: &E, req: Req)
-        -> Result<Responses<E::Out>, ClientError<MergedErrors<E>>>
-    where E: EndpointTypes + ClientEndpoint, C: Covers<SecurityOf<E>>;
-}
-```
-
-`SecurityOf<Mid>` flattens the `Schemes` of every security middleware;
-`Covers` is a type-level subset check. No security means `SecurityOf<Mid> =
-()`, covered by every client, so there is no friction. A client without a
-`Bearer<SessionToken>` credential cannot call an endpoint that needs one:
-`cargo check`, not a runtime surprise.
-
-Client-side middleware is not needed: a request change the server observes is
-either security (typed) or a `transformClient` decorator (section 7). Any
-future client middleware must be untyped; `ENDPOINT.url(..)` is unaffected.
-
-### 4.9 OpenAPI and TypeScript
-
-At `.handle_with` the adapter records the merged `ResponseMeta`s and
-`security(): &'static [SecurityScheme]` from `Mid`. `generate` writes
-`components.securitySchemes` keyed by `Scheme::NAME`, one `{ name: [] }` per
-scheme per operation (OpenAPI array = OR, "try in order"), rejects one name
-with different definitions, and documents middleware errors like endpoint
-errors (reserved 400/413/415/426 apply).
-
-The TypeScript client comes from the spec (section 7), inheriting
-securitySchemes, 401 and every middleware error. Server-only middleware never
-appears there: only contract middleware writes to the spec.
-
-### 4.10 Guarantee split
+### 2.10 What is checked where
 
 | Property | Checked by |
 |---|---|
-| handler reads `T`; middleware implemented | compile: `Mid: Provides<T>`, `Layers<Mid>` |
-| ordering and unique provided types | compile: `Mid: Chain` |
-| middleware error declared | compile: `Errors<M::Errors>` |
-| scheme kind/location/credential | compile: `Scheme` |
-| client has required credentials | compile: `C: Covers<SecurityOf<E>>` |
-| scheme name conflicts | `generate` |
-| duplicate status/body, routes/ids/path shapes | `Router::validate` |
-| middleware behaves correctly | tests/runtime |
+| handler reads `T` | compile: `ProvidesOf<E>: Has<T, I>` |
+| every declared middleware implemented, once | compile: typestate on `Api`, `Group`, `handle_with` |
+| `Requires` satisfied by outer middleware | compile: checked when the endpoint is handled |
+| no type provided twice | compile: ambiguity at `handle` (see §3) |
+| endpoint added to its own group/API | compile: `Handled<G>` |
+| middleware fails only with declared errors | compile: `Errors<M::Errors>` |
+| client has the credentials | compile: `Covers<SecurityOf<E>>` |
+| duplicate status/body, scheme name conflicts | `Router::validate`, `generate` |
 
----
+## 3. Type-level mechanics
 
-## 5. Implementation plan (replaces PLAN-NEXT sections 4 and 5)
+These were prototyped on Rust 1.100 stable before the plan was written:
 
-1. **Plumbing.** Add `Mid = ()` to `Endpoint`, `EndpointTypes::Mid`,
-   `Request<In, Mid>`, `RequestOf`, `ReplyOf` (merged errors via `Concat`);
-   add `NoMiddleware` and the `handle`/`handle_with` split. Gate: every
-   existing test and example compiles unchanged.
-2. **Type lists.** `TypeList`, `Provides<T>`, `Concat`, `Contains` up to 8;
-   `MiddlewareList`, `Chain` (requires subset, disjoint provides), generated
-   by `scripts/gen-tuples.rs` or a sibling and committed like `tuples.rs`.
-   trybuild tests for ordering, duplicates and over-cap.
-3. **Runtime chain.** `RequestParts`, `Context`, `Next`, `Layer`, `Layers`,
-   `handle_with`; build the onion once, insert provided tuples per request,
-   put the context into the adapter. `ErasedEndpoint` gets merged error metas;
-   `Request::provided`/`provided_cloned`. Tests: ordering, short-circuit,
-   error encoding, provided values, streaming and WebSocket pass-through.
-4. **Security.** `Redacted`, `Name`/`Scheme`/`Bearer`/`Basic`/`ApiKey`,
-   `Credentials`, `SchemeList`/`Credential`, RFC 9110/7617 decoding, `base64`,
-   `SecurityLayer`, try-in-order, `security::set_cookie`. Test each scheme,
-   bad credentials, multiple schemes and the 401 body.
-5. **OpenAPI.** `ErasedEndpoint::security()`, `securitySchemes`, per-operation
-   `security`, name conflicts, middleware errors in responses; snapshot,
-   schema-validation and round-trip tests (accept intentional changes with
-   `INSTA_UPDATE=always` after review).
-6. **Groups/layers.** `Group<Id, Mid>` endpoint constructors that stamp `Mid`;
-   `ServerLayer` on `Router`/`Group`; tests for short-circuiting and for no
-   effect on types or spec.
-7. **Client hooks (section 7).** `Client<C>`, `with<S: Scheme>`,
-   `Covers<SecurityOf<E>>`; client errors include merged middleware errors.
-   TS stays spec-only; test that a server-only layer changes nothing.
-8. **Example/docs.** New `examples/middleware` with bearer auth, a typed group
-   constructor, a tracing layer and a custom 401 body; `examples/basic` stays
-   the MVP reference. Document every public item.
-9. **Plan rewrite.** Section 4: contract/layer boundary, `Mid`,
-   `Provides`/`Requires`/`Errors`, `handle_with`, typed groups, no rewriting;
-   section 5: `Scheme`/`Name`, credential decoding, OpenAPI mapping, cookies.
+- **Lists** are cons lists (`(H, Tail)`, `()`), converted from flat tuples
+  by generated `TypeList` impls up to 8. Concatenation, `Has<T, I>` and
+  `Remove<T, I>` are recursive and need no generated impls. `I` is a
+  type-level path (`Here`, `There<I>`) and is always inferred.
+- **The `Stack` slot** has impls for `()`, a blanket impl for `G: GroupDef`
+  and one for `With<S, M>`. These don't overlap because `GroupDef` is local
+  and sealed against `()`/`With`.
+- **Typestate removal** (`Missing: Remove<L::Middleware, I>`) resolves as
+  expected.
+- **Duplicate detection** uses `AllUnique<Idx>`: the list must find every
+  element at a single inferred index. A duplicated `T` makes `Has<T, _>`
+  ambiguous, so the error is rustc's "type annotations needed … multiple impls
+  satisfying `Has<A, _>`". That is a hard error, but not a friendly one.
+  `const` `TypeId` comparison would give a better message, but it is still
+  unstable (`PartialEq` isn't a stable const trait). The doc for `handle`
+  explains the message, and a UI test pins it.
+- `Specifies` still covers `P`, so a closure handler destructures
+  `req.provided` with types from the endpoint.
 
----
+## 4. Server-only layers
 
-## 6. Open questions for the owner
+Unchanged and already implemented. `Router::layer(impl ServerLayer)` is for
+behaviour the client can't observe: tracing, logging, metrics, CORS,
+compression and timeouts. It never changes types or the spec.
 
-1. **`Mid` vs auth-as-input (A vs C).** A is more capable; C is smaller. Is a
-   defaulted fourth parameter acceptable?
-2. **Middleware errors in `ReplyOf`.** Merge them (recommended) or keep them
-   only in middleware/client? Merging costs tuple length and a 401 duplicate
-   rule.
-3. **Group ergonomics.** Is `Group<Id, Mid>` enough, or do you want a GAT
-   `GroupDef::Endpoint<In, Out, Err>` alias? The former is const-friendly.
-4. **`Requires` semantics.** Confirm "values from earlier middleware", with
-   external dependencies captured in the layer value. If it means outer
-   services, the design grows towards Effect and needs `State`.
-5. **Layer ordering.** Declaration-order tuples (simpler, better errors) or a
-   `TypeId` registry for arbitrary order?
-6. **Multiple schemes.** OR semantics (`Either` credential, try in order) in
-   v1, or one scheme per middleware with composition for AND?
-7. **Security cookies.** Is `security::set_cookie(..) -> Cookie` (attached
-   with `ResponseExt::set_cookie`) the right shape, or a pre-response hook?
-8. **Limits.** Eight middleware and sixteen merged errors: reasonable?
-9. **Client middleware and `base64`.** Are `transformClient` and typed
-   credentials enough, and may the core take the pure `base64` dependency?
+## 5. Open items
+
+- [#3](https://github.com/specta-rs/ruse/issues/3): typed client middleware
+  (`requiredForClient`).
+- Merging two `Api`-built routers works (they're untyped by then), but the
+  client then needs `Routes` for `nest` prefixes, as it does today.
+- `ruse-workers` builds routers lazily with non-`Send` futures. Layers follow
+  the handler futures' `Send` bounds; check this during step 5.
+
+## 6. Implementation steps
+
+1. **Type lists.** `TypeList`, cons conversion, `Concat`, `Has`, `Remove`,
+   `AllUnique`, with unit and UI tests. *(done: `middleware::list`)*
+2. **Declarations and the slot.** `Middleware`, `ApiDef`, `GroupDef`, `With`,
+   `Stack`; `Endpoint<In, Out, Err, G = ()>`; `EndpointTypes::Group`;
+   `ProvidesOf`. Gate: every existing test and example compiles unchanged.
+   *(done. `Chain` checks `Requires` and duplicates. `handle*` and `call`
+   only exist for `G = ()` until steps 4–5.)*
+3. **Errors.** Type-level `Contains` index, `Merge`, `MergedErrors`,
+   `ReplyOf` and the client error type. *(done. `Contains<T, I>` uses
+   `At<N>`/`Left<I>`/`Right<I>`; an explicit `take::<T, 0>()` becomes
+   `take::<T, _>()`. `Middleware::ERRORS` annotates middleware errors. The
+   client's `call`/`url` work for any group slot and include
+   `GroupDef::PREFIX`, which was planned for step 9.)*
+4. **Requests.** `Provided<P>`, `Request<In, P>`, `RequestOf`; `handle`
+   checks `P` with `Specifies`. *(done for the types: `req.provided` with
+   `get`/`get_mut`/`take`. Until step 5 every handled endpoint has `P = Nil`,
+   so the `Specifies` check on `P` lands with `handle` for grouped
+   endpoints.)*
+5. **Runtime.** `Layer`, `Next`, `RequestParts`, the per-request map and
+   the onion; typed `Group<G, Missing>`, `Api<A, Missing>`, `handle_with`,
+   `Handled<G>`. Remove untyped `Group::new`. Tests: order, short-circuit,
+   typed errors, provided values, streaming and WebSockets pass through.
+6. **State.** `Provide<T>`, `.state(v)` sugar; remove `State`/`handle_state`
+   and the validate-time state check.
+7. **Security.** Schemes, decoding, `SecurityLayer`, try-in-order,
+   `Redacted`, cookies.
+8. **OpenAPI.** Security schemes, middleware errors, snapshots.
+9. **Client.** `Client<T, Creds>`, `credential`, `Covers`, `G::PREFIX` paths.
+10. **Examples and docs.** `examples/middleware`; migrate
+    `examples/composition`; update PLAN-NEXT §4/§5 checkboxes.
 
 ---
 

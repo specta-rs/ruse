@@ -23,15 +23,17 @@ be skipped.
 
 ## Decisions
 
-- **Middleware is checked at compile time.** Each endpoint carries a
-  type-level list of its middleware, and a `Provided<T>` handler argument
-  requires that list to contain `T`. Effect's rule applies: a middleware that
-  consumes a value must come before the one that provides it.
+- **Middleware is checked at compile time.** An endpoint names its group type
+  (`Endpoint<In, Out, Err, Users>`), and the group and API types list the
+  middleware. Handlers read provided values from `req.provided`, typed from
+  the endpoint. A missing implementation, an unmet `Requires` and a duplicate
+  provided type all fail to compile. See
+  [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
 - **Middleware and prefixes reach every endpoint regardless of builder order.**
-  Prefixes are resolved when an endpoint's group, nest or merge is applied;
-  middleware (deferred to §4) will be resolved when the router is validated.
-  Effect only applies them to endpoints added earlier; Ruse won't copy that.
-
+  Prefixes are resolved when an endpoint's group, nest or merge is applied.
+  Middleware comes from the endpoint's group type, so builder order can't
+  matter. Effect only applies them to endpoints added earlier; Ruse won't copy
+  that.
 ## 1. Request and response encodings
 - [x] Encodings are marker types in the endpoint's type; the handler reads and
   returns the plain value. A body with no wrapper is JSON.
@@ -171,31 +173,22 @@ be skipped.
 
 ## 4. Middleware (compile-time checked)
 
-Deferred: typed middleware would put middleware into endpoint types and hurt
-client composability. [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md) compares the
-options; the items below wait for a decision there. The untyped
-`ServerLayer` (§8) already covers server-only behaviour.
+Designed in [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md) §2, which tracks the
+steps. The untyped `ServerLayer` (§8) already covers server-only behaviour.
 
-- [ ] ```rust
-      trait Middleware {
-          type Provides;   // a type-level list
-          type Requires;   // a type-level list
-          type Errors;     // added to the endpoint's error union
-          const SECURITY: &'static [SecurityScheme];
-          async fn call(&self, req: Request, next: Next) -> Result<Response, Self::Errors>;
-      }
-      ```
-- [ ] The `Provided<T>` extractor, bound by `M: Contains<T, Idx>` (the HList
-  index trick). `Requires` is checked against the middleware ordered after it.
-- [ ] For group and router middleware to reach each endpoint's type, `Group`
-  and `Router` must be generic and rewrite each endpoint's type when it's
-  added.
-- [ ] Each middleware can have a client-side counterpart, e.g. one that adds an
-  auth header.
+- [x] Type lists, declarations (`Middleware`, `ApiDef`, `GroupDef`, `With`)
+  and the endpoint's group slot.
+- [x] Middleware errors merged into `ReplyOf` and the client. (`OpenAPI`
+  sees them once grouped endpoints can be handled.)
+- [x] `req.provided`, typed from the endpoint.
+- [ ] Layers, typed `Api`/`Group` with typestate, `handle_with`.
+- [ ] `State<S>` folded into a `Provide<T>` middleware.
+- [ ] Typed client middleware: not in v1, tracked in
+  [#3](https://github.com/specta-rs/ruse/issues/3).
 
 ## 5. Security
 
-Deferred with §4; see [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
+Designed in [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md) §2.7.
 
 - [ ] Schemes:
   - `Bearer` (with `bearerFormat`)
@@ -205,9 +198,10 @@ Deferred with §4; see [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
 - [ ] `Redacted<T>` hides credentials from `Debug` output and logs.
 - [ ] OpenAPI gets `securitySchemes`, a per-operation `security` list, and
   description annotations.
-- [ ] `set_security_cookie(scheme, value)` sets a cookie that is HttpOnly and
-  Secure by default.
-
+- [ ] `security::set_cookie(..)` sets a cookie that is HttpOnly and Secure by
+  default.
+- [ ] The Rust client takes typed credentials and a call fails to compile
+  without the ones the endpoint needs.
 ## 6. OpenAPI additions
 - [x] Router-level annotations fill the document: `Description` and
   `Summary` (`info`), `License`, `Servers`, `ExternalDocs` and
@@ -325,6 +319,8 @@ Deferred with §4; see [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md).
 
 ## Non-goals
 
-- Effect's `Layer` system. We use `State`, closures and async construction.
+- Effect's `Layer` system. Middleware implementations are plain values passed
+  to `Api`/`Group`, state is a `Provide<T>` middleware, and construction is
+  ordinary async code.
 - Copying Effect's quirks: middleware and prefixes that only apply to
   endpoints added earlier, and catch-all routes declared as endpoints.
