@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use ruse::security::{SchemeKind, SchemeMeta};
 use ruse::{
     Annotation, Annotations, BodyKind, BodyMeta, DecodeErrorResponse, ErasedEndpoint, Format,
     GroupInfo, Method, PayloadMeta, ResponseMeta, Router, Schema, StatusCode, sse::FAILURE_EVENT,
@@ -137,6 +138,7 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     let mut paths = document_paths(router, &types)?;
 
     let tags = document_tags(router)?;
+    let security_schemes = security_schemes(router)?;
     let mut schemas = prune_components(components, &paths, &additional_roots);
     let aliases = collapse_phase_twins(&mut schemas, &twins);
     if !aliases.is_empty() {
@@ -192,6 +194,9 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     }
     if !tags.is_empty() {
         document["tags"] = Value::Array(tags);
+    }
+    if !security_schemes.is_empty() {
+        document["components"]["securitySchemes"] = Value::Object(security_schemes);
     }
 
     // The router's overrides and transforms describe the document as a whole,
@@ -812,6 +817,11 @@ fn operation(
         responses(endpoint, decode_error, types)?,
     );
 
+    let security = security_requirements(endpoint);
+    if !security.is_empty() {
+        operation.insert("security".into(), Value::Array(security));
+    }
+
     // Overrides from every scope, least to most specific, then every
     // transform, so a transform always sees the final overridden operation.
     let mut operation = Value::Object(operation);
@@ -825,6 +835,97 @@ fn operation(
         apply_transforms(&mut operation, &annotations);
     }
     Ok(operation)
+}
+
+/// `components.securitySchemes`: every scheme a documented endpoint uses,
+/// keyed by name.
+fn security_schemes(router: &Router) -> Result<Map<String, Value>, Error> {
+    let mut seen: BTreeMap<&'static str, SchemeMeta> = BTreeMap::new();
+    for endpoint in included_endpoints(router) {
+        for scheme in endpoint.security().flatten() {
+            match seen.get(scheme.name) {
+                Some(existing) if existing != scheme => {
+                    return Err(Error::ConflictingSecurityScheme {
+                        name: scheme.name.into(),
+                    });
+                }
+                Some(_) => {}
+                None => {
+                    seen.insert(scheme.name, *scheme);
+                }
+            }
+        }
+    }
+    Ok(seen
+        .into_iter()
+        .map(|(name, scheme)| (name.to_owned(), security_scheme_value(&scheme)))
+        .collect())
+}
+
+fn security_scheme_value(scheme: &SchemeMeta) -> Value {
+    let mut value = Map::new();
+    match scheme.kind {
+        SchemeKind::Bearer { format } => {
+            value.insert("type".into(), Value::String("http".into()));
+            value.insert("scheme".into(), Value::String("bearer".into()));
+            if let Some(format) = format {
+                value.insert("bearerFormat".into(), Value::String(format.into()));
+            }
+        }
+        SchemeKind::Basic => {
+            value.insert("type".into(), Value::String("http".into()));
+            value.insert("scheme".into(), Value::String("basic".into()));
+        }
+        SchemeKind::ApiKey { key, location } => {
+            value.insert("type".into(), Value::String("apiKey".into()));
+            value.insert("name".into(), Value::String(key.into()));
+            value.insert("in".into(), Value::String(location.as_str().into()));
+        }
+    }
+    if let Some(description) = scheme.description {
+        value.insert("description".into(), Value::String(description.into()));
+    }
+    Value::Object(value)
+}
+
+/// The operation's `security` list.
+///
+/// Every security middleware in the endpoint's stack must be satisfied, and
+/// each one is satisfied by any of its schemes. `OpenAPI` expresses "any of"
+/// as the list and "all of" as the keys of one requirement object, so the
+/// list is every combination of one scheme per middleware.
+fn security_requirements(endpoint: &ErasedEndpoint) -> Vec<Value> {
+    let mut combinations: Vec<Vec<&'static str>> = vec![Vec::new()];
+    let mut any = false;
+    for schemes in endpoint.security() {
+        any = true;
+        combinations = combinations
+            .into_iter()
+            .flat_map(|combination| {
+                schemes.iter().map(move |scheme| {
+                    let mut next = combination.clone();
+                    if !next.contains(&scheme.name) {
+                        next.push(scheme.name);
+                    }
+                    next
+                })
+            })
+            .collect();
+    }
+    if !any {
+        return Vec::new();
+    }
+    combinations
+        .into_iter()
+        .map(|names| {
+            Value::Object(
+                names
+                    .into_iter()
+                    .map(|name| (name.to_owned(), Value::Array(Vec::new())))
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 fn parameters(endpoint: &ErasedEndpoint, types: &Types) -> Result<Vec<Value>, Error> {

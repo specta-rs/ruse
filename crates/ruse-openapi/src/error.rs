@@ -57,6 +57,14 @@ pub enum Error {
         /// The lower-case HTTP method.
         method: String,
     },
+    /// Two security schemes share a name but are defined differently.
+    ///
+    /// `components.securitySchemes` is keyed by name, so one definition would
+    /// silently replace the other.
+    ConflictingSecurityScheme {
+        /// The scheme name.
+        name: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -86,6 +94,10 @@ impl fmt::Display for Error {
                 f,
                 "two endpoints document the same operation: `{method} {path}`"
             ),
+            Self::ConflictingSecurityScheme { name } => write!(
+                f,
+                "two security schemes are named `{name}` but are defined differently"
+            ),
         }
     }
 }
@@ -100,7 +112,8 @@ impl std::error::Error for Error {
             | Self::UnsupportedType { .. }
             | Self::Override { .. }
             | Self::License { .. }
-            | Self::DuplicateOperation { .. } => None,
+            | Self::DuplicateOperation { .. }
+            | Self::ConflictingSecurityScheme { .. } => None,
         }
     }
 }

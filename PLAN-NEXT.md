@@ -194,7 +194,7 @@ Designed in [`PLAN-MIDDLEWARE.md`](./PLAN-MIDDLEWARE.md) §2.7.
   - `ApiKey { in: Header | Query | Cookie, key }`
 - [x] A middleware can list several schemes, tried in order.
 - [x] `Redacted<T>` hides credentials from `Debug` output and logs.
-- [ ] OpenAPI gets `securitySchemes`, a per-operation `security` list, and
+- [x] OpenAPI gets `securitySchemes`, a per-operation `security` list, and
   description annotations.
 - [x] `ApiKey::<N>::cookie(..)` sets a cookie that is HttpOnly and Secure by
   default.

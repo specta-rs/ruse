@@ -1,0 +1,181 @@
+//! Security schemes and middleware errors in the document.
+
+use http::Response as HttpResponse;
+use ruse::{
+    Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses, Router,
+    With,
+    errors::{Forbidden, Unauthorized},
+    response,
+    security::{ApiKey, ApiKeyIn, ApiKeyName, Basic, Bearer, CredentialOf, Name, SecurityLayer},
+};
+use ruse_openapi::{Info, generate};
+use serde_json::{Value, json};
+
+struct Session;
+impl Name for Session {
+    const NAME: &'static str = "session";
+    const DESCRIPTION: Option<&'static str> = Some("A session token");
+    const FORMAT: Option<&'static str> = Some("JWT");
+}
+
+struct Key;
+impl Name for Key {
+    const NAME: &'static str = "apiKey";
+}
+impl ApiKeyName for Key {
+    const KEY: &'static str = "x-api-key";
+    const LOCATION: ApiKeyIn = ApiKeyIn::Header;
+}
+
+struct Admin;
+impl Name for Admin {
+    const NAME: &'static str = "admin";
+}
+
+/// A session token or an API key.
+struct UserAuth;
+impl Middleware for UserAuth {
+    type Provides = ();
+    type Requires = ();
+    type Errors = response::Of<Unauthorized>;
+    type Security = (Bearer<Session>, ApiKey<Key>);
+}
+
+/// Basic credentials on top, for admin endpoints.
+struct AdminAuth;
+impl Middleware for AdminAuth {
+    type Provides = ();
+    type Requires = ();
+    type Errors = response::Of<Forbidden>;
+    type Security = (Basic<Admin>,);
+}
+
+/// A scheme named like `UserAuth`'s bearer scheme but defined as Basic.
+struct Clash;
+impl Middleware for Clash {
+    type Provides = ();
+    type Requires = ();
+    type Errors = ();
+    type Security = (Basic<Session>,);
+}
+
+macro_rules! pass_through {
+    ($layer:ident, $middleware:ident, $errors:ty) => {
+        struct $layer;
+        impl SecurityLayer for $layer {
+            type Middleware = $middleware;
+
+            async fn authenticate(
+                &self,
+                _credential: CredentialOf<$middleware>,
+                request: LayerRequest,
+                next: Next<$middleware>,
+            ) -> Result<HttpResponse<Body>, Errors<$errors>> {
+                Ok(next.run(request, ()).await)
+            }
+        }
+    };
+}
+
+pass_through!(UserLayer, UserAuth, response::Of<Unauthorized>);
+pass_through!(AdminLayer, AdminAuth, response::Of<Forbidden>);
+pass_through!(ClashLayer, Clash, ());
+
+struct Users;
+impl GroupDef for Users {
+    const ID: &'static str = "users";
+    type Api = ();
+    type Middleware = (UserAuth,);
+}
+
+type MeApi = Endpoint<(), response::Ok<String>, (), Users>;
+type PurgeApi = Endpoint<(), response::NoContent, (), With<Users, (AdminAuth,)>>;
+type ClashApi = Endpoint<(), response::NoContent, (), With<(), (Clash,)>>;
+
+fn router() -> Router {
+    Router::new()
+        .group(
+            Group::<Users>::new()
+                .middleware(UserLayer)
+                .with(
+                    MeApi::get("me", "/me").handle(|_| async { Ok(Responses::new(String::new())) }),
+                )
+                .with(
+                    PurgeApi::delete("purge", "/purge")
+                        .handle_with((AdminLayer,), |_| async { Ok(Responses::new(())) }),
+                ),
+        )
+        .with(Endpoint::<()>::get("health", "/health").handle(|_| async { Ok(Responses::empty()) }))
+}
+
+fn spec(router: &Router) -> Value {
+    generate(router, Info::new("Security", "0.1.0"))
+        .unwrap()
+        .into_value()
+}
+
+#[test]
+fn schemes_become_components() {
+    let spec = spec(&router());
+    assert_eq!(
+        spec["components"]["securitySchemes"],
+        json!({
+            "admin": {"type": "http", "scheme": "basic"},
+            "apiKey": {"type": "apiKey", "name": "x-api-key", "in": "header"},
+            "session": {
+                "type": "http",
+                "scheme": "bearer",
+                "bearerFormat": "JWT",
+                "description": "A session token",
+            },
+        })
+    );
+}
+
+#[test]
+fn operations_list_any_of_each_middleware_and_all_middleware() {
+    let spec = spec(&router());
+    assert_eq!(
+        spec["paths"]["/me"]["get"]["security"],
+        json!([{"session": []}, {"apiKey": []}])
+    );
+    assert_eq!(
+        spec["paths"]["/purge"]["delete"]["security"],
+        json!([{"session": [], "admin": []}, {"apiKey": [], "admin": []}])
+    );
+    assert!(spec["paths"]["/health"]["get"]["security"].is_null());
+}
+
+#[test]
+fn middleware_errors_are_documented() {
+    let spec = spec(&router());
+    let responses = &spec["paths"]["/purge"]["delete"]["responses"];
+    assert!(responses["204"].is_object());
+    assert!(responses["401"].is_object(), "{responses}");
+    assert!(responses["403"].is_object(), "{responses}");
+}
+
+#[test]
+fn conflicting_scheme_names_are_an_error() {
+    let router = router().with(
+        ClashApi::post("clash", "/clash")
+            .handle_with((ClashLayer,), |_| async { Ok(Responses::new(())) }),
+    );
+    let error = generate(&router, Info::new("Security", "0.1.0")).unwrap_err();
+    assert!(
+        matches!(&error, ruse_openapi::Error::ConflictingSecurityScheme { name } if name == "session"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_document_is_valid_openapi() {
+    let schema: Value = serde_json::from_str(include_str!("schemas/openapi-3.1.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let document = spec(&router());
+    let errors: Vec<String> = validator
+        .iter_errors(&document)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}

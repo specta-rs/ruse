@@ -569,7 +569,12 @@ compression and timeouts. It never changes types or the spec.
    scheme the request carries. Unlike Effect, a failed scheme isn't retried
    with the next: the layer sees one credential. `ApiKey::<N>::cookie(v)` is
    the cookie helper.)*
-8. **OpenAPI.** Security schemes, middleware errors, snapshots.
+8. **OpenAPI.** Security schemes, middleware errors, snapshots. *(done.
+   Each operation's `security` is every combination of one scheme per
+   security middleware; two schemes with one name and different definitions
+   are `Error::ConflictingSecurityScheme`. Tested against the official 3.1
+   schema. The TypeScript generator reads the router, so it already sees
+   middleware errors; it doesn't take credentials yet.)*
 9. **Client.** `Client<T, Creds>`, `credential`, `Covers`, `G::PREFIX` paths.
 10. **Examples and docs.** `examples/middleware`; migrate
     `examples/composition`; update PLAN-NEXT §4/§5 checkboxes.
