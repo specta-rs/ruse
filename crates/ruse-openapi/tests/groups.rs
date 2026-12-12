@@ -1,6 +1,6 @@
 //! Groups as `OpenAPI` tags and scoped annotations.
 
-use ruse::{Endpoint, Group, Request, Responses, Router};
+use ruse::{Endpoint, Group, GroupDef, Handled, Request, Responses, Router};
 use ruse_openapi::{Info, OpenAPI, generate};
 use serde_json::Value;
 
@@ -18,18 +18,76 @@ fn endpoint(id: &'static str, path: &'static str) -> ruse::ErasedEndpoint {
     Endpoint::<()>::get(id, path).handle(ok)
 }
 
+/// An endpoint in the group `G`, which has no middleware.
+fn grouped<G: GroupDef<Api = (), Middleware = ()>>(
+    id: &'static str,
+    path: &'static str,
+) -> Handled<G> {
+    Endpoint::<(), (), (), G>::get(id, path).handle(ok)
+}
+
+struct Users;
+impl GroupDef for Users {
+    const ID: &'static str = "users";
+    const PREFIX: Option<&'static str> = Some("/users");
+    type Api = ();
+    type Middleware = ();
+}
+
+/// A second group with the `users` identifier, under another prefix.
+struct People;
+impl GroupDef for People {
+    const ID: &'static str = "users";
+    const PREFIX: Option<&'static str> = Some("/people");
+    type Api = ();
+    type Middleware = ();
+}
+
+struct Audit;
+impl GroupDef for Audit {
+    const ID: &'static str = "audit";
+    type Api = ();
+    type Middleware = ();
+}
+
+struct Health;
+impl GroupDef for Health {
+    const ID: &'static str = "health";
+    const TOP_LEVEL: bool = true;
+    type Api = ();
+    type Middleware = ();
+}
+
+struct Things;
+impl GroupDef for Things {
+    const ID: &'static str = "things";
+    type Api = ();
+    type Middleware = ();
+}
+
+struct Hidden;
+impl GroupDef for Hidden {
+    const ID: &'static str = "hidden";
+    type Api = ();
+    type Middleware = ();
+}
+
+struct Visible;
+impl GroupDef for Visible {
+    const ID: &'static str = "visible";
+    type Api = ();
+    type Middleware = ();
+}
+
 #[test]
 fn groups_become_tags_in_first_appearance_order() {
-    let users = Group::new("users")
-        .prefix("/users")
+    let users = Group::<Users>::new()
         .annotate(OpenAPI::Description("User management"))
-        .with(endpoint("list", "/"));
-    let audit = Group::new("audit").with(endpoint("list", "/audit"));
+        .with(grouped("list", "/"));
+    let audit = Group::<Audit>::new().with(grouped("list", "/audit"));
     // A second group with the same identifier adds to the tag already
     // declared, without repeating it.
-    let more_users = Group::new("users")
-        .prefix("/people")
-        .with(endpoint("get", "/detail"));
+    let more_users = Group::<People>::new().with(grouped("get", "/detail"));
 
     let router = Router::new().group(users).group(audit).group(more_users);
     let spec = spec(&router);
@@ -51,9 +109,7 @@ fn groups_become_tags_in_first_appearance_order() {
 
 #[test]
 fn a_top_level_group_keeps_the_plain_operation_id() {
-    let health = Group::new("health")
-        .top_level(true)
-        .with(endpoint("health", "/health"));
+    let health = Group::<Health>::new().with(grouped("health", "/health"));
     let spec = spec(&Router::new().group(health));
     assert_eq!(spec["paths"]["/health"]["get"]["operationId"], "health");
     assert_eq!(spec["tags"], serde_json::json!([{"name": "health"}]));
@@ -61,11 +117,10 @@ fn a_top_level_group_keeps_the_plain_operation_id() {
 
 #[test]
 fn the_group_tag_comes_first_and_tags_merge_and_dedupe() {
-    let group = Group::new("users")
-        .prefix("/users")
+    let group = Group::<Users>::new()
         .annotate_endpoints(OpenAPI::Tags(&["management", "users"]))
         .with(
-            Endpoint::<()>::get("detail", "/detail")
+            Endpoint::<(), (), (), Users>::get("detail", "/detail")
                 .annotate(OpenAPI::Tags(&["details", "management"]))
                 .handle(ok),
         );
@@ -78,15 +133,15 @@ fn the_group_tag_comes_first_and_tags_merge_and_dedupe() {
 
 #[test]
 fn group_defaults_are_less_specific_than_endpoint_annotations() {
-    let group = Group::new("things")
+    let group = Group::<Things>::new()
         .annotate_endpoints(OpenAPI::Summary("From the group"))
         .annotate_endpoints(OpenAPI::Deprecated(true))
         .with(
-            Endpoint::<()>::get("own", "/own")
+            Endpoint::<(), (), (), Things>::get("own", "/own")
                 .annotate(OpenAPI::Summary("From the endpoint"))
                 .handle(ok),
         )
-        .with(endpoint("default", "/default"));
+        .with(grouped("default", "/default"));
     let spec = spec(&Router::new().group(group));
 
     let own = &spec["paths"]["/own"]["get"];
@@ -101,11 +156,11 @@ fn group_defaults_are_less_specific_than_endpoint_annotations() {
 
 #[test]
 fn excluded_endpoints_do_not_create_tags() {
-    let hidden = Group::new("hidden")
+    let hidden = Group::<Hidden>::new()
         .annotate_endpoints(OpenAPI::Exclude(true))
-        .with(endpoint("hidden", "/hidden"));
-    let visible = Group::new("visible").with(
-        Endpoint::<()>::get("shown", "/visible")
+        .with(grouped("hidden", "/hidden"));
+    let visible = Group::<Visible>::new().with(
+        Endpoint::<(), (), (), Visible>::get("shown", "/visible")
             .annotate(OpenAPI::Exclude(false))
             .handle(ok),
     );

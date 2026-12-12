@@ -609,19 +609,27 @@ async fn an_endpoint_without_responses_is_empty() {
     let _ = responses;
 }
 
+struct ApiUsers;
+impl ruse::GroupDef for ApiUsers {
+    const ID: &'static str = "users";
+    const PREFIX: Option<&'static str> = Some("/api");
+    type Api = ();
+    type Middleware = ();
+}
+
+const API_USER: Endpoint<Path<UserPath>, response::Ok<User>, (), ApiUsers> =
+    Endpoint::get("getUser", "/users/:id");
+
 #[tokio::test]
 async fn routes_apply_group_and_nest_prefixes() {
-    let api = Router::new().group(
-        Group::new("users")
-            .prefix("/api")
-            .with(GET_USER.handle(get_user)),
-    );
+    let api = Router::new().group(Group::<ApiUsers>::new().with(API_USER.handle(get_user)));
     let router = Router::new().nest("/v1", api);
     let client = ruse::test::client(router);
 
-    // The endpoint's own path is relative; the client's routes make it full.
-    assert_eq!(GET_USER.url(&UserPath { id: 3 }, &()), "/users/3");
-    let user = GET_USER
+    // The group's prefix is part of the endpoint's type, so the URL builder
+    // knows it; the client's routes add the `nest` prefix.
+    assert_eq!(API_USER.url(&UserPath { id: 3 }, &()), "/api/users/3");
+    let user = API_USER
         .call(
             &client,
             ruse::client::Args::new(UserPath { id: 3 }, (), (), NoPayload),
@@ -635,10 +643,14 @@ async fn routes_apply_group_and_nest_prefixes() {
 
 #[tokio::test]
 async fn an_endpoint_mounted_twice_is_ambiguous() {
+    // Nesting doesn't namespace operation ids the way a group does, so this
+    // router fails validation; the client is built without it to show the
+    // ambiguity is still reported.
     let router = Router::new()
-        .group(Group::new("a").prefix("/a").with(GET_USER.handle(get_user)))
-        .group(Group::new("b").prefix("/b").with(GET_USER.handle(get_user)));
-    let client = ruse::test::client(router);
+        .nest("/a", Router::new().with(GET_USER.handle(get_user)))
+        .nest("/b", Router::new().with(GET_USER.handle(get_user)));
+    let table = ruse::client::Routes::of(&router);
+    let client = ruse::client::Client::new(ruse::test::RouterTransport::new(router)).routes(table);
     let error = GET_USER
         .call(
             &client,

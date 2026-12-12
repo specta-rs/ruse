@@ -109,9 +109,16 @@ async fn without_a_spawner_the_endpoint_runs_inline() {
 
 #[tokio::test]
 async fn a_group_marks_its_endpoints_uninterruptible() {
+    struct Pings;
+    impl ruse::GroupDef for Pings {
+        const ID: &'static str = "group";
+        type Api = ();
+        type Middleware = ();
+    }
+
     let router = Router::new().group(
-        Group::new("group").uninterruptible(true).with(
-            Endpoint::<()>::get("ping", "/ping")
+        Group::<Pings>::new().uninterruptible(true).with(
+            Endpoint::<(), (), (), Pings>::get("ping", "/ping")
                 .handle(|_request: Request<()>| async { Ok(Responses::empty()) }),
         ),
     );

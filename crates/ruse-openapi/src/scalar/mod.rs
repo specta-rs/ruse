@@ -36,7 +36,7 @@
 //! the page itself is revalidated every time.
 #![forbid(unsafe_code)]
 
-use ruse::{Group, Router};
+use ruse::Router;
 use serde_json::{Map, Value};
 
 use crate::ui::{self, Asset};
@@ -173,10 +173,11 @@ impl Docs {
         );
         let path = ui::normalize_path(self.path);
         let html = self.html(&script_tag(path));
-        // The group is named after the docs path, which namespaces the fixed
-        // operation ids, so several docs routers can share a document. The
-        // endpoints' paths are relative to the docs root and mounted below.
-        let docs = Group::new(path).with(ui::asset_endpoint(
+        // The operation ids are namespaced by the docs path, so several docs
+        // routers can share a document. The endpoints' paths are relative to
+        // the docs root and mounted below.
+        let docs = Router::new().with(ui::asset_endpoint(
+            path,
             "ruseScalarDocs",
             "/",
             ui::HTML_CONTENT_TYPE,
@@ -186,6 +187,7 @@ impl Docs {
 
         #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
         let docs = docs.with(ui::asset_endpoint(
+            path,
             "ruseScalarBundle",
             "/scalar.js",
             JAVASCRIPT_CONTENT_TYPE,
@@ -193,7 +195,7 @@ impl Docs {
             Asset(ruse::bytes::Bytes::from_static(STANDALONE.as_bytes())),
         ));
 
-        ui::mount(path, Router::new().group(docs))
+        ui::mount(path, docs)
     }
 
     /// Builds the page's HTML, with the document configuration serialized as

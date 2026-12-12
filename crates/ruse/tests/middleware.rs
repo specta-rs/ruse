@@ -1,12 +1,11 @@
-//! Typed middleware declarations: groups, merged errors and the client.
-//!
-//! Handlers for endpoints with middleware come with the middleware runtime,
-//! so the server side here is a plain endpoint that answers the way the
-//! middleware would.
+//! Typed middleware: groups, APIs, layers, provided values and errors.
 
+use std::sync::{Arc, Mutex};
+
+use http::{HeaderValue, Response as HttpResponse};
 use ruse::{
-    ApiDef, Endpoint, EndpointTypes, Errors, GroupDef, Middleware, NoPayload, Path, ReplyOf,
-    RequestOf, Responses, Router, With,
+    Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Layer, LayerRequest, Middleware, Next,
+    NoPayload, Path, ReplyOf, RequestOf, Responses, Router, With,
     client::{Args, ClientError},
     errors::{Forbidden, NotFound, Unauthorized},
     response,
@@ -17,6 +16,7 @@ use specta::Type;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 struct User {
     id: u32,
+    name: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]
@@ -24,8 +24,28 @@ struct UserPath {
     id: u32,
 }
 
-struct Session;
+// Declarations ---------------------------------------------------------------
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RequestId(String);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Session {
+    user: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Tenant(String);
+
+/// API-wide: every request gets an id.
+struct Ids;
+impl Middleware for Ids {
+    type Provides = (RequestId,);
+    type Requires = ();
+    type Errors = ();
+}
+
+/// Group-wide: a session from the `authorization` header.
 struct SessionAuth;
 impl Middleware for SessionAuth {
     type Provides = (Session,);
@@ -33,16 +53,17 @@ impl Middleware for SessionAuth {
     type Errors = response::Of<Unauthorized>;
 }
 
-struct RateLimit;
-impl Middleware for RateLimit {
-    type Provides = ();
-    type Requires = ();
+/// Endpoint-level: a tenant derived from the session.
+struct TenantFromSession;
+impl Middleware for TenantFromSession {
+    type Provides = (Tenant,);
+    type Requires = (Session,);
     type Errors = response::Of<Forbidden>;
 }
 
 struct MyApi;
 impl ApiDef for MyApi {
-    type Middleware = ();
+    type Middleware = (Ids,);
 }
 
 struct Users;
@@ -53,90 +74,280 @@ impl GroupDef for Users {
     type Middleware = (SessionAuth,);
 }
 
-type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::Of<NotFound>, Users>;
-const GET_USER: GetUserApi = Endpoint::get("getUser", "/:id");
+/// A group without an API, for `Router::group`.
+struct Public;
+impl GroupDef for Public {
+    const ID: &'static str = "public";
+    type Api = ();
+    type Middleware = (SessionAuth,);
+}
 
-type RateLimitedApi =
-    Endpoint<Path<UserPath>, response::Ok<User>, response::Of<NotFound>, With<Users, (RateLimit,)>>;
-const RATE_LIMITED: RateLimitedApi = Endpoint::get("getUser", "/:id");
+// Layers ---------------------------------------------------------------------
 
-// The server answers like `GET_USER` behind `SessionAuth` and `RateLimit`
-// would: an ungrouped endpoint at the full path that declares every error.
-type ServerApi = Endpoint<
-    Path<UserPath>,
-    response::Ok<User>,
-    (
-        response::Of<NotFound>,
-        response::Of<Unauthorized>,
-        response::Of<Forbidden>,
-    ),
->;
-const SERVER: ServerApi = Endpoint::get("getUser", "/users/:id");
+type Trace = Arc<Mutex<Vec<&'static str>>>;
 
-async fn server(req: RequestOf<ServerApi>) -> ReplyOf<ServerApi> {
-    match req.path.id {
-        1 => Ok(Responses::new(User { id: 1 })),
-        2 => Err(Errors::new(NotFound)),
-        3 => Err(Errors::new(Unauthorized)),
-        _ => Err(Errors::new(Forbidden)),
+struct IdsLayer(Trace);
+impl Layer for IdsLayer {
+    type Middleware = Ids;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<Ids>,
+    ) -> Result<HttpResponse<Body>, Errors<()>> {
+        self.0.lock().unwrap().push("ids");
+        let mut response = next.run(request, (RequestId("req-1".into()),)).await;
+        response
+            .headers_mut()
+            .insert("x-request-id", HeaderValue::from_static("req-1"));
+        Ok(response)
     }
 }
 
-fn client() -> ruse::client::Client<ruse::test::RouterTransport> {
-    ruse::test::client(Router::new().with(SERVER.handle(server)))
+struct SessionAuthLayer(Trace);
+impl Layer for SessionAuthLayer {
+    type Middleware = SessionAuth;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<SessionAuth>,
+    ) -> Result<HttpResponse<Body>, Errors<response::Of<Unauthorized>>> {
+        self.0.lock().unwrap().push("auth");
+        let Some(user) = request
+            .headers()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+        else {
+            return Err(Errors::new(Unauthorized));
+        };
+        let session = Session {
+            user: user.to_owned(),
+        };
+        Ok(next.run(request, (session,)).await)
+    }
 }
 
-fn args(id: u32) -> Args<Path<UserPath>> {
+struct TenantLayer(Trace);
+impl Layer for TenantLayer {
+    type Middleware = TenantFromSession;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<TenantFromSession>,
+    ) -> Result<HttpResponse<Body>, Errors<response::Of<Forbidden>>> {
+        self.0.lock().unwrap().push("tenant");
+        let session: &Session = next.get();
+        if session.user == "mallory" {
+            return Err(Errors::new(Forbidden));
+        }
+        let tenant = Tenant(format!("{}-org", session.user));
+        Ok(next.run(request, (tenant,)).await)
+    }
+}
+
+// Endpoints ------------------------------------------------------------------
+
+type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::Of<NotFound>, Users>;
+const GET_USER: GetUserApi = Endpoint::get("getUser", "/:id");
+
+type TenantApi = Endpoint<(), response::Ok<String>, (), With<Users, (TenantFromSession,)>>;
+const TENANT: TenantApi = Endpoint::get("tenant", "/me/tenant");
+
+type WhoamiApi = Endpoint<(), response::Ok<String>, (), Public>;
+const WHOAMI: WhoamiApi = Endpoint::get("whoami", "/whoami");
+
+type LoneApi = Endpoint<(), response::Ok<String>, (), With<(), (SessionAuth,)>>;
+const LONE: LoneApi = Endpoint::get("lone", "/lone");
+
+async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
+    let session: &Session = req.provided.get();
+    let id: &RequestId = req.provided.get();
+    assert_eq!(id.0, "req-1");
+    match req.path.id {
+        1 => Ok(Responses::new(User {
+            id: 1,
+            name: session.user.clone(),
+        })),
+        // A handler can fail with its middleware's errors too.
+        2 => Err(Errors::new(Unauthorized)),
+        _ => Err(Errors::new(NotFound)),
+    }
+}
+
+fn router(trace: &Trace) -> Router {
+    let users = Group::<Users>::new()
+        .with(GET_USER.handle(get_user))
+        .with(
+            TENANT.handle_with((TenantLayer(trace.clone()),), |req| async move {
+                let tenant: &Tenant = req.provided.get();
+                Ok(Responses::new(tenant.0.clone()))
+            }),
+        )
+        // Supplied after the endpoints: builder order doesn't matter.
+        .middleware(SessionAuthLayer(trace.clone()));
+
+    let public = Group::<Public>::new()
+        .middleware(SessionAuthLayer(trace.clone()))
+        .with(WHOAMI.handle(|req| async move {
+            Ok(Responses::new(
+                req.provided.get::<Session, _>().user.clone(),
+            ))
+        }));
+
+    Api::<MyApi>::new()
+        .group(users)
+        .middleware(IdsLayer(trace.clone()))
+        .into_router()
+        .group(public)
+        .with(
+            LONE.handle_with((SessionAuthLayer(trace.clone()),), |req| async move {
+                Ok(Responses::new(
+                    req.provided.get::<Session, _>().user.clone(),
+                ))
+            }),
+        )
+}
+
+fn client(
+    trace: &Trace,
+    user: Option<&'static str>,
+) -> ruse::client::Client<ruse::test::RouterTransport> {
+    let client = ruse::test::client(router(trace));
+    match user {
+        Some(user) => client.map_request(move |mut request| {
+            request.headers_mut().insert(
+                "authorization",
+                HeaderValue::from_str(&format!("Bearer {user}")).unwrap(),
+            );
+            request
+        }),
+        None => client,
+    }
+}
+
+fn user(id: u32) -> Args<Path<UserPath>> {
     Args::new(UserPath { id }, (), (), NoPayload)
 }
 
+fn none() -> Args<()> {
+    Args::new((), (), (), NoPayload)
+}
+
+// Tests ----------------------------------------------------------------------
+
 #[test]
-fn handlers_can_fail_with_endpoint_and_middleware_errors() {
-    // `ReplyOf` includes the middleware's errors, so both build.
-    let _: ReplyOf<GetUserApi> = Err(Errors::new(NotFound));
-    let _: ReplyOf<GetUserApi> = Err(Errors::new(Unauthorized));
-    let _: ReplyOf<RateLimitedApi> = Err(Errors::new(Forbidden));
-    let _: ReplyOf<RateLimitedApi> = Err(Errors::new(Unauthorized));
+fn the_router_validates() {
+    router(&Trace::default()).validate().unwrap();
 }
 
 #[test]
-fn endpoints_without_middleware_keep_their_errors() {
-    fn same<A: ruse::Specifies<B>, B>() {}
-    same::<ruse::MergedErrors<ServerApi>, <ServerApi as EndpointTypes>::Err>();
+fn erased_endpoints_document_middleware() {
+    let router = router(&Trace::default());
+    let get_user = router
+        .endpoints()
+        .iter()
+        .find(|endpoint| endpoint.id() == "getUser")
+        .unwrap();
+    assert_eq!(get_user.path(), "/users/:id");
+    assert_eq!(get_user.operation_id(), "users.getUser");
+    let statuses: Vec<u16> = get_user
+        .errors()
+        .iter()
+        .map(|meta| meta.status().as_u16())
+        .collect();
+    assert_eq!(statuses, [404, 401]);
+    let names: Vec<&str> = get_user.middleware().collect();
+    assert!(names[0].ends_with("Ids") && names[1].ends_with("SessionAuth"));
+}
+
+#[tokio::test]
+async fn middleware_provides_values_in_order() {
+    let trace = Trace::default();
+    let client = client(&trace, Some("alice"));
+
+    let (user, parts) = GET_USER.call_with_raw(&client, user(1)).await.unwrap();
+    assert_eq!(
+        user.take::<User, _>().unwrap(),
+        User {
+            id: 1,
+            name: "alice".into()
+        }
+    );
+    // The API's layer is outermost and sees the response last.
+    assert_eq!(parts.headers["x-request-id"], "req-1");
+    assert_eq!(*trace.lock().unwrap(), ["ids", "auth"]);
+
+    trace.lock().unwrap().clear();
+    let tenant = TENANT.call(&client, none()).await.unwrap();
+    assert_eq!(tenant.take::<String, _>().unwrap(), "alice-org");
+    assert_eq!(*trace.lock().unwrap(), ["ids", "auth", "tenant"]);
+}
+
+#[tokio::test]
+async fn middleware_errors_short_circuit_and_come_back_typed() {
+    let trace = Trace::default();
+
+    let Err(ClientError::Declared(errors)) = GET_USER.call(&client(&trace, None), user(1)).await
+    else {
+        panic!("expected the middleware's error");
+    };
+    assert!(errors.is::<Unauthorized, _>());
+    assert_eq!(*trace.lock().unwrap(), ["ids", "auth"]);
+
+    let Err(ClientError::Declared(errors)) =
+        TENANT.call(&client(&trace, Some("mallory")), none()).await
+    else {
+        panic!("expected the endpoint-level middleware's error");
+    };
+    assert!(errors.is::<Forbidden, _>());
+}
+
+#[tokio::test]
+async fn handlers_return_endpoint_and_middleware_errors() {
+    let client = client(&Trace::default(), Some("alice"));
+
+    let Err(ClientError::Declared(errors)) = GET_USER.call(&client, user(2)).await else {
+        panic!("expected the middleware's error from the handler");
+    };
+    assert!(errors.is::<Unauthorized, _>());
+
+    let Err(ClientError::Declared(errors)) = GET_USER.call(&client, user(3)).await else {
+        panic!("expected the endpoint's error");
+    };
+    assert!(errors.is::<NotFound, _>());
+}
+
+#[tokio::test]
+async fn groups_without_an_api_and_groupless_endpoints_run_middleware() {
+    let trace = Trace::default();
+    let client = client(&trace, Some("bob"));
+
+    let whoami = WHOAMI.call(&client, none()).await.unwrap();
+    assert_eq!(whoami.take::<String, _>().unwrap(), "bob");
+
+    let lone = LONE.call(&client, none()).await.unwrap();
+    assert_eq!(lone.take::<String, _>().unwrap(), "bob");
+
+    let Err(ClientError::Declared(errors)) =
+        LONE.call(&ruse::test::client(router(&trace)), none()).await
+    else {
+        panic!("expected the groupless endpoint's middleware error");
+    };
+    assert!(errors.is::<Unauthorized, _>());
 }
 
 #[test]
 fn the_group_prefix_is_part_of_the_url() {
     assert_eq!(GET_USER.url(&UserPath { id: 7 }, &()), "/users/7");
-    assert_eq!(RATE_LIMITED.url(&UserPath { id: 7 }, &()), "/users/7");
+    assert_eq!(TENANT.url(&(), &()), "/users/me/tenant");
 }
 
-#[tokio::test]
-async fn the_client_decodes_middleware_errors() {
-    let client = client();
-
-    let user = GET_USER.call(&client, args(1)).await.unwrap();
-    assert_eq!(user.take::<User, _>().unwrap(), User { id: 1 });
-
-    let Err(ClientError::Declared(errors)) = GET_USER.call(&client, args(2)).await else {
-        panic!("expected the endpoint's error");
-    };
-    assert!(errors.is::<NotFound, _>());
-
-    let Err(ClientError::Declared(errors)) = GET_USER.call(&client, args(3)).await else {
-        panic!("expected the middleware's error");
-    };
-    assert_eq!(errors.take::<Unauthorized, _>().unwrap(), Unauthorized);
-
-    // `GET_USER` doesn't run `RateLimit`, so its 403 is undeclared.
-    let Err(ClientError::Unexpected { status, .. }) = GET_USER.call(&client, args(4)).await else {
-        panic!("expected an undeclared status");
-    };
-    assert_eq!(status, 403);
-
-    // The endpoint-level middleware adds it.
-    let Err(ClientError::Declared(errors)) = RATE_LIMITED.call(&client, args(4)).await else {
-        panic!("expected the endpoint-level middleware's error");
-    };
-    assert!(errors.is::<Forbidden, _>());
+#[test]
+fn endpoints_without_middleware_keep_their_errors() {
+    type Plain = Endpoint<(), response::Ok<()>, response::Of<NotFound>>;
+    fn same<A: ruse::Specifies<B>, B>() {}
+    same::<ruse::MergedErrors<Plain>, response::Of<NotFound>>();
 }

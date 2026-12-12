@@ -40,6 +40,12 @@
 //! The declarations are inert; implementations are supplied separately.
 
 pub mod list;
+mod runtime;
+
+pub use runtime::{
+    Context, Layer, LayerRequest, Layers, Next, ProvideValues, Supplied, TakeValues,
+};
+pub(crate) use runtime::{Level, Rest, Slot, supply};
 
 use std::marker::PhantomData;
 
@@ -107,6 +113,11 @@ pub trait Middlewares: List {
 
     /// Appends the middleware's error declarations to `errors`.
     fn with_errors<Err: ResponseSet>(errors: Err) -> Self::WithErrors<Err>;
+
+    /// Appends a slot for every middleware, outermost first.
+    #[doc(hidden)]
+    #[allow(private_interfaces)]
+    fn slots(level: Level, out: &mut Vec<Slot>);
 }
 
 impl Middlewares for Nil {
@@ -118,6 +129,9 @@ impl Middlewares for Nil {
     fn with_errors<Err: ResponseSet>(errors: Err) -> Err {
         errors
     }
+
+    #[allow(private_interfaces)]
+    fn slots(_: Level, _: &mut Vec<Slot>) {}
 }
 
 impl<M, T> Middlewares for Cons<M, T>
@@ -133,6 +147,17 @@ where
 
     fn with_errors<Err: ResponseSet>(errors: Err) -> Self::WithErrors<Err> {
         Merge(errors, Self::ERRORS)
+    }
+
+    #[allow(private_interfaces)]
+    fn slots(level: Level, out: &mut Vec<Slot>) {
+        out.push(Slot {
+            level,
+            key: std::any::TypeId::of::<M>(),
+            name: std::any::type_name::<M>(),
+            layer: None,
+        });
+        T::slots(level, out);
     }
 }
 
@@ -213,15 +238,27 @@ pub trait Stack: sealed::Sealed + 'static {
     /// The group's path prefix, if it has one.
     const PREFIX: Option<&'static str>;
     /// The group the endpoint belongs to, or `()`.
-    type Group: 'static;
+    type Group: Membership;
     /// The effective middleware, outermost first.
     type Middleware: Middlewares;
+    /// The endpoint's own middleware, from [`With`], whose layers are
+    /// supplied with [`Endpoint::handle_with`](crate::Endpoint::handle_with).
+    type Own: Middlewares;
+
+    /// The slots of the effective middleware, outermost first.
+    #[doc(hidden)]
+    #[allow(private_interfaces)]
+    fn slots(out: &mut Vec<Slot>);
 }
 
 impl Stack for () {
     const PREFIX: Option<&'static str> = None;
     type Group = ();
     type Middleware = Nil;
+    type Own = Nil;
+
+    #[allow(private_interfaces)]
+    fn slots(_: &mut Vec<Slot>) {}
 }
 
 impl<G> Stack for G
@@ -237,6 +274,13 @@ where
     type Middleware = <<<G::Api as ApiDef>::Middleware as TypeList>::List as Concat<
         <G::Middleware as TypeList>::List,
     >>::Output;
+    type Own = Nil;
+
+    #[allow(private_interfaces)]
+    fn slots(out: &mut Vec<Slot>) {
+        <<G::Api as ApiDef>::Middleware as TypeList>::List::slots(Level::Api, out);
+        <G::Middleware as TypeList>::List::slots(Level::Group, out);
+    }
 }
 
 impl<S, M> Stack for With<S, M>
@@ -245,10 +289,78 @@ where
     M: MiddlewareList,
     S::Middleware: Concat<M::List>,
     <S::Middleware as Concat<M::List>>::Output: Middlewares,
+    S::Own: Concat<M::List>,
+    <S::Own as Concat<M::List>>::Output: Middlewares,
 {
     const PREFIX: Option<&'static str> = S::PREFIX;
     type Group = S::Group;
     type Middleware = <S::Middleware as Concat<M::List>>::Output;
+    type Own = <S::Own as Concat<M::List>>::Output;
+
+    #[allow(private_interfaces)]
+    fn slots(out: &mut Vec<Slot>) {
+        S::slots(out);
+        M::List::slots(Level::Endpoint, out);
+    }
+}
+
+/// What an endpoint's group decides about a handled endpoint: where it can
+/// be added.
+///
+/// A handled endpoint without a group is an
+/// [`ErasedEndpoint`](crate::ErasedEndpoint) for
+/// [`Router::with`](crate::Router::with). One in the group `G` is a
+/// [`Handled<G>`], which only [`Group<G>`](crate::Group) accepts, so a
+/// grouped endpoint can't skip its group's middleware. Users never implement
+/// it.
+pub trait Membership: 'static {
+    /// What [`Endpoint::handle`](crate::Endpoint::handle) returns.
+    type Handled;
+
+    /// Tags a handled endpoint.
+    #[doc(hidden)]
+    fn wrap(endpoint: crate::ErasedEndpoint) -> Self::Handled;
+}
+
+impl Membership for () {
+    type Handled = crate::ErasedEndpoint;
+
+    fn wrap(endpoint: crate::ErasedEndpoint) -> Self::Handled {
+        endpoint
+    }
+}
+
+impl<G: GroupDef> Membership for G {
+    type Handled = Handled<G>;
+
+    fn wrap(endpoint: crate::ErasedEndpoint) -> Self::Handled {
+        Handled {
+            endpoint,
+            _marker: PhantomData,
+        }
+    }
+}
+
+/// An endpoint of the group `G` with its handler attached.
+///
+/// Add it to a [`Group<G>`](crate::Group) with
+/// [`Group::with`](crate::Group::with); nothing else accepts it.
+pub struct Handled<G> {
+    endpoint: crate::ErasedEndpoint,
+    _marker: PhantomData<fn() -> G>,
+}
+
+impl<G> Handled<G> {
+    /// The endpoint, untagged.
+    pub(crate) fn into_inner(self) -> crate::ErasedEndpoint {
+        self.endpoint
+    }
+}
+
+impl<G> std::fmt::Debug for Handled<G> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Handled").field(&self.endpoint).finish()
+    }
 }
 
 /// The errors `Err` of an endpoint in the group slot `S`, followed by its
@@ -319,6 +431,30 @@ impl<P> std::fmt::Debug for Provided<P> {
         f.debug_struct("Provided").finish_non_exhaustive()
     }
 }
+
+/// Every middleware in the list has a layer: the list is empty.
+///
+/// [`Group`](crate::Group) and [`Api`](crate::Api) track the middleware
+/// still missing a layer in their type; only a complete one can be used.
+#[diagnostic::on_unimplemented(
+    message = "the middleware `{Self}` still need layers",
+    label = "not every middleware has a layer",
+    note = "supply a layer for each one with `.middleware(layer)` on the group or API that declares it"
+)]
+pub trait Complete {}
+
+impl Complete for Nil {}
+
+/// The endpoint has no middleware of its own, so
+/// [`Endpoint::handle`](crate::Endpoint::handle) needs no layers.
+#[diagnostic::on_unimplemented(
+    message = "this endpoint has middleware of its own: `{Self}`",
+    label = "needs layers",
+    note = "use `handle_with((layer, ..), handler)` to supply a layer for each one"
+)]
+pub trait NoOwnMiddleware {}
+
+impl NoOwnMiddleware for Nil {}
 
 /// The middleware list is well formed.
 ///

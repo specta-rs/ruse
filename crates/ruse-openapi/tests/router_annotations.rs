@@ -260,10 +260,17 @@ fn a_group_external_docs_describes_its_tag() {
         url: "https://docs.example.com/admin",
         description: Some("Admin operations"),
     };
-    let group = Group::new("admin")
+    struct Admin;
+    impl ruse::GroupDef for Admin {
+        const ID: &'static str = "admin";
+        type Api = ();
+        type Middleware = ();
+    }
+
+    let group = Group::<Admin>::new()
         .annotate(OpenAPI::Description("The admin tag"))
         .annotate(OpenAPI::ExternalDocs(&DOCS))
-        .with(endpoint("list", "/admin"));
+        .with(Endpoint::<(), (), (), Admin>::get("list", "/admin").handle(ok));
     let spec = spec(&Router::new().group(group));
 
     assert_eq!(

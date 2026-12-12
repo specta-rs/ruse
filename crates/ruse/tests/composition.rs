@@ -2,8 +2,8 @@
 
 use http::{Request as HttpRequest, Response as HttpResponse, StatusCode, header};
 use ruse::{
-    Annotation, Body, DecodeError, Endpoint, ErasedEndpoint, Group, HttpStatus, Json, Path,
-    ReplyOf, Request, RequestOf, Responses, Router, State, ValidationErrorKind, response,
+    Annotation, Body, DecodeError, Endpoint, ErasedEndpoint, Group, GroupDef, HttpStatus, Json,
+    Path, ReplyOf, Request, RequestOf, Responses, Router, State, ValidationErrorKind, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -47,12 +47,79 @@ async fn unit(_req: Request<()>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
+// Groups are types: an endpoint names its group, and the group's identity,
+// prefix and middleware are its `GroupDef`.
+
+/// A bodyless endpoint with no responses in the group `G`.
+type Unit<G> = Endpoint<(), (), (), G>;
+
+struct G;
+impl GroupDef for G {
+    const ID: &'static str = "g";
+    type Api = ();
+    type Middleware = ();
+}
+
+struct TopLevelG;
+impl GroupDef for TopLevelG {
+    const ID: &'static str = "g";
+    const TOP_LEVEL: bool = true;
+    type Api = ();
+    type Middleware = ();
+}
+
+struct BadPrefix;
+impl GroupDef for BadPrefix {
+    const ID: &'static str = "g";
+    const PREFIX: Option<&'static str> = Some("v1");
+    type Api = ();
+    type Middleware = ();
+}
+
+struct Users;
+impl GroupDef for Users {
+    const ID: &'static str = "users";
+    const PREFIX: Option<&'static str> = Some("/users");
+    type Api = ();
+    type Middleware = ();
+}
+
+struct Health;
+impl GroupDef for Health {
+    const ID: &'static str = "health";
+    const TOP_LEVEL: bool = true;
+    type Api = ();
+    type Middleware = ();
+}
+
+struct A;
+impl GroupDef for A {
+    const ID: &'static str = "a";
+    type Api = ();
+    type Middleware = ();
+}
+
+struct B;
+impl GroupDef for B {
+    const ID: &'static str = "b";
+    type Api = ();
+    type Middleware = ();
+}
+
+struct Org;
+impl GroupDef for Org {
+    const ID: &'static str = "org";
+    const PREFIX: Option<&'static str> = Some("/org/:org");
+    type Api = ();
+    type Middleware = ();
+}
+
 #[derive(Deserialize, Type)]
 struct UserPath {
     id: u32,
 }
 
-type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>>;
+type GetUserApi<G = ()> = Endpoint<Path<UserPath>, response::Ok<User>, (), G>;
 
 #[derive(Deserialize, Type)]
 struct OrgPath {
@@ -60,7 +127,7 @@ struct OrgPath {
     id: u32,
 }
 
-type GetOrgUserApi = Endpoint<Path<OrgPath>, response::Ok<Echo>>;
+type GetOrgUserApi = Endpoint<Path<OrgPath>, response::Ok<Echo>, (), Org>;
 
 #[derive(Deserialize, Serialize, Type)]
 struct User {
@@ -92,7 +159,7 @@ async fn get_org_user(req: Request<Path<OrgPath>>) -> ruse::Result<Responses<res
 
 #[test]
 fn an_endpoint_prefix_is_part_of_its_full_path() {
-    let endpoint = GetUserApi::get("getUser", "/users/:id")
+    let endpoint = GetUserApi::<()>::get("getUser", "/users/:id")
         .prefix("/v1")
         .handle(get_user);
     assert_eq!(endpoint.path(), "/v1/users/:id");
@@ -105,7 +172,7 @@ fn an_endpoint_prefix_is_part_of_its_full_path() {
 #[tokio::test]
 async fn an_endpoint_prefix_changes_the_route() {
     let router = Router::new().with(
-        GetUserApi::get("getUser", "/users/:id")
+        GetUserApi::<()>::get("getUser", "/users/:id")
             .prefix("/v1")
             .handle(get_user),
     );
@@ -145,11 +212,8 @@ fn an_invalid_prefix_is_a_validation_error() {
         ValidationErrorKind::InvalidPrefix
     );
 
-    let group = Router::new().group(
-        Group::new("g")
-            .prefix("v1")
-            .with(Endpoint::<()>::get("c", "/c").handle(unit)),
-    );
+    let group = Router::new()
+        .group(Group::<BadPrefix>::new().with(Unit::<BadPrefix>::get("c", "/c").handle(unit)));
     assert_eq!(
         group.validate().unwrap_err().kind(),
         ValidationErrorKind::InvalidPrefix
@@ -166,8 +230,8 @@ fn an_invalid_prefix_is_a_validation_error() {
 
 #[tokio::test]
 async fn a_group_prefixes_its_endpoints() {
-    let endpoint = GetUserApi::get("get", "/:id").handle(get_user);
-    let group = Group::new("users").with(endpoint).prefix("/users");
+    let endpoint = GetUserApi::<Users>::get("get", "/:id").handle(get_user);
+    let group = Group::<Users>::new().with(endpoint);
     let router = Router::new().group(group);
     assert_eq!(router.endpoints()[0].path(), "/users/:id");
     assert_eq!(router.endpoints()[0].operation_id(), "users.get");
@@ -180,9 +244,7 @@ async fn a_group_prefixes_its_endpoints() {
 
 #[tokio::test]
 async fn a_group_root_path_becomes_the_prefix() {
-    let group = Group::new("users")
-        .prefix("/users")
-        .with(Endpoint::<()>::get("list", "/").handle(unit));
+    let group = Group::<Users>::new().with(Unit::<Users>::get("list", "/").handle(unit));
     let router = Router::new().group(group);
     assert_eq!(router.endpoints()[0].path(), "/users");
     assert_eq!(
@@ -193,9 +255,7 @@ async fn a_group_root_path_becomes_the_prefix() {
 
 #[test]
 fn a_top_level_group_does_not_namespace_operation_ids() {
-    let group = Group::new("health")
-        .top_level(true)
-        .with(Endpoint::<()>::get("health", "/health").handle(unit));
+    let group = Group::<Health>::new().with(Unit::<Health>::get("health", "/health").handle(unit));
     let router = Router::new().group(group);
     let endpoint = &router.endpoints()[0];
     assert_eq!(endpoint.operation_id(), "health");
@@ -215,11 +275,9 @@ fn notes(endpoint: &ErasedEndpoint) -> Vec<&'static str> {
 
 #[tokio::test]
 async fn group_builder_calls_apply_in_any_order() {
-    let endpoint = GetUserApi::get("get", "/:id").handle(get_user);
-    let group = Group::new("users")
+    let endpoint = GetUserApi::<Users>::get("get", "/:id").handle(get_user);
+    let group = Group::<Users>::new()
         .with(endpoint)
-        .top_level(false)
-        .prefix("/users")
         .annotate_endpoints(Annotation::str::<Note>("default"));
     let router = Router::new().group(group);
 
@@ -235,11 +293,11 @@ async fn group_builder_calls_apply_in_any_order() {
 
 #[test]
 fn group_annotations_keep_their_scope() {
-    let group = Group::new("users")
+    let group = Group::<Users>::new()
         .annotate(Annotation::str::<Note>("group"))
         .annotate_endpoints(Annotation::str::<Note>("endpoints"))
         .with(
-            Endpoint::<()>::get("ping", "/ping")
+            Unit::<Users>::get("ping", "/ping")
                 .annotate(Annotation::str::<Note>("endpoint"))
                 .handle(unit),
         );
@@ -272,10 +330,10 @@ fn group_annotations_keep_their_scope() {
 
 #[test]
 fn annotation_scopes_resolve_least_to_most_specific() {
-    let endpoint = Endpoint::<()>::get("ping", "/ping")
+    let endpoint = Unit::<G>::get("ping", "/ping")
         .annotate(Annotation::str::<Note>("endpoint"))
         .handle(unit);
-    let group = Group::new("g")
+    let group = Group::<G>::new()
         .annotate_endpoints(Annotation::str::<Note>("group"))
         .with(endpoint);
     let inner = Router::new()
@@ -315,9 +373,9 @@ fn a_router_annotation_is_not_an_endpoint_annotation() {
 
 #[test]
 fn a_more_specific_group_annotation_wins() {
-    let group = Group::new("g")
+    let group = Group::<G>::new()
         .annotate_endpoints(Annotation::str::<Note>("group"))
-        .with(Endpoint::<()>::get("ping", "/ping").handle(unit));
+        .with(Unit::<G>::get("ping", "/ping").handle(unit));
     let router = Router::new().group(group);
     assert_eq!(
         router.endpoints()[0]
@@ -331,8 +389,8 @@ fn a_more_specific_group_annotation_wins() {
 
 #[test]
 fn groups_namespace_operation_ids() {
-    let first = Group::new("a").with(Endpoint::<()>::get("get", "/a").handle(unit));
-    let second = Group::new("b").with(Endpoint::<()>::get("get", "/b").handle(unit));
+    let first = Group::<A>::new().with(Unit::<A>::get("get", "/a").handle(unit));
+    let second = Group::<B>::new().with(Unit::<B>::get("get", "/b").handle(unit));
     let router = Router::new()
         .group(first)
         .group(second)
@@ -342,9 +400,8 @@ fn groups_namespace_operation_ids() {
 
 #[test]
 fn a_top_level_operation_id_can_collide() {
-    let top_level = Group::new("g")
-        .top_level(true)
-        .with(Endpoint::<()>::get("dup", "/a").handle(unit));
+    let top_level =
+        Group::<TopLevelG>::new().with(Unit::<TopLevelG>::get("dup", "/a").handle(unit));
     let router = Router::new()
         .group(top_level)
         .with(Endpoint::<()>::get("dup", "/b").handle(unit));
@@ -356,9 +413,9 @@ fn a_top_level_operation_id_can_collide() {
 
 #[test]
 fn operation_ids_are_unique_within_a_group() {
-    let group = Group::new("g")
-        .with(Endpoint::<()>::get("same", "/a").handle(unit))
-        .with(Endpoint::<()>::post("same", "/b").handle(unit));
+    let group = Group::<G>::new()
+        .with(Unit::<G>::get("same", "/a").handle(unit))
+        .with(Unit::<G>::post("same", "/b").handle(unit));
     assert_eq!(
         Router::new().group(group).validate().unwrap_err().kind(),
         ValidationErrorKind::DuplicateIdentifier
@@ -409,8 +466,8 @@ struct Payload {
 
 /// The two replacements' declarations. A replacement must be one of the
 /// endpoint's errors, so each shape carries the one its scope resolves to.
-type InnerApi = Endpoint<Json<Payload>, (), (response::Of<InnerError>,)>;
-type OuterApi = Endpoint<Json<Payload>, (), (response::Of<OuterError>,)>;
+type InnerApi<G = ()> = Endpoint<Json<Payload>, (), (response::Of<InnerError>,), G>;
+type OuterApi<G = ()> = Endpoint<Json<Payload>, (), (response::Of<OuterError>,), G>;
 
 async fn inner_payload(_req: RequestOf<InnerApi>) -> ReplyOf<InnerApi> {
     Ok(Responses::empty())
@@ -421,11 +478,11 @@ async fn outer_payload(_req: RequestOf<OuterApi>) -> ReplyOf<OuterApi> {
 }
 
 fn inner_payload_at(id: &'static str, path: &'static str) -> ErasedEndpoint {
-    InnerApi::post(id, path).handle(inner_payload)
+    InnerApi::<()>::post(id, path).handle(inner_payload)
 }
 
 fn outer_payload_at(id: &'static str, path: &'static str) -> ErasedEndpoint {
-    OuterApi::post(id, path).handle(outer_payload)
+    OuterApi::<()>::post(id, path).handle(outer_payload)
 }
 
 async fn bad_json(router: &Router, path: &str) -> Reply {
@@ -461,11 +518,11 @@ async fn merged_router_decode_errors_are_scoped_to_their_endpoints() {
 
 #[tokio::test]
 async fn a_group_decode_error_sits_between_endpoint_and_router() {
-    let group = Group::new("g")
+    let group = Group::<G>::new()
         .on_decode_error::<InnerError>()
-        .with(inner_payload_at("grouped", "/grouped"))
+        .with(InnerApi::<G>::post("grouped", "/grouped").handle(inner_payload))
         .with(
-            OuterApi::post("own", "/own")
+            OuterApi::<G>::post("own", "/own")
                 .on_decode_error::<OuterError>()
                 .handle(outer_payload),
         );
@@ -622,14 +679,17 @@ struct Greeting {
     name: String,
 }
 
+async fn greet(
+    state: State<Config>,
+    _req: Request<()>,
+) -> ruse::Result<Responses<response::Ok<Greeting>>> {
+    Ok(Responses::new(Greeting {
+        name: state.name.to_owned(),
+    }))
+}
+
 fn stateful(id: &'static str, path: &'static str) -> ErasedEndpoint {
-    Endpoint::<(), response::Ok<Greeting>>::get(id, path).handle_state(
-        |state: State<Config>, _req: Request<()>| async move {
-            Ok(Responses::new(Greeting {
-                name: state.name.to_owned(),
-            }))
-        },
-    )
+    Endpoint::<(), response::Ok<Greeting>>::get(id, path).handle_state(greet)
 }
 
 #[tokio::test]
@@ -644,9 +704,10 @@ async fn state_is_registered_by_type() {
 
 #[tokio::test]
 async fn a_group_state_is_more_specific_than_the_router_state() {
-    let group = Group::new("g")
-        .state(Config { name: "group" })
-        .with(stateful("grouped", "/grouped"));
+    let group = Group::<G>::new().state(Config { name: "group" }).with(
+        Endpoint::<(), response::Ok<Greeting>, (), G>::get("grouped", "/grouped")
+            .handle_state(greet),
+    );
     let router = Router::new()
         .with(stateful("router", "/router"))
         .group(group)
@@ -706,9 +767,8 @@ async fn a_stateful_raw_handler_reads_the_body() {
 
 #[tokio::test]
 async fn a_nested_handler_decodes_parameters_from_the_full_path() {
-    let group = Group::new("org")
-        .prefix("/org/:org")
-        .with(GetOrgUserApi::get("get", "/items/:id").handle(get_org_user));
+    let group =
+        Group::<Org>::new().with(GetOrgUserApi::get("get", "/items/:id").handle(get_org_user));
     let inner = Router::new().group(group);
     let router = Router::new().nest("/v1", inner);
     router.validate().unwrap();
@@ -726,11 +786,11 @@ async fn a_nested_handler_decodes_parameters_from_the_full_path() {
 // every value in insertion order.
 #[test]
 fn a_later_annotation_replaces_an_earlier_one() {
-    let endpoint = Endpoint::<()>::get("ping", "/ping")
+    let endpoint = Unit::<G>::get("ping", "/ping")
         .annotate(Annotation::str::<Note>("endpoint first"))
         .annotate(Annotation::str::<Note>("endpoint second"))
         .handle(unit);
-    let group = Group::new("g")
+    let group = Group::<G>::new()
         .annotate(Annotation::str::<Note>("group first"))
         .annotate(Annotation::str::<Note>("group second"))
         .annotate_endpoints(Annotation::str::<Note>("default first"))

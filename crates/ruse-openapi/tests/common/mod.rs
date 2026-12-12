@@ -229,13 +229,20 @@ fn mark_audit(operation: &mut serde_json::Value) {
 /// The reference router plus every document-level annotation, a tag's
 /// annotations and one operation's override and transform.
 pub fn annotated_router() -> Router {
-    let audit = Group::new("audit")
-        .prefix("/audit")
+    struct Audit;
+    impl ruse::GroupDef for Audit {
+        const ID: &'static str = "audit";
+        const PREFIX: Option<&'static str> = Some("/audit");
+        type Api = ();
+        type Middleware = ();
+    }
+
+    let audit = Group::<Audit>::new()
         .annotate(OpenAPI::Description("Audit log"))
         .annotate(OpenAPI::ExternalDocs(&EXTERNAL_DOCS))
         .annotate(OpenAPI::Override(r#"{"x-group": true}"#))
         .with(
-            Endpoint::<()>::get("events", "/events")
+            Endpoint::<(), (), (), Audit>::get("events", "/events")
                 .annotate(OpenAPI::Summary("Audit events"))
                 .annotate(OpenAPI::Override(r#"{"x-operation": true}"#))
                 .annotate(OpenAPI::Transform(mark_audit))

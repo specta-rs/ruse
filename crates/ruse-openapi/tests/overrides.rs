@@ -1,6 +1,6 @@
 //! `Override` and `Transform` at every scope.
 
-use ruse::{Endpoint, Group, Request, Responses, Router};
+use ruse::{Endpoint, Group, GroupDef, Handled, Request, Responses, Router};
 use ruse_openapi::{Info, OpenAPI, generate};
 use serde_json::{Value, json};
 
@@ -10,6 +10,21 @@ async fn ok(_req: Request<()>) -> ruse::Result<Responses<()>> {
 
 fn endpoint(id: &'static str, path: &'static str) -> ruse::ErasedEndpoint {
     Endpoint::<()>::get(id, path).handle(ok)
+}
+
+/// An endpoint in the group `G`, which has no middleware.
+fn grouped<G: GroupDef<Api = (), Middleware = ()>>(
+    id: &'static str,
+    path: &'static str,
+) -> Handled<G> {
+    Endpoint::<(), (), (), G>::get(id, path).handle(ok)
+}
+
+struct Users;
+impl GroupDef for Users {
+    const ID: &'static str = "users";
+    type Api = ();
+    type Middleware = ();
 }
 
 fn spec(router: &Router) -> Value {
@@ -83,12 +98,12 @@ fn an_override_replaces_a_generated_key() {
 
 #[test]
 fn a_group_override_merges_into_the_tag() {
-    let group = Group::new("users")
+    let group = Group::<Users>::new()
         .annotate(OpenAPI::Description("Generated"))
         .annotate(OpenAPI::Override(
             r#"{"description": "Overridden", "x-tag": true}"#,
         ))
-        .with(endpoint("list", "/users"));
+        .with(grouped("list", "/users"));
     let spec = spec(&Router::new().group(group));
 
     assert_eq!(
@@ -161,9 +176,9 @@ fn invalid_json_is_an_error() {
 
 #[test]
 fn a_non_object_override_is_an_error() {
-    let group = Group::new("users")
+    let group = Group::<Users>::new()
         .annotate(OpenAPI::Override("[]"))
-        .with(endpoint("list", "/users"));
+        .with(grouped("list", "/users"));
     let error = generate(&Router::new().group(group), Info::new("Basic", "0.1.0")).unwrap_err();
     assert!(matches!(error, ruse_openapi::Error::Override { .. }));
     assert!(error.to_string().contains("must be a JSON object"));
@@ -225,18 +240,18 @@ fn an_endpoint_transform_runs_after_its_override() {
 
 #[test]
 fn a_group_transform_rewrites_the_tag() {
-    let group = Group::new("users")
+    let group = Group::<Users>::new()
         .annotate(OpenAPI::Transform(push_merged))
-        .with(endpoint("list", "/users"));
+        .with(grouped("list", "/users"));
     let spec = spec(&Router::new().group(group));
     assert_eq!(spec["tags"][0]["x-order"], json!(["merged"]));
 }
 
 #[test]
 fn a_group_default_transform_rewrites_its_operations() {
-    let group = Group::new("users")
+    let group = Group::<Users>::new()
         .annotate_endpoints(OpenAPI::Transform(push_merged))
-        .with(endpoint("list", "/users"));
+        .with(grouped("list", "/users"));
     let spec = spec(&Router::new().group(group));
     assert_eq!(spec["tags"][0]["x-order"], Value::Null);
     assert_eq!(spec["paths"]["/users"]["get"]["x-order"], json!(["merged"]));

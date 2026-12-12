@@ -11,10 +11,11 @@ use crate::{
     body::{Body, BoxError},
     codec::{self, DecodeError},
     decode_error::{DecodeErrorResponse, DecodeErrors},
-    group::{Group, SharedGroup},
+    group::{Group, GroupInfo, SharedGroup},
     handler::{BoxFuture, EndpointScope, ErasedEndpoint, Incoming, status_response},
     layer::{self, ServerFuture, ServerLayer, ServerRequest},
     method::Method,
+    middleware::{Complete, GroupDef},
     prefix,
     state::{self, StateEntry},
     status::HttpStatus,
@@ -71,24 +72,26 @@ impl Router {
 
     /// Adds every endpoint in `group` after this router's own.
     ///
-    /// The group's prefix, endpoint defaults, state and decode error
-    /// replacement are applied when it's added, so builder order inside the
-    /// group doesn't matter. A group doesn't carry middleware: that is
-    /// deferred with the rest of `PLAN-NEXT.md` §4.
+    /// The group's endpoint defaults, state, decode error replacement and
+    /// layers are applied when it's added, so builder order inside the group
+    /// doesn't matter. Only a group with every layer supplied and no API
+    /// middleware can be added here; a group of an API with middleware goes
+    /// through [`Api::group`](crate::Api::group).
     #[must_use]
-    pub fn group(mut self, group: Group) -> Self {
-        let (info, prefix, endpoints) = group.into_parts();
-        if let Some(prefix) = prefix
-            && !prefix::is_valid(prefix)
-        {
-            self.invalid_prefixes.push(prefix);
-        }
+    pub fn group<G, Missing>(self, group: Group<G, Missing>) -> Self
+    where
+        G: GroupDef<Api = ()>,
+        Missing: Complete,
+    {
+        let (info, endpoints) = group.into_parts();
+        self.group_parts(info, endpoints)
+    }
+
+    /// Adds a resolved group's endpoints.
+    pub(crate) fn group_parts(mut self, info: GroupInfo, endpoints: Vec<ErasedEndpoint>) -> Self {
         let info: SharedGroup = Arc::new(info);
         let uninterruptible = info.uninterruptible();
         for mut endpoint in endpoints {
-            if let Some(prefix) = prefix {
-                endpoint.prepend_prefix(prefix);
-            }
             endpoint.set_group(Arc::clone(&info));
             if uninterruptible {
                 endpoint.set_uninterruptible(true);

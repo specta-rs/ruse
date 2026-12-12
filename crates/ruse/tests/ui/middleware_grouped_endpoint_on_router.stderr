@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/middleware_grouped_endpoint_on_router.rs:74:32
+   |
+74 |     let _ = Router::new().with(PING.handle(ping));
+   |                           ---- ^^^^^^^^^^^^^^^^^ expected `ErasedEndpoint`, found `Handled<Users>`
+   |                           |
+   |                           arguments to this method are incorrect
+   |
+   = note: expected struct `ErasedEndpoint`
+              found struct `Handled<Users>`
+note: method defined here
+  --> src/router.rs
+   |
+   |     pub fn with(mut self, mut endpoint: ErasedEndpoint) -> Self {
+   |            ^^^^

@@ -181,7 +181,7 @@ steps. The untyped `ServerLayer` (§8) already covers server-only behaviour.
 - [x] Middleware errors merged into `ReplyOf` and the client. (`OpenAPI`
   sees them once grouped endpoints can be handled.)
 - [x] `req.provided`, typed from the endpoint.
-- [ ] Layers, typed `Api`/`Group` with typestate, `handle_with`.
+- [x] Layers, typed `Api`/`Group` with typestate, `handle_with`.
 - [ ] `State<S>` folded into a `Provide<T>` middleware.
 - [ ] Typed client middleware: not in v1, tracked in
   [#3](https://github.com/specta-rs/ruse/issues/3).

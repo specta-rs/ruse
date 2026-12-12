@@ -25,7 +25,14 @@ mod second {
 
 type FirstApi = Endpoint<(), response::Ok<first::Item>>;
 type SecondApi = Endpoint<(), response::Ok<second::Item>>;
-type DuplicateApi = Endpoint<(), response::Ok<()>>;
+struct Users;
+impl ruse::GroupDef for Users {
+    const ID: &'static str = "users";
+    type Api = ();
+    type Middleware = ();
+}
+
+type DuplicateApi = Endpoint<(), response::Ok<()>, (), Users>;
 
 const FIRST: FirstApi = Endpoint::get("first", "/first");
 const SECOND: SecondApi = Endpoint::get("second", "/second");
@@ -57,9 +64,12 @@ fn duplicate_type_names_are_an_error() {
 
 #[test]
 fn an_endpoint_and_a_group_cannot_share_a_key() {
-    let group = ruse::Group::new("users").with(DUPLICATE.handle(duplicate));
+    let group = ruse::Group::<Users>::new().with(DUPLICATE.handle(duplicate));
     let router = Router::new()
-        .with(Endpoint::<(), response::Ok<()>>::get("users", "/root").handle(duplicate))
+        .with(
+            Endpoint::<(), response::Ok<()>>::get("users", "/root")
+                .handle(|_| async { Ok(Responses::new(())) }),
+        )
         .group(group);
     let error = generate(&router, Config::default()).expect_err("the keys collide");
     assert!(matches!(error, Error::NameCollision { name, .. } if name == "users"));

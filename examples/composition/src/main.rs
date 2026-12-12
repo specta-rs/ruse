@@ -2,15 +2,16 @@
 //! state, tracing and the bundled documentation UIs.
 //!
 //! `examples/basic` is the MVP reference. This example shows how several
-//! routers and groups fit together without typed middleware (which is
-//! deferred). A server-only layer adds one tracing span per request.
+//! routers and groups fit together. Groups are types: an endpoint names its
+//! group, and the group's identifier and prefix come from its `GroupDef`.
+//! A server-only layer adds one tracing span per request.
 
 use std::sync::Arc;
 
 use http::{HeaderValue, StatusCode, header};
 use ruse::{
-    DecodeError, Endpoint, Group, HttpStatus, Path, ReplyOf, Request, RequestOf, Responses, Router,
-    State, StatusCode as RuseStatusCode, response,
+    DecodeError, Endpoint, Group, GroupDef, HttpStatus, Path, ReplyOf, Request, RequestOf,
+    Responses, Router, State, StatusCode as RuseStatusCode, response,
 };
 use ruse_openapi::{Info, License, OpenAPI, generate};
 use serde::{Deserialize, Serialize};
@@ -75,13 +76,34 @@ const LICENSE: License = License {
     url: None,
 };
 
+// Groups --------------------------------------------------------------------
+
+/// User management, under `/users`. Its operation ids are `users.*`.
+struct Users;
+impl GroupDef for Users {
+    const ID: &'static str = "users";
+    const PREFIX: Option<&'static str> = Some("/users");
+    type Api = ();
+    type Middleware = ();
+}
+
+/// Liveness checks. A top-level group keeps plain operation ids.
+struct HealthChecks;
+impl GroupDef for HealthChecks {
+    const ID: &'static str = "health";
+    const TOP_LEVEL: bool = true;
+    type Api = ();
+    type Middleware = ();
+}
+
 // Endpoints -----------------------------------------------------------------
 
 // The group's `on_decode_error` replacement is declared on each endpoint in
 // it, so a client recognises the `422` as an ordinary declared error.
-type ListUsersApi = Endpoint<(), response::Ok<Vec<User>>, response::Of<ValidationError>>;
-type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::Of<ValidationError>>;
-type HealthApi = Endpoint<(), response::Ok<Health>>;
+type ListUsersApi = Endpoint<(), response::Ok<Vec<User>>, response::Of<ValidationError>, Users>;
+type GetUserApi =
+    Endpoint<Path<UserPath>, response::Ok<User>, response::Of<ValidationError>, Users>;
+type HealthApi = Endpoint<(), response::Ok<Health>, (), HealthChecks>;
 type VersionApi = Endpoint<(), response::Ok<Version>>;
 
 const LIST_USERS: ListUsersApi = Endpoint::get("list", "/");
@@ -161,8 +183,7 @@ async fn build() -> Router {
     // here. Nothing in Ruse itself needs this to be async.
     tokio::task::yield_now().await;
 
-    let users = Group::new("users")
-        .prefix("/users")
+    let users = Group::<Users>::new()
         // The group's own annotation describes its OpenAPI tag.
         .annotate(OpenAPI::Description("User management"))
         .annotate_endpoints(OpenAPI::Tags(&["management"]))
@@ -173,8 +194,7 @@ async fn build() -> Router {
         .with(LIST_USERS.handle_state(list_users))
         .with(GET_USER.handle_state(get_user));
 
-    let health = Group::new("health")
-        .top_level(true)
+    let health = Group::<HealthChecks>::new()
         .annotate(OpenAPI::Description("Liveness checks"))
         .with(HEALTH.handle(health));
 

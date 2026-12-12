@@ -226,6 +226,22 @@ impl<L> Subset<Nil, Nil> for L {}
 
 impl<L, H, T, I, Is> Subset<Cons<H, T>, Cons<I, Is>> for L where L: Has<H, I> + Subset<T, Is> {}
 
+/// `Self` and `Sub` have the same elements, in any order; `Idx` is
+/// inferred.
+///
+/// It removes each element of `Sub` from `Self` and requires nothing to be
+/// left, so a missing element, an extra one or one given twice fails.
+pub trait Exactly<Sub, Idx> {}
+
+impl Exactly<Nil, Nil> for Nil {}
+
+impl<L, H, T, I, Is> Exactly<Cons<H, T>, Cons<I, Is>> for L
+where
+    L: Remove<H, I>,
+    L::Rest: Exactly<T, Is>,
+{
+}
+
 /// No element appears twice in the list.
 ///
 /// It holds when every element can be found at exactly one inferred index.

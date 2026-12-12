@@ -7,12 +7,18 @@ use crate::{
     annotation::{Annotation, Annotations},
     decode_error::DecodeErrorResponse,
     handler::{
-        Decoded, ErasedEndpoint, HandlerAdapter, RawRequest, Request, StateHandlerAdapter,
-        Undecoded,
+        Decoded, ErasedEndpoint, ErasedHandler, HandlerAdapter, RawRequest, Request,
+        StateHandlerAdapter, Undecoded,
     },
     input::{DeclaredPayload, InputType},
+    meta::ResponseMeta,
     method::Method,
-    middleware::{ErrorsWith, Middlewares, Stack},
+    middleware::{
+        Chain, ErrorsWith, Layers, Level, Membership, Middlewares, NoOwnMiddleware, ProvidesOf,
+        Stack, Supplied, TakeValues,
+        list::{Exactly, Nil, TypeList},
+        supply,
+    },
     payload::{Payload, PayloadOptions},
     prefix,
     state::State,
@@ -294,28 +300,47 @@ impl<In, Out, Err, G> Endpoint<In, Out, Err, G> {
     }
 }
 
-// Handlers can only be attached to endpoints without middleware until the
-// middleware runtime lands (PLAN-MIDDLEWARE.md §6, step 5).
-impl<In, Out, Err> Endpoint<In, Out, Err> {
+impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
+where
+    Out: ResponseSet,
+    Err: ResponseSet,
+    G: Stack,
+{
     /// Attaches a handler and erases the endpoint's types.
     ///
     /// The handler must be
-    /// `Fn(Request<In>) -> impl Future<Output = Reply<Out, Err>>`.
-    /// Plain async functions and closures both satisfy it.
+    /// `Fn(RequestOf<E>) -> impl Future<Output = ReplyOf<E>>` for this
+    /// endpoint's type `E`: its request has the endpoint's input and the
+    /// values its middleware provide, and its reply has the endpoint's
+    /// responses and errors plus its middleware's errors. Plain async
+    /// functions and closures both satisfy it.
     ///
     /// The endpoint's types must already be known, from a `const`'s type or a
     /// turbofish. They are never inferred from the handler: the handler is
     /// checked against the endpoint, and a closure takes its argument and
     /// return types from it.
+    ///
+    /// An endpoint without a group returns an [`ErasedEndpoint`] for
+    /// [`Router::with`](crate::Router::with). One in a group returns a
+    /// [`Handled<G>`](crate::Handled) that only that group's
+    /// [`Group::with`](crate::Group::with) accepts, so its middleware can't be
+    /// skipped. An endpoint with middleware of its own, from
+    /// [`With`](crate::With), uses [`handle_with`](Self::handle_with) instead,
+    /// which takes their layers.
+    ///
+    /// The endpoint's middleware stack is checked here: every middleware's
+    /// `Requires` must be provided by one outside it, and no type may be
+    /// provided twice. A duplicate is reported as "type annotations needed"
+    /// with "multiple `impl`s satisfying `…: Has<T, _>`" naming the type.
     //
     // CONSTRAINT: type information must only flow from the endpoint to the
     // handler, never back. `Endpoint::get(..).handle(get_user)` must fail with
-    // "type annotations needed" rather than infer `In`, `Out` and `Err` from
-    // `get_user`'s signature or from a closure's annotations or body.
+    // "type annotations needed" rather than infer `In`, `Out`, `Err` and `G`
+    // from `get_user`'s signature or from a closure's annotations or body.
     //
     // A plain `F: Fn(Request<In>) -> Fut` bound can't enforce this, because
     // selecting `Fn` for a function item unifies `In` with its argument
-    // type. So the handler gets its own type parameters (`HIn`, `HOut`,
+    // type. So the handler gets its own type parameters (`HIn`, `HP`, `HOut`,
     // `HErr`), and `Specifies` links each one to the endpoint's. `Specifies`
     // has two impls, `T: Specifies<T>` and `NotInferred<T>: Specifies<T>`:
     //
@@ -324,47 +349,238 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
     // - endpoint type unknown: both impls could match, so rustc won't pick
     //   one and reports that the endpoint's types are needed.
     //
-    // Keep every use of the endpoint's `In`, `Out` and `Err` in this
+    // Keep every use of the endpoint's `In`, `Out`, `Err` and `G` in this
     // function behind `Specifies`. Bounding them directly (for example
     // `In: InputType`) is fine, but anything that unifies them with a
     // handler-side type would reintroduce inference from the handler. The
-    // body uses the handler-side types for decoding, which `Specifies` makes
-    // equal, and reads the response metadata from `self`, whose `Out: ResponseSet`
-    // bound is ambiguous on its own (one impl per tuple length).
-    pub fn handle<F, Fut, HIn, HOut, HErr>(self, handler: F) -> ErasedEndpoint
+    // provided values and merged errors are projections of `G` and `Err`, so
+    // they're linked through `Specifies` too. The body uses the handler-side
+    // types for decoding, which `Specifies` makes equal, and reads the
+    // response metadata from `self`, whose `Out: ResponseSet` bound is
+    // ambiguous on its own (one impl per tuple length).
+    #[allow(clippy::type_complexity)]
+    pub fn handle<F, Fut, HIn, HP, HOut, HErr, Idx>(
+        self,
+        handler: F,
+    ) -> <G::Group as Membership>::Handled
     where
-        Out: ResponseSet,
-        Err: ResponseSet,
+        G::Own: NoOwnMiddleware,
+        G::Middleware: Chain<Nil, Idx>,
         In: Specifies<HIn>,
+        ProvidesOf<Self>: Specifies<HP>,
         Out: Specifies<HOut>,
-        Err: Specifies<HErr>,
+        MergedErrors<Self>: Specifies<HErr>,
         HIn: InputType + 'static,
+        HP: TakeValues,
         HOut: 'static,
         HErr: 'static,
-        F: Fn(Request<HIn>) -> Fut + Send + Sync + 'static,
+        F: Fn(Request<HIn, HP>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
     {
+        let input = HIn::metadata(self.payload);
+        self.erase(
+            |responses, errors| {
+                Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr, Decoded> {
+                    handler,
+                    input,
+                    responses,
+                    errors,
+                    _marker: PhantomData,
+                })
+            },
+            false,
+            &[],
+        )
+    }
+
+    /// Attaches a handler to an endpoint with middleware of its own.
+    ///
+    /// `layers` is a tuple with one [`Layer`](crate::Layer) for each
+    /// middleware in the endpoint's [`With`](crate::With), in any order:
+    ///
+    /// ```ignore
+    /// type CreateUserApi = Endpoint<Json<NewUser>, response::Created<User>, (), With<Users, (RateLimit,)>>;
+    ///
+    /// users.with(CREATE_USER.handle_with((RateLimitLayer::new(10),), create_user))
+    /// ```
+    ///
+    /// A missing layer, a layer for a middleware the endpoint doesn't
+    /// declare, or two for the same one fail to compile. The layers of the
+    /// endpoint's group and API come from [`Group::middleware`](crate::Group::middleware)
+    /// and [`Api::middleware`](crate::Api::middleware). The handler is
+    /// checked exactly like [`handle`](Self::handle)'s.
+    #[allow(clippy::type_complexity)]
+    pub fn handle_with<L, LI, F, Fut, HIn, HP, HOut, HErr, Idx>(
+        self,
+        layers: L,
+        handler: F,
+    ) -> <G::Group as Membership>::Handled
+    where
+        L: TypeList<List: Layers>,
+        G::Own: Exactly<<L::List as Layers>::Middleware, LI>,
+        G::Middleware: Chain<Nil, Idx>,
+        In: Specifies<HIn>,
+        ProvidesOf<Self>: Specifies<HP>,
+        Out: Specifies<HOut>,
+        MergedErrors<Self>: Specifies<HErr>,
+        HIn: InputType + 'static,
+        HP: TakeValues,
+        HOut: 'static,
+        HErr: 'static,
+        F: Fn(Request<HIn, HP>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
+    {
+        let mut supplied = Vec::new();
+        layers.into_list().erase(&mut supplied);
+        let input = HIn::metadata(self.payload);
+        self.erase(
+            |responses, errors| {
+                Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr, Decoded> {
+                    handler,
+                    input,
+                    responses,
+                    errors,
+                    _marker: PhantomData,
+                })
+            },
+            false,
+            &supplied,
+        )
+    }
+
+    /// Attaches a handler that reads the body itself.
+    ///
+    /// The handler must be
+    /// `Fn(RawRequestOf<E>) -> impl Future<Output = ReplyOf<E>>`. It is
+    /// checked against the endpoint exactly like [`Endpoint::handle`].
+    ///
+    /// The path, query and headers are decoded as usual, but the body is
+    /// handed over undecoded as [`RawRequest::body`]: the payload type in
+    /// `In` is not decoded and the request's `Content-Type` is not checked,
+    /// so a JSON payload accepts any media type. `OpenAPI` still documents
+    /// the declared payload.
+    ///
+    /// Use it for a webhook whose body is verified from its signature, a
+    /// proxy, or a body that is decoded with a format Ruse doesn't know.
+    ///
+    /// Like [`Endpoint::handle`], the endpoint's types must come from a
+    /// `const`'s type or a turbofish and are never inferred from the handler.
+    #[allow(clippy::type_complexity)]
+    pub fn handle_raw<F, Fut, HIn, HP, HOut, HErr, Idx>(
+        self,
+        handler: F,
+    ) -> <G::Group as Membership>::Handled
+    where
+        G::Own: NoOwnMiddleware,
+        G::Middleware: Chain<Nil, Idx>,
+        In: Specifies<HIn>,
+        ProvidesOf<Self>: Specifies<HP>,
+        Out: Specifies<HOut>,
+        MergedErrors<Self>: Specifies<HErr>,
+        HIn: InputType + 'static,
+        HP: TakeValues,
+        HOut: 'static,
+        HErr: 'static,
+        F: Fn(RawRequest<HIn, HP>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
+    {
+        let input = HIn::metadata(self.payload);
+        self.erase(
+            |responses, errors| {
+                Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr, Undecoded> {
+                    handler,
+                    input,
+                    responses,
+                    errors,
+                    _marker: PhantomData,
+                })
+            },
+            true,
+            &[],
+        )
+    }
+
+    /// Attaches a raw handler to an endpoint with middleware of its own.
+    ///
+    /// [`handle_raw`](Self::handle_raw) with the layers of
+    /// [`handle_with`](Self::handle_with).
+    #[allow(clippy::type_complexity)]
+    pub fn handle_raw_with<L, LI, F, Fut, HIn, HP, HOut, HErr, Idx>(
+        self,
+        layers: L,
+        handler: F,
+    ) -> <G::Group as Membership>::Handled
+    where
+        L: TypeList<List: Layers>,
+        G::Own: Exactly<<L::List as Layers>::Middleware, LI>,
+        G::Middleware: Chain<Nil, Idx>,
+        In: Specifies<HIn>,
+        ProvidesOf<Self>: Specifies<HP>,
+        Out: Specifies<HOut>,
+        MergedErrors<Self>: Specifies<HErr>,
+        HIn: InputType + 'static,
+        HP: TakeValues,
+        HOut: 'static,
+        HErr: 'static,
+        F: Fn(RawRequest<HIn, HP>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
+    {
+        let mut supplied = Vec::new();
+        layers.into_list().erase(&mut supplied);
+        let input = HIn::metadata(self.payload);
+        self.erase(
+            |responses, errors| {
+                Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr, Undecoded> {
+                    handler,
+                    input,
+                    responses,
+                    errors,
+                    _marker: PhantomData,
+                })
+            },
+            true,
+            &supplied,
+        )
+    }
+
+    /// Builds the erased endpoint around the adapter `make` returns, given
+    /// the success and merged error metadata.
+    fn erase(
+        self,
+        make: impl FnOnce(Vec<ResponseMeta>, Vec<ResponseMeta>) -> Arc<dyn ErasedHandler>,
+        raw: bool,
+        own: &[Supplied],
+    ) -> <G::Group as Membership>::Handled {
         let (path, invalid_prefix) = self.resolved_path();
-        ErasedEndpoint::new(
+        let mut slots = Vec::new();
+        G::slots(&mut slots);
+        supply(&mut slots, Level::Endpoint, own);
+        let handler = make(self.responses.metas(), self.merged_error_values().metas());
+        <G::Group as Membership>::wrap(ErasedEndpoint::new(
             self.method,
             self.id,
             path.clone(),
             path,
             invalid_prefix,
             self.annotations,
-            Arc::new(HandlerAdapter::<_, HIn, HOut, HErr, Decoded> {
-                handler,
-                input: HIn::metadata(self.payload),
-                responses: self.responses.metas(),
-                errors: self.errors.metas(),
-                _marker: PhantomData,
-            }),
+            handler,
             self.decode_error,
             self.uninterruptible,
-            false,
-        )
+            raw,
+            slots,
+        ))
     }
+}
 
+// State handlers predate typed middleware and only take endpoints whose stack
+// has no middleware. They're replaced by a `Provide<T>` middleware in step 6
+// of PLAN-MIDDLEWARE.md.
+impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
+where
+    Out: ResponseSet,
+    Err: ResponseSet,
+    G: Stack<Middleware = Nil, Own = Nil>,
+{
     /// Attaches a handler that takes a clone of a registered state value.
     ///
     /// The handler must be
@@ -387,10 +603,11 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
     /// [`Group::state`](crate::Group::state). Validation rejects an endpoint
     /// whose state type isn't provided by its group, a merged or nested
     /// router, or the router it was added to.
-    pub fn handle_state<F, Fut, HIn, HOut, HErr, S>(self, handler: F) -> ErasedEndpoint
+    pub fn handle_state<F, Fut, HIn, HOut, HErr, S>(
+        self,
+        handler: F,
+    ) -> <G::Group as Membership>::Handled
     where
-        Out: ResponseSet,
-        Err: ResponseSet,
         In: Specifies<HIn>,
         Out: Specifies<HOut>,
         Err: Specifies<HErr>,
@@ -402,7 +619,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
         Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
     {
         let (path, invalid_prefix) = self.resolved_path();
-        ErasedEndpoint::new(
+        <G::Group as Membership>::wrap(ErasedEndpoint::new(
             self.method,
             self.id,
             path.clone(),
@@ -419,58 +636,8 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
             self.decode_error,
             self.uninterruptible,
             false,
-        )
-    }
-
-    /// Attaches a handler that reads the body itself.
-    ///
-    /// The handler must be
-    /// `Fn(RawRequest<In>) -> impl Future<Output = Reply<Out, Err>>`. It is
-    /// checked against the endpoint exactly like [`Endpoint::handle`].
-    ///
-    /// The path, query and headers are decoded as usual, but the body is
-    /// handed over undecoded as [`RawRequest::body`]: the payload type in
-    /// `In` is not decoded and the request's `Content-Type` is not checked,
-    /// so a JSON payload accepts any media type. `OpenAPI` still documents
-    /// the declared payload.
-    ///
-    /// Use it for a webhook whose body is verified from its signature, a
-    /// proxy, or a body that is decoded with a format Ruse doesn't know.
-    ///
-    /// Like [`Endpoint::handle`], the endpoint's types must come from a
-    /// `const`'s type or a turbofish and are never inferred from the handler.
-    pub fn handle_raw<F, Fut, HIn, HOut, HErr>(self, handler: F) -> ErasedEndpoint
-    where
-        Out: ResponseSet,
-        Err: ResponseSet,
-        In: Specifies<HIn>,
-        Out: Specifies<HOut>,
-        Err: Specifies<HErr>,
-        HIn: InputType + 'static,
-        HOut: 'static,
-        HErr: 'static,
-        F: Fn(RawRequest<HIn>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
-    {
-        let (path, invalid_prefix) = self.resolved_path();
-        ErasedEndpoint::new(
-            self.method,
-            self.id,
-            path.clone(),
-            path,
-            invalid_prefix,
-            self.annotations,
-            Arc::new(HandlerAdapter::<_, HIn, HOut, HErr, Undecoded> {
-                handler,
-                input: HIn::metadata(self.payload),
-                responses: self.responses.metas(),
-                errors: self.errors.metas(),
-                _marker: PhantomData,
-            }),
-            self.decode_error,
-            self.uninterruptible,
-            true,
-        )
+            Vec::new(),
+        ))
     }
 
     /// Attaches a raw handler that also takes a clone of a registered state
@@ -481,10 +648,11 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
     /// It combines [`handle_state`](Self::handle_state) with
     /// [`handle_raw`](Self::handle_raw): the body is handed over undecoded
     /// and the rest works like `handle_state`.
-    pub fn handle_raw_state<F, Fut, HIn, HOut, HErr, S>(self, handler: F) -> ErasedEndpoint
+    pub fn handle_raw_state<F, Fut, HIn, HOut, HErr, S>(
+        self,
+        handler: F,
+    ) -> <G::Group as Membership>::Handled
     where
-        Out: ResponseSet,
-        Err: ResponseSet,
         In: Specifies<HIn>,
         Out: Specifies<HOut>,
         Err: Specifies<HErr>,
@@ -496,7 +664,7 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
         Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
     {
         let (path, invalid_prefix) = self.resolved_path();
-        ErasedEndpoint::new(
+        <G::Group as Membership>::wrap(ErasedEndpoint::new(
             self.method,
             self.id,
             path.clone(),
@@ -513,7 +681,8 @@ impl<In, Out, Err> Endpoint<In, Out, Err> {
             self.decode_error,
             self.uninterruptible,
             true,
-        )
+            Vec::new(),
+        ))
     }
 }
 
@@ -643,7 +812,7 @@ impl<In, Out, Err, G> EndpointTypes for Endpoint<In, Out, Err, G> {
 ///
 /// Its [`provided`](Request::provided) values come from the endpoint's
 /// middleware.
-pub type RequestOf<E> = Request<<E as EndpointTypes>::In, crate::ProvidesOf<E>>;
+pub type RequestOf<E> = Request<<E as EndpointTypes>::In, ProvidesOf<E>>;
 
 /// The [`RawRequest`] a [`handle_raw`](Endpoint::handle_raw) handler for the
 /// endpoint type `E` receives.
@@ -651,7 +820,7 @@ pub type RequestOf<E> = Request<<E as EndpointTypes>::In, crate::ProvidesOf<E>>;
 /// ```ignore
 /// async fn webhook(req: RawRequestOf<WebhookApi>) -> ReplyOf<WebhookApi> { .. }
 /// ```
-pub type RawRequestOf<E> = RawRequest<<E as EndpointTypes>::In, crate::ProvidesOf<E>>;
+pub type RawRequestOf<E> = RawRequest<<E as EndpointTypes>::In, ProvidesOf<E>>;
 
 /// The [`Reply`] a handler for the endpoint type `E` returns.
 ///

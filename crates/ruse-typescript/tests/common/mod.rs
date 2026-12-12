@@ -102,22 +102,48 @@ impl From<DecodeError> for ValidationError {
 /// `on_decode_error` replacement is an ordinary declared error.
 type ValidationErr = response::Of<ValidationError>;
 
+struct Users;
+impl ruse::GroupDef for Users {
+    const ID: &'static str = "users";
+    const PREFIX: Option<&'static str> = Some("/users");
+    type Api = ();
+    type Middleware = ();
+}
+
+struct Admin;
+impl ruse::GroupDef for Admin {
+    const ID: &'static str = "admin";
+    const PREFIX: Option<&'static str> = Some("/admin");
+    type Api = ();
+    type Middleware = ();
+}
+
+struct HealthGroup;
+impl ruse::GroupDef for HealthGroup {
+    const ID: &'static str = "health";
+    const TOP_LEVEL: bool = true;
+    type Api = ();
+    type Middleware = ();
+}
+
 type ListUsersApi =
-    Endpoint<Query<ListQuery>, response::Ok<Page<User>, ListHeaders>, ValidationErr>;
+    Endpoint<Query<ListQuery>, response::Ok<Page<User>, ListHeaders>, ValidationErr, Users>;
 type GetUserApi = Endpoint<
     (Path<UserPath>, Headers<ApiHeaders>),
     response::Ok<User>,
     (response::Of<errors::NotFound>, ValidationErr),
+    Users,
 >;
 type CreateUserApi = Endpoint<
     Json<CreateUser>,
     response::Created<User, LocationHeader>,
     (response::Of<errors::Conflict>, ValidationErr),
+    Users,
 >;
-type DeleteUserApi = Endpoint<Path<UserPath>, response::NoContent, ValidationErr>;
-type LoginApi = Endpoint<Form<Login>, response::Ok, ValidationErr>;
+type DeleteUserApi = Endpoint<Path<UserPath>, response::NoContent, ValidationErr, Users>;
+type LoginApi = Endpoint<Form<Login>, response::Ok, ValidationErr, Users>;
 type RawApi = Endpoint<(), response::Ok<BytesBody>>;
-type FormApi = Endpoint<(), response::Ok<Form<Login>>, ValidationErr>;
+type FormApi = Endpoint<(), response::Ok<Form<Login>>, ValidationErr, Users>;
 /// A `Json` body declared as a vendor JSON type.
 type VendoredApi = Endpoint<Json<CreateUser>, response::Ok<Json<Health>>>;
 /// A `Json` body declared as a form type: the header is form, the body is
@@ -126,8 +152,8 @@ type UrlEncodedJsonApi = Endpoint<Json<CreateUser>, response::Ok<Json<Health>>>;
 /// A `Json` body declared as XML: the header is XML, the body is still JSON,
 /// so the endpoint isn't left out as an unsupported XML body.
 type XmlJsonApi = Endpoint<Json<CreateUser>, response::Ok<Json<Health>>>;
-type StatsApi = Endpoint<(), response::Ok<Health>>;
-type HealthApi = Endpoint<(), response::Ok<Health>>;
+type StatsApi = Endpoint<(), response::Ok<Health>, (), Admin>;
+type HealthApi = Endpoint<(), response::Ok<Health>, (), HealthGroup>;
 type VersionApi = Endpoint<(), response::Ok<Health>>;
 type PingApi = Endpoint<()>;
 
@@ -246,8 +272,7 @@ async fn ping(_: RequestOf<PingApi>) -> ReplyOf<PingApi> {
 
 /// Builds the router every generated-client test uses.
 pub(crate) fn router() -> Router {
-    let users = Group::new("users")
-        .prefix("/users")
+    let users = Group::<Users>::new()
         .on_decode_error::<ValidationError>()
         .with(LIST_USERS.handle(list_users))
         .with(GET_USER.handle(get_user))
@@ -256,13 +281,9 @@ pub(crate) fn router() -> Router {
         .with(FORM.handle(form))
         .with(LOGIN.handle(login));
 
-    let admin = Group::new("admin")
-        .prefix("/admin")
-        .with(STATS.handle(stats));
+    let admin = Group::<Admin>::new().with(STATS.handle(stats));
 
-    let health = Group::new("health")
-        .top_level(true)
-        .with(HEALTH.handle(health));
+    let health = Group::<HealthGroup>::new().with(HEALTH.handle(health));
 
     Router::new()
         .group(users)

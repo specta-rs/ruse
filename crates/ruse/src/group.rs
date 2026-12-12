@@ -1,97 +1,103 @@
-//! Grouping endpoints under a shared identifier, prefix and defaults.
+//! Grouping endpoints under a shared identifier, prefix, middleware and
+//! defaults.
 
-use std::sync::Arc;
+use std::{marker::PhantomData, sync::Arc};
 
 use serde::Serialize;
 
 use crate::{
     Annotation, Annotations, DecodeError, DecodeErrorResponse, HttpStatus,
     handler::ErasedEndpoint,
+    middleware::{
+        Complete, GroupDef, Handled, Layer, Level, Supplied,
+        list::{Nil, Remove, TypeList},
+    },
     state::{self, StateEntry},
 };
 
-/// A set of endpoints that share an identifier, prefix and defaults.
+/// The endpoints of the group `G`, with the layers for its middleware.
 ///
-/// A group is the unit `OpenAPI` calls a tag: every grouped operation gets
-/// the group's identifier as its first tag, and the group's
-/// [`annotate`](Group::annotate) annotations describe the tag itself. A
-/// group also namespaces its endpoints' operation ids as
-/// `"{group}.{id}"`, unless it's [`top_level`](Group::top_level).
+/// The group's identity and middleware are its type's: [`GroupDef::ID`]
+/// becomes the `OpenAPI` tag and the operation id namespace
+/// (`"{group}.{id}"`, unless [`GroupDef::TOP_LEVEL`]), and
+/// [`GroupDef::PREFIX`] is already part of every member endpoint's path.
+/// An endpoint joins by naming `G` in its type, and only those endpoints can
+/// be added with [`with`](Group::with).
 ///
-/// Settings apply to every endpoint added with [`with`](Group::with),
-/// whatever the order of the builder calls: the group is resolved when it's
-/// added to a [`Router`](crate::Router) with
-/// [`Router::group`](crate::Router::group).
+/// `Missing` lists the group's middleware that has no layer yet. Each
+/// [`middleware`](Group::middleware) call supplies one and removes it, and
+/// only a group with nothing missing, `Group<G>`, can be added to a
+/// [`Router`](crate::Router) or an [`Api`](crate::Api). A missing, extra or
+/// repeated layer fails to compile.
 ///
 /// ```ignore
-/// let users = Group::new("users")
-///     .prefix("/users")
+/// let users = Group::<Users>::new()
+///     .middleware(SessionAuthLayer::new(store))
 ///     .annotate(OpenAPI::Description("User management"))
-///     .annotate_endpoints(OpenAPI::Tags(&["users"]))
 ///     .with(GET_USER.handle(get_user));
 ///
 /// let router = Router::new().group(users);
 /// ```
-#[derive(Debug)]
-pub struct Group {
-    id: &'static str,
-    top_level: bool,
-    prefix: Option<&'static str>,
+///
+/// Settings and layers apply to every endpoint added with
+/// [`with`](Group::with), whatever the order of the builder calls: the group
+/// is resolved when it's added.
+pub struct Group<G, Missing = Nil> {
     annotations: Annotations,
     defaults: Annotations,
     decode_error: Option<DecodeErrorResponse>,
     uninterruptible: bool,
     states: Vec<StateEntry>,
+    layers: Vec<Supplied>,
     endpoints: Vec<ErasedEndpoint>,
+    _marker: PhantomData<fn() -> (G, Missing)>,
 }
 
-impl Group {
-    /// Creates an empty group with the identifier `id`.
-    ///
-    /// The identifier becomes the `OpenAPI` tag name and the prefix of each
-    /// operation id.
-    pub fn new(id: &'static str) -> Self {
-        Self {
-            id,
-            top_level: false,
-            prefix: None,
+impl<G: GroupDef> Group<G> {
+    /// Creates an empty group with no layers supplied yet.
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new() -> Group<G, <G::Middleware as TypeList>::List> {
+        Group {
             annotations: Annotations::EMPTY,
             defaults: Annotations::EMPTY,
             decode_error: None,
             uninterruptible: false,
             states: Vec::new(),
+            layers: Vec::new(),
             endpoints: Vec::new(),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<G: GroupDef, Missing> Group<G, Missing> {
+    /// Supplies the layer for one of the group's middleware.
+    ///
+    /// `L` implements a middleware the group declares and hasn't been
+    /// given a layer yet; anything else fails to compile.
+    #[must_use]
+    pub fn middleware<L, I>(mut self, layer: L) -> Group<G, Missing::Rest>
+    where
+        L: Layer,
+        Missing: Remove<L::Middleware, I>,
+    {
+        self.layers.push(Supplied::new(layer));
+        Group {
+            annotations: self.annotations,
+            defaults: self.defaults,
+            decode_error: self.decode_error,
+            uninterruptible: self.uninterruptible,
+            states: self.states,
+            layers: self.layers,
+            endpoints: self.endpoints,
+            _marker: PhantomData,
         }
     }
 
-    /// Adds an endpoint to the group.
+    /// Adds an endpoint of this group.
     #[must_use]
-    pub fn with(mut self, endpoint: ErasedEndpoint) -> Self {
-        self.endpoints.push(endpoint);
-        self
-    }
-
-    /// Prefixes every endpoint in the group's path.
-    ///
-    /// The prefix must start with `/` and must not end with `/`; an invalid
-    /// prefix is reported by [`Router::validate`](crate::Router::validate)
-    /// rather than panicking here. A prefix is plainly concatenated with the
-    /// endpoint's path, and an endpoint path of `/` becomes the prefix
-    /// itself.
-    #[must_use]
-    pub fn prefix(mut self, prefix: &'static str) -> Self {
-        self.prefix = Some(prefix);
-        self
-    }
-
-    /// Stops the group's identifier prefixing its operation ids.
-    ///
-    /// A top-level group still becomes an `OpenAPI` tag and still applies its
-    /// prefix, defaults and state; only the `"{group}.{id}"` operation id
-    /// namespace is dropped.
-    #[must_use]
-    pub fn top_level(mut self, top_level: bool) -> Self {
-        self.top_level = top_level;
+    pub fn with(mut self, endpoint: Handled<G>) -> Self {
+        self.endpoints.push(endpoint.into_inner());
         self
     }
 
@@ -167,34 +173,51 @@ impl Group {
         state::insert(&mut self.states, value);
         self
     }
+}
 
-    /// Splits the group into its resolved metadata, its prefix and its
-    /// endpoints.
-    pub(crate) fn into_parts(self) -> (GroupInfo, Option<&'static str>, Vec<ErasedEndpoint>) {
+impl<G: GroupDef, Missing: Complete> Group<G, Missing> {
+    /// Splits the group into its resolved metadata and its endpoints, with
+    /// the group's layers supplied to each one.
+    pub(crate) fn into_parts(self) -> (GroupInfo, Vec<ErasedEndpoint>) {
         let Self {
-            id,
-            top_level,
-            prefix,
             annotations,
             defaults,
             decode_error,
             uninterruptible,
             states,
-            endpoints,
+            layers,
+            mut endpoints,
+            _marker,
         } = self;
+        for endpoint in &mut endpoints {
+            endpoint.supply(Level::Group, &layers);
+        }
         (
             GroupInfo {
-                id,
-                top_level,
+                id: G::ID,
+                top_level: G::TOP_LEVEL,
                 annotations,
                 defaults,
                 decode_error,
                 uninterruptible,
                 states,
             },
-            prefix,
             endpoints,
         )
+    }
+}
+
+impl<G, Missing> std::fmt::Debug for Group<G, Missing> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Group")
+            .field("group", &std::any::type_name::<G>())
+            .field("annotations", &self.annotations)
+            .field("defaults", &self.defaults)
+            .field("decode_error", &self.decode_error)
+            .field("uninterruptible", &self.uninterruptible)
+            .field("states", &self.states)
+            .field("endpoints", &self.endpoints)
+            .finish_non_exhaustive()
     }
 }
 

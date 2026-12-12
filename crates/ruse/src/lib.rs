@@ -42,6 +42,7 @@
 #![forbid(unsafe_code)]
 
 mod annotation;
+mod api;
 mod body;
 pub mod client;
 pub mod codec;
@@ -76,6 +77,7 @@ mod validate;
 pub mod ws;
 
 pub use annotation::{Annotation, Annotations};
+pub use api::Api;
 pub use body::{Body, BoxError};
 pub use bytes;
 pub use codec::{DecodeError, DecodeLocation};
@@ -94,7 +96,10 @@ pub use input::{Alternative, DeclaredPayload, InputMeta, InputType, NoPayload, P
 pub use layer::{ServerFuture, ServerLayer, ServerRequest};
 pub use meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, ResponseMeta, Schema};
 pub use method::Method;
-pub use middleware::{ApiDef, GroupDef, Middleware, Provided, ProvidesOf, Stack, With};
+pub use middleware::{
+    ApiDef, GroupDef, Handled, Layer, LayerRequest, Middleware, Next, Provided, ProvidesOf, Stack,
+    With,
+};
 #[cfg(feature = "multipart")]
 pub use multipart::{File, Multipart, MultipartStream};
 pub use one_of::OneOf;

@@ -537,6 +537,16 @@ compression and timeouts. It never changes types or the spec.
    the onion; typed `Group<G, Missing>`, `Api<A, Missing>`, `handle_with`,
    `Handled<G>`. Remove untyped `Group::new`. Tests: order, short-circuit,
    typed errors, provided values, streaming and WebSockets pass through.
+   *(done. `handle` returns an `ErasedEndpoint` for ungrouped endpoints, so
+   existing code is unchanged, and `Handled<G>` for grouped ones. Missing
+   layers report "the middleware `Cons<..>` still need layers", and `handle`
+   on an endpoint with its own middleware points at `handle_with`. Notes:
+   `handle_state` still works for grouped endpoints whose stack has no
+   middleware, until step 6. The docs UIs used a runtime group id to
+   namespace operation ids; they now build `"{path}.{id}"` and leak it once
+   per docs router. A middleware with no errors still makes `ReplyOf` a
+   `Merge<Err, Merge<(), ..>>`, so handlers should name `ReplyOf<E>`.
+   Streaming and WebSocket pass-through aren't tested yet.)*
 6. **State.** `Provide<T>`, `.state(v)` sugar; remove `State`/`handle_state`
    and the validate-time state check.
 7. **Security.** Schemes, decoding, `SecurityLayer`, try-in-order,

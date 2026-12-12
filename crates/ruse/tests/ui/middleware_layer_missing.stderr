@@ -1,0 +1,24 @@
+error[E0277]: the middleware `Cons<SessionAuth, Nil>` still need layers
+  --> tests/ui/middleware_layer_missing.rs:74:33
+   |
+74 |     let _ = Router::new().group(Group::<Users>::new().with(PING.handle(ping)));
+   |                           ----- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not every middleware has a layer
+   |                           |
+   |                           required by a bound introduced by this call
+   |
+   = help: the trait `ruse::middleware::Complete` is not implemented for `Cons<SessionAuth, Nil>`
+   = note: supply a layer for each one with `.middleware(layer)` on the group or API that declares it
+help: the trait `ruse::middleware::Complete` is implemented for `Nil`
+  --> src/middleware/mod.rs
+   |
+   | impl Complete for Nil {}
+   | ^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `Router::group`
+  --> src/router.rs
+   |
+   | impl Router {
+...
+   |     pub fn group<G, Missing>(self, group: Group<G, Missing>) -> Self
+...
+   |         Missing: Complete,
+   |                  ^^^^^^^^ required by this bound in `Router::group`

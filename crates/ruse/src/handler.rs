@@ -13,7 +13,7 @@ use crate::{
     layer::ServerLayer,
     meta::{BodyKind, PayloadMeta, ResponseMeta},
     method::Method,
-    middleware::{Provided, list::Nil},
+    middleware::{Context, Level, Provided, Rest, Slot, Supplied, TakeValues, list::Nil, supply},
     prefix,
     response::{EncodeCx, EncodeError, Encoding},
     state::{self, State, StateEntry, StateKey},
@@ -149,6 +149,7 @@ pub struct ErasedEndpoint {
     uninterruptible: bool,
     raw: bool,
     layers: Vec<Arc<dyn ServerLayer>>,
+    middleware: Vec<Slot>,
 }
 
 /// A merged or nested router's defaults, carried by each of its endpoints.
@@ -184,6 +185,7 @@ impl ErasedEndpoint {
         decode_error: Option<DecodeErrorResponse>,
         uninterruptible: bool,
         raw: bool,
+        middleware: Vec<Slot>,
     ) -> Self {
         Self {
             method,
@@ -199,6 +201,7 @@ impl ErasedEndpoint {
             uninterruptible,
             raw,
             layers: Vec::new(),
+            middleware,
         }
     }
 
@@ -218,7 +221,7 @@ impl ErasedEndpoint {
     /// The identifier the router and `OpenAPI` use.
     ///
     /// It is `"{group}.{id}"` for an endpoint in a group that isn't
-    /// [`top_level`](crate::Group::top_level), and just `id` otherwise.
+    /// [`top_level`](crate::GroupDef::TOP_LEVEL), and just `id` otherwise.
     /// Duplicate operation ids are rejected by
     /// [`Router::validate`](crate::Router::validate).
     pub fn operation_id(&self) -> Cow<'_, str> {
@@ -443,7 +446,51 @@ impl ErasedEndpoint {
         let state = self
             .state_key()
             .and_then(|key| self.find_state(key, router_states));
-        self.handler.clone().call(request, decode_errors, state)
+        if self.middleware.is_empty() {
+            return self
+                .handler
+                .clone()
+                .call(request, decode_errors, state, Context::new());
+        }
+        // Validation reports a missing layer; an unvalidated router still
+        // answers rather than panicking.
+        let Some(layers) = self
+            .middleware
+            .iter()
+            .map(|slot| slot.layer.clone())
+            .collect::<Option<Arc<[_]>>>()
+        else {
+            return Box::pin(std::future::ready(status_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )));
+        };
+        Rest {
+            layers,
+            index: 0,
+            handler: Arc::clone(&self.handler),
+            decode_errors,
+            state,
+        }
+        .run(request, Context::new())
+    }
+
+    /// Supplies the layers for this endpoint's middleware declared at
+    /// `level`.
+    pub(crate) fn supply(&mut self, level: Level, supplied: &[Supplied]) {
+        supply(&mut self.middleware, level, supplied);
+    }
+
+    /// The first middleware with no layer, if any.
+    pub(crate) fn missing_middleware(&self) -> Option<&'static str> {
+        self.middleware
+            .iter()
+            .find(|slot| slot.layer.is_none())
+            .map(|slot| slot.name)
+    }
+
+    /// The names of the endpoint's middleware, outermost first.
+    pub fn middleware(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.middleware.iter().map(|slot| slot.name)
     }
 }
 
@@ -612,15 +659,18 @@ fn decode_raw<In: InputType>(
 
 /// How a handler's request is prepared from the incoming request.
 pub(crate) trait HandlerMode<In: InputType>: Send + Sync + 'static {
-    /// What the handler receives.
-    type Request: Send + 'static;
+    /// What the handler receives, with the provided values `P`.
+    type Request<P: Send + 'static>: Send + 'static;
 
     /// Decodes the request, or answers it with an error response.
     fn decode(
         input: &InputMeta,
         incoming: Incoming,
         decode_errors: DecodeErrors,
-    ) -> impl Future<Output = Result<Self::Request, HttpResponse<Body>>> + Send;
+    ) -> impl Future<Output = Result<Self::Request<Nil>, HttpResponse<Body>>> + Send;
+
+    /// Attaches the values the middleware provided.
+    fn provide<P: Send + 'static>(request: Self::Request<Nil>, provided: P) -> Self::Request<P>;
 }
 
 /// Decodes every part, including the payload.
@@ -630,31 +680,73 @@ pub(crate) struct Decoded;
 pub(crate) struct Undecoded;
 
 impl<In: InputType + 'static> HandlerMode<In> for Decoded {
-    type Request = Request<In>;
+    type Request<P: Send + 'static> = Request<In, P>;
 
     fn decode(
         input: &InputMeta,
         incoming: Incoming,
         decode_errors: DecodeErrors,
-    ) -> impl Future<Output = Result<Self::Request, HttpResponse<Body>>> + Send {
+    ) -> impl Future<Output = Result<Self::Request<Nil>, HttpResponse<Body>>> + Send {
         decode_request::<In>(input, incoming, decode_errors)
+    }
+
+    fn provide<P: Send + 'static>(request: Request<In>, provided: P) -> Request<In, P> {
+        let Request {
+            path,
+            query,
+            headers,
+            payload,
+            provided: _,
+            raw,
+            cookies,
+        } = request;
+        Request {
+            path,
+            query,
+            headers,
+            payload,
+            provided: Provided::new(provided),
+            raw,
+            cookies,
+        }
     }
 }
 
 impl<In: InputType + 'static> HandlerMode<In> for Undecoded {
-    type Request = RawRequest<In>;
+    type Request<P: Send + 'static> = RawRequest<In, P>;
 
     fn decode(
         input: &InputMeta,
         incoming: Incoming,
         decode_errors: DecodeErrors,
-    ) -> impl Future<Output = Result<Self::Request, HttpResponse<Body>>> + Send {
+    ) -> impl Future<Output = Result<Self::Request<Nil>, HttpResponse<Body>>> + Send {
         decode_raw::<In>(input, incoming, decode_errors)
+    }
+
+    fn provide<P: Send + 'static>(request: RawRequest<In>, provided: P) -> RawRequest<In, P> {
+        let RawRequest {
+            path,
+            query,
+            headers,
+            body,
+            provided: _,
+            raw,
+            cookies,
+        } = request;
+        RawRequest {
+            path,
+            query,
+            headers,
+            body,
+            provided: Provided::new(provided),
+            raw,
+            cookies,
+        }
     }
 }
 
 /// What the response encoders need from the request.
-struct Negotiation {
+pub(crate) struct Negotiation {
     accept: Option<HeaderValue>,
     upgrade: bool,
     protocols: Option<HeaderValue>,
@@ -662,7 +754,7 @@ struct Negotiation {
 }
 
 impl Negotiation {
-    fn of(request: &Incoming) -> Self {
+    pub(crate) fn of(request: &Incoming) -> Self {
         let headers = &request.parts.headers;
         Self {
             accept: headers.get(header::ACCEPT).cloned(),
@@ -678,7 +770,7 @@ impl Negotiation {
 /// A value whose type isn't declared, which happens for `Responses::empty`,
 /// is answered with `fallback` and no body. A raw response is sent unchanged.
 /// The union's extra headers are appended in every case.
-fn encode_selected(
+pub(crate) fn encode_selected(
     metas: &[ResponseMeta],
     parts: ResponseParts,
     negotiation: &Negotiation,
@@ -765,29 +857,33 @@ pub(crate) trait ErasedHandler: Send + Sync + 'static {
     /// The state type the handler takes, if any.
     fn state(&self) -> Option<StateKey>;
 
+    /// Decodes `request`, calls the handler with the values in `cx` and
+    /// encodes the result.
     fn call(
         self: Arc<Self>,
         request: Incoming,
         decode_errors: DecodeErrors,
         state: Option<Arc<dyn Any + Send + Sync>>,
+        cx: Context,
     ) -> BoxFuture<HttpResponse<Body>>;
 }
 
 #[allow(clippy::large_types_passed_by_value)]
-pub(crate) struct HandlerAdapter<F, In, Out, Err, M> {
+pub(crate) struct HandlerAdapter<F, In, P, Out, Err, M> {
     pub(crate) handler: F,
     pub(crate) input: InputMeta,
     pub(crate) responses: Vec<ResponseMeta>,
     pub(crate) errors: Vec<ResponseMeta>,
     #[allow(clippy::type_complexity)]
-    pub(crate) _marker: PhantomData<fn(In, M) -> (Out, Err)>,
+    pub(crate) _marker: PhantomData<fn(In, P, M) -> (Out, Err)>,
 }
 
-impl<F, Fut, In, Out, Err, M> ErasedHandler for HandlerAdapter<F, In, Out, Err, M>
+impl<F, Fut, In, P, Out, Err, M> ErasedHandler for HandlerAdapter<F, In, P, Out, Err, M>
 where
-    F: Fn(M::Request) -> Fut + Send + Sync + 'static,
+    F: Fn(M::Request<P>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static,
     In: InputType + 'static,
+    P: TakeValues,
     M: HandlerMode<In>,
     Out: 'static,
     Err: 'static,
@@ -813,11 +909,18 @@ where
         request: Incoming,
         decode_errors: DecodeErrors,
         _state: Option<Arc<dyn Any + Send + Sync>>,
+        mut cx: Context,
     ) -> BoxFuture<HttpResponse<Body>> {
         Box::pin(async move {
             let negotiation = Negotiation::of(&request);
+            // The endpoint's stack provides every value `P` names: `handle`
+            // checks the stack and every layer has to call `Next::run` with
+            // what it provides.
+            let Some(provided) = P::take(&mut cx) else {
+                return status_response(StatusCode::INTERNAL_SERVER_ERROR);
+            };
             let request = match M::decode(&self.input, request, decode_errors).await {
-                Ok(request) => request,
+                Ok(request) => M::provide(request, provided),
                 Err(response) => return response,
             };
 
@@ -852,7 +955,7 @@ pub(crate) struct StateHandlerAdapter<F, In, Out, Err, M, S> {
 
 impl<F, Fut, In, Out, Err, M, S> ErasedHandler for StateHandlerAdapter<F, In, Out, Err, M, S>
 where
-    F: Fn(State<S>, M::Request) -> Fut + Send + Sync + 'static,
+    F: Fn(State<S>, M::Request<Nil>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Responses<Out>, Errors<Err>>> + Send + 'static,
     In: InputType + 'static,
     M: HandlerMode<In>,
@@ -881,6 +984,7 @@ where
         request: Incoming,
         decode_errors: DecodeErrors,
         state: Option<Arc<dyn Any + Send + Sync>>,
+        _cx: Context,
     ) -> BoxFuture<HttpResponse<Body>> {
         Box::pin(async move {
             let negotiation = Negotiation::of(&request);

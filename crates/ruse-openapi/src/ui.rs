@@ -40,13 +40,20 @@ type AssetApi = Endpoint<(), response::Ok<ruse::Bytes<Asset>>>;
 
 /// Builds an endpoint that serves `asset` as `content_type` with a fixed
 /// `cache_control` header.
+///
+/// Its operation id is `"{docs}.{id}"`, namespaced by the docs path so
+/// several docs routers can be merged into one router.
 pub(crate) fn asset_endpoint(
+    docs: &'static str,
     id: &'static str,
     path: &'static str,
     content_type: &'static str,
     cache_control: &'static str,
     asset: Asset,
 ) -> ErasedEndpoint {
+    // Operation ids are `&'static str`. A docs router is built once, so the
+    // few bytes leaked per asset are bounded by the number of docs routers.
+    let id: &'static str = Box::leak(format!("{docs}.{id}").into_boxed_str());
     AssetApi::get(id, path)
         .annotate(crate::OpenAPI::Exclude(true))
         .responses(

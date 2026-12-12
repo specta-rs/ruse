@@ -58,6 +58,10 @@ pub enum ValidationErrorKind {
     /// An endpoint needs a state type that no group, merged or nested router,
     /// or router provides.
     MissingState,
+    /// An endpoint's middleware has no layer. Typed groups and APIs rule
+    /// this out at compile time; it's checked in case a router was built
+    /// some other way.
+    MissingMiddleware,
     /// Two fallbacks apply at the same path prefix.
     DuplicateFallback,
     /// A path pattern doesn't start with `/`, contains `?`, `#`, `{`, `}` or
@@ -96,6 +100,7 @@ impl fmt::Display for ValidationErrorKind {
             Self::UndeclaredDecodeError => "decode error response is not declared",
             Self::InvalidPrefix => "invalid prefix",
             Self::MissingState => "missing state",
+            Self::MissingMiddleware => "missing middleware layer",
             Self::DuplicateFallback => "duplicate fallback",
             Self::PathPattern => "invalid path pattern",
             Self::DuplicatePathParam => "duplicate path parameter",
@@ -186,6 +191,16 @@ pub(crate) fn validate(
                     "{} needs the state `{}`, which no group, merged or nested router, or router provides",
                     route(endpoint),
                     key.name
+                ),
+            ));
+        }
+
+        if let Some(name) = endpoint.missing_middleware() {
+            return Err(ValidationError::new(
+                ValidationErrorKind::MissingMiddleware,
+                format!(
+                    "{} has no layer for the middleware `{name}`",
+                    route(endpoint)
                 ),
             ));
         }
