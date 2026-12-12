@@ -4,8 +4,12 @@
 //! malformed request with the same `422 ValidationError`, and the 404 has no
 //! body at all.
 
+// Each endpoint's type is written once, on its const, rather than named by an
+// alias. Clippy counts those as complex types.
+#![allow(clippy::type_complexity)]
+
 use ruse::{
-    DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Json, Path, ReplyOf, RequestOf,
+    DecodeError, DecodeLocation, Endpoint, ErasedEndpoint, Errors, HttpStatus, Json, Path,
     Response, Responses, Router, StatusCode, errors, response,
 };
 use ruse_openapi::OpenAPI;
@@ -73,51 +77,54 @@ impl From<DecodeError> for ValidationError {
 
 // The router's `on_decode_error` replacement is declared here too, so a
 // client recognises the `422` as an ordinary declared error.
-type GetUserApi = Endpoint<
+const GET_USER: Endpoint<
     Path<UserPath>,
     response::Ok<User>,
     (
         response::Of<errors::NotFound>,
         response::Of<ValidationError>,
     ),
->;
-
-const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
+> = Endpoint::get("getUser", "/users/:id")
     .errors((errors::NotFound::no_content(), Response::new()))
     .annotate(OpenAPI::Summary("Fetch a user by id"))
     .annotate(OpenAPI::Tags(&["users"]));
 
-async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
-    if req.path.id == 0 {
-        // The declaration has no body, so the 404 is just the status.
-        return Err(Errors::new(errors::NotFound));
-    }
-    Ok(Responses::new(User {
-        id: req.path.id,
-        name: "Ferris".into(),
-    }))
+fn get_user() -> ErasedEndpoint {
+    GET_USER.handle(|req| async move {
+        if req.path.id == 0 {
+            // The declaration has no body, so the 404 is just the status.
+            return Err(Errors::new(errors::NotFound));
+        }
+        Ok(Responses::new(User {
+            id: req.path.id,
+            name: "Ferris".into(),
+        }))
+    })
 }
 
 /// A typed `422` here is the same type the router replaces decode failures
 /// with, so validation allows both and the document has one `422`.
-type CreateUserApi =
-    Endpoint<Json<CreateUser>, response::Created<User>, response::Of<ValidationError>>;
-
-const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
+const CREATE_USER: Endpoint<
+    Json<CreateUser>,
+    response::Created<User>,
+    response::Of<ValidationError>,
+> = Endpoint::post("createUser", "/users")
     .annotate(OpenAPI::Summary("Create a user"))
     .annotate(OpenAPI::Tags(&["users"]));
 
-async fn create_user(req: RequestOf<CreateUserApi>) -> ReplyOf<CreateUserApi> {
-    if req.payload.name.is_empty() {
-        return Err(Errors::new(ValidationError {
-            message: "name is required".into(),
-            location: DecodeLocation::Body,
-        }));
-    }
-    Ok(Responses::new(User {
-        id: 1,
-        name: req.payload.name,
-    }))
+fn create_user() -> ErasedEndpoint {
+    CREATE_USER.handle(|req| async move {
+        if req.payload.name.is_empty() {
+            return Err(Errors::new(ValidationError {
+                message: "name is required".into(),
+                location: DecodeLocation::Body,
+            }));
+        }
+        Ok(Responses::new(User {
+            id: 1,
+            name: req.payload.name,
+        }))
+    })
 }
 
 /// This endpoint declares its own replacement, which wins over the router
@@ -139,23 +146,22 @@ impl From<DecodeError> for DecodeFailure {
     }
 }
 
-type DeleteUserApi = Endpoint<Path<UserPath>, response::Ok<()>, response::Of<DecodeFailure>>;
+const DELETE_USER: Endpoint<Path<UserPath>, response::Ok<()>, response::Of<DecodeFailure>> =
+    Endpoint::delete("deleteUser", "/users/:id")
+        .on_decode_error::<DecodeFailure>()
+        .responses(Response::new().no_content())
+        .errors(Response::new());
 
-const DELETE_USER: DeleteUserApi = Endpoint::delete("deleteUser", "/users/:id")
-    .on_decode_error::<DecodeFailure>()
-    .responses(Response::new().no_content())
-    .errors(Response::new());
-
-async fn delete_user(_req: RequestOf<DeleteUserApi>) -> ReplyOf<DeleteUserApi> {
-    Ok(Responses::new(()))
+fn delete_user() -> ErasedEndpoint {
+    DELETE_USER.handle(|_req| async { Ok(Responses::new(())) })
 }
 
 /// Builds the router the example serves.
 fn build() -> Router {
     let api = Router::new()
-        .with(GET_USER.handle(get_user))
-        .with(CREATE_USER.handle(create_user))
-        .with(DELETE_USER.handle(delete_user))
+        .with(get_user())
+        .with(create_user())
+        .with(delete_user())
         // Applies to every endpoint without its own replacement, including
         // the ones added above. Each of them declares the `422`.
         .on_decode_error::<ValidationError>();

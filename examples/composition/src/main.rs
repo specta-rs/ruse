@@ -6,12 +6,16 @@
 //! group, and the group's identifier and prefix come from its `GroupDef`.
 //! A server-only layer adds one tracing span per request.
 
+// Each endpoint's type is written once, on its const, rather than named by an
+// alias. Clippy counts those as complex types.
+#![allow(clippy::type_complexity)]
+
 use std::sync::Arc;
 
 use http::{HeaderValue, StatusCode, header};
 use ruse::{
-    DecodeError, Endpoint, Group, GroupDef, HttpStatus, Path, Provide, ReplyOf, Request, RequestOf,
-    Responses, Router, State, StatusCode as RuseStatusCode, With, response,
+    DecodeError, Endpoint, ErasedEndpoint, Group, GroupDef, Handled, HttpStatus, Path, Provide,
+    Request, Responses, Router, State, StatusCode as RuseStatusCode, With, response,
 };
 use ruse_openapi::{Info, License, OpenAPI, generate};
 use serde::{Deserialize, Serialize};
@@ -101,50 +105,62 @@ impl GroupDef for HealthChecks {
 
 // The group's `on_decode_error` replacement is declared on each endpoint in
 // it, so a client recognises the `422` as an ordinary declared error.
-type ListUsersApi = Endpoint<(), response::Ok<Vec<User>>, response::Of<ValidationError>, Users>;
-type GetUserApi =
-    Endpoint<Path<UserPath>, response::Ok<User>, response::Of<ValidationError>, Users>;
-type HealthApi = Endpoint<(), response::Ok<Health>, (), HealthChecks>;
+const LIST_USERS: Endpoint<(), response::Ok<Vec<User>>, response::Of<ValidationError>, Users> =
+    Endpoint::get("list", "/");
+const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<ValidationError>, Users> =
+    Endpoint::get("get", "/:id");
+const HEALTH: Endpoint<(), response::Ok<Health>, (), HealthChecks> =
+    Endpoint::get("health", "/health");
 // An ungrouped endpoint can still take state: its own `Provide` middleware.
-type VersionApi = Endpoint<(), response::Ok<Version>, (), With<(), (Provide<ServerState>,)>>;
-
-const LIST_USERS: ListUsersApi = Endpoint::get("list", "/");
-const GET_USER: GetUserApi = Endpoint::get("get", "/:id");
-const HEALTH: HealthApi = Endpoint::get("health", "/health");
 // An endpoint prefix composes with the router it is added to.
-const VERSION: VersionApi = Endpoint::get("version", "/version").prefix("/api");
+const VERSION: Endpoint<(), response::Ok<Version>, (), With<(), (Provide<ServerState>,)>> =
+    Endpoint::get("version", "/version").prefix("/api");
 
 // Handlers ------------------------------------------------------------------
+//
+// An endpoint in a group handles to a `Handled<G>`, which only that group's
+// `Group::with` accepts.
 
-async fn list_users(req: RequestOf<ListUsersApi>) -> ReplyOf<ListUsersApi> {
-    let state: &AppState = req.provided.get();
-    Ok(Responses::new(vec![User {
-        id: 1,
-        name: state.greeting.to_string(),
-    }]))
+fn list_users() -> Handled<Users> {
+    LIST_USERS.handle(|req| async move {
+        let state: &AppState = req.provided.get();
+        Ok(Responses::new(vec![User {
+            id: 1,
+            name: state.greeting.to_string(),
+        }]))
+    })
 }
 
-async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
-    let state: &AppState = req.provided.get();
-    Ok(Responses::new(User {
-        id: req.path.id,
-        name: format!("{}, user {}", state.greeting, req.path.id),
-    }))
+fn get_user() -> Handled<Users> {
+    GET_USER.handle(|req| async move {
+        let state: &AppState = req.provided.get();
+        Ok(Responses::new(User {
+            id: req.path.id,
+            name: format!("{}, user {}", state.greeting, req.path.id),
+        }))
+    })
 }
 
-async fn health(_req: RequestOf<HealthApi>) -> ReplyOf<HealthApi> {
-    Ok(Responses::new(Health {
-        status: "ok".into(),
-    }))
+fn health() -> Handled<HealthChecks> {
+    HEALTH.handle(|_req| async {
+        Ok(Responses::new(Health {
+            status: "ok".into(),
+        }))
+    })
 }
 
-async fn version(req: RequestOf<VersionApi>) -> ReplyOf<VersionApi> {
-    let state: &ServerState = req.provided.get();
-    Ok(Responses::new(Version {
-        version: state.version.into(),
-    }))
+/// The endpoint's own middleware takes its layers here.
+fn version(state: ServerState) -> ErasedEndpoint {
+    VERSION.handle_with((State(state),), |req| async move {
+        let state: &ServerState = req.provided.get();
+        Ok(Responses::new(Version {
+            version: state.version.into(),
+        }))
+    })
 }
 
+/// A handler without a const can serve any endpoint whose types it matches,
+/// like the two `ping` endpoints below.
 async fn ping(_req: Request<()>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
@@ -193,22 +209,19 @@ async fn build() -> Router {
             greeting: "hello".into(),
         })
         .on_decode_error::<ValidationError>()
-        .with(LIST_USERS.handle(list_users))
-        .with(GET_USER.handle(get_user));
+        .with(list_users())
+        .with(get_user());
 
     let health = Group::<HealthChecks>::new()
         .annotate(OpenAPI::Description("Liveness checks"))
-        .with(HEALTH.handle(health));
+        .with(health());
 
     let router = Router::new()
         .group(users)
         .group(health)
-        .with(VERSION.handle_with(
-            (State(ServerState {
-                version: env!("CARGO_PKG_VERSION"),
-            }),),
-            version,
-        ))
+        .with(version(ServerState {
+            version: env!("CARGO_PKG_VERSION"),
+        }))
         .nest("/admin", admin())
         .merge(legacy())
         // Router annotations describe the generated document, not its

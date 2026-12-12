@@ -4,6 +4,10 @@
 //! responses and errors, handlers, the router and `OpenAPI`. Groups,
 //! middleware and the other features have their own examples.
 
+// Each endpoint's type is written once, on its const, rather than named by an
+// alias. Clippy counts those as complex types.
+#![allow(clippy::type_complexity)]
+
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{
@@ -14,8 +18,7 @@ use std::{
 
 use ruse::{
     Declared, Endpoint, ErasedEndpoint, Errors, Headers, HttpStatus, Json, Path, Payload, Query,
-    Reply, ReplyOf, Request, RequestOf, Response, Responses, Router, StatusCode, WithHeaders,
-    response,
+    Response, Responses, Router, StatusCode, WithHeaders, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -125,18 +128,15 @@ pub struct Unauthorized;
 //     so `response::Created<User, Location>` is
 //     `Response<status::Code<201>, User, Location>`.
 //
-// Builder methods only attach metadata. A type alias per endpoint is shared
-// by the const and its handler. `.handle()` checks the handler against the
-// endpoint's types; it never infers them from the handler.
+// Builder methods only attach metadata. The types are written once, on the
+// const, and its handler takes them from there.
 // ---------------------------------------------------------------------------
 
-type GetUserApi = Endpoint<
+pub const GET_USER: Endpoint<
     (Path<UserPath>, Headers<CommonHeaders>),
     response::Ok<User>,
     response::Of<UserNotFound>,
->;
-
-pub const GET_USER: GetUserApi =
+> =
     // The identifier becomes the OpenAPI `operationId`.
     Endpoint::get("getUser", "/users/:id")
         // One value per declared response, in order. Each one's type comes from
@@ -152,7 +152,7 @@ pub const LIST_USERS: Endpoint<Query<ListUsersQuery>, response::Ok<UserPage>> =
         .annotate(OpenAPI::Tags(&["users"]))
         .annotate(OpenAPI::Deprecated(false));
 
-type CreateUserApi = Endpoint<
+pub const CREATE_USER: Endpoint<
     // JSON body. The request needs `Content-Type: application/json`,
     // otherwise it gets a 415.
     Json<CreateUser>,
@@ -165,9 +165,7 @@ type CreateUserApi = Endpoint<
         response::Of<ValidationError>,        // 422 from `HttpStatus`
         response::Unauthorized<Unauthorized>, // 401 set by the endpoint
     ),
->;
-
-pub const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
+> = Endpoint::post("createUser", "/users")
     // `Payload::new()` takes its type from the endpoint's input.
     .payload(Payload::new().annotate(OpenAPI::Description("The new user")))
     .annotate(OpenAPI::Summary("Create a user"))
@@ -195,9 +193,16 @@ pub const DELETE_USER: Endpoint<Path<UserPath>> =
 // ---------------------------------------------------------------------------
 // Handlers
 //
-// `async fn(Request<In>) -> Reply<Out, Err>`, where
-// `Reply<Out, Err> = Result<Responses<Out>, Errors<Err>>`. `RequestOf<E>`
-// and `ReplyOf<E>` read the types off an endpoint alias.
+// `.handle()` attaches a handler to an endpoint and returns an
+// `ErasedEndpoint`, which is what `Router::with` takes. A closure takes its
+// request and reply types from the const, so each handler is a function
+// returning its handled endpoint, with nothing to annotate:
+//
+//   req:     Request<In>, decoded from the endpoint's `In`
+//   returns: Reply<Out, Err> = Result<Responses<Out>, Errors<Err>>
+//
+// The types only flow from the endpoint to the handler, never back, so
+// `Endpoint::get(..).handle(..)` without the const's type doesn't compile.
 //
 // `Responses::new` and `Errors::new` only accept values a declaration takes,
 // and `.declared()` converts an error so `?` works. Anything else fails
@@ -207,13 +212,15 @@ pub const DELETE_USER: Endpoint<Path<UserPath>> =
 //   Ok(Responses::new(user))          // if `User` were declared twice
 // ---------------------------------------------------------------------------
 
-async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
-    // Inputs arrive decoded. Invalid input never reaches the handler; it gets
-    // a 400 `DecodeError` instead.
-    let _request_id: Option<&str> = req.headers.request_id.as_deref();
+fn get_user() -> ErasedEndpoint {
+    GET_USER.handle(|req| async move {
+        // Inputs arrive decoded. Invalid input never reaches the handler; it
+        // gets a 400 `DecodeError` instead.
+        let _request_id: Option<&str> = req.headers.request_id.as_deref();
 
-    let user = find_user(req.path.id).declared()?;
-    Ok(Responses::new(user))
+        let user = find_user(req.path.id).declared()?;
+        Ok(Responses::new(user))
+    })
 }
 
 fn find_user(id: u32) -> Result<User, UserNotFound> {
@@ -226,42 +233,54 @@ fn find_user(id: u32) -> Result<User, UserNotFound> {
     }
 }
 
-async fn list_users(req: Request<Query<ListUsersQuery>>) -> Reply<response::Ok<UserPage>> {
-    let page = req.query.page.unwrap_or(0);
-    let _tags: &[String] = &req.query.tag;
+fn list_users() -> ErasedEndpoint {
+    LIST_USERS.handle(|req| async move {
+        let page = req.query.page.unwrap_or(0);
+        let _tags: &[String] = &req.query.tag;
 
-    Ok(Responses::new(UserPage {
-        users: vec![],
-        next_page: Some(page + 1),
-    }))
+        Ok(Responses::new(UserPage {
+            users: vec![],
+            next_page: Some(page + 1),
+        }))
+    })
 }
 
-async fn delete_user(_req: Request<Path<UserPath>>) -> Reply {
-    Ok(Responses::empty())
+/// State the handler needs is an argument, moved into the closure.
+fn create_user(next_id: Arc<AtomicU32>) -> ErasedEndpoint {
+    CREATE_USER.handle(move |req| {
+        let next_id = next_id.clone();
+        async move {
+            if req.payload.name.is_empty() {
+                return Err(Errors::new(ValidationError {
+                    message: "name is required".into(),
+                }));
+            }
+
+            let id = next_id.fetch_add(1, Ordering::Relaxed);
+            let user = User {
+                id,
+                name: req.payload.name,
+            };
+            let location = Location {
+                location: format!("/users/{id}"),
+            };
+            Ok(Responses::new(WithHeaders(user, location)))
+        }
+    })
+}
+
+fn delete_user() -> ErasedEndpoint {
+    DELETE_USER.handle(|_req| async { Ok(Responses::empty()) })
 }
 
 // ---------------------------------------------------------------------------
 // Inline definitions
 //
-// An endpoint can also be defined and handled in one expression. `.handle()`
-// returns an `ErasedEndpoint`, which is what `Router::with` takes.
-//
-// The endpoint's types come from a turbofish here instead of a `const`'s
-// type. They are never inferred from the handler, so
-// `Endpoint::get(..).handle(get_user)` doesn't compile.
+// An endpoint can also be defined and handled in one expression, with its
+// types from a turbofish instead of a const's type.
 // ---------------------------------------------------------------------------
 
-/// A handler can serve any endpoint whose types match, so this reuses
-/// `get_user` through the same alias.
-fn inline_endpoint() -> ErasedEndpoint {
-    GetUserApi::get("getUserInline", "/inline/users/:id")
-        .annotate(OpenAPI::Summary("Fetch a user by id, again"))
-        .handle(get_user)
-}
-
-/// A closure takes its argument and return types from the endpoint, so it
-/// needs no annotations.
-fn inline_closure_endpoint() -> ErasedEndpoint {
+fn list_nobody() -> ErasedEndpoint {
     Endpoint::<(), response::Ok<UserPage>>::get("listNobody", "/inline/users").handle(
         |_req| async {
             Ok(Responses::new(UserPage {
@@ -274,36 +293,12 @@ fn inline_closure_endpoint() -> ErasedEndpoint {
 
 #[tokio::main]
 async fn main() {
-    // Closures are how handlers share state.
-    let next_id = Arc::new(AtomicU32::new(1));
-
     let router = Router::new()
-        .with(GET_USER.handle(get_user))
-        .with(LIST_USERS.handle(list_users))
-        .with(DELETE_USER.handle(delete_user))
-        // The const's type supplies the closure's types.
-        .with(CREATE_USER.handle(move |req| {
-            let next_id = next_id.clone();
-            async move {
-                if req.payload.name.is_empty() {
-                    return Err(Errors::new(ValidationError {
-                        message: "name is required".into(),
-                    }));
-                }
-
-                let id = next_id.fetch_add(1, Ordering::Relaxed);
-                let user = User {
-                    id,
-                    name: req.payload.name,
-                };
-                let location = Location {
-                    location: format!("/users/{id}"),
-                };
-                Ok(Responses::new(WithHeaders(user, location)))
-            }
-        }))
-        .with(inline_endpoint())
-        .with(inline_closure_endpoint());
+        .with(get_user())
+        .with(list_users())
+        .with(create_user(Arc::new(AtomicU32::new(1))))
+        .with(delete_user())
+        .with(list_nobody());
 
     // Validates the router and generates the spec from the definitions above.
     let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();

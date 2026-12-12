@@ -3,13 +3,17 @@
 //! The companion to `examples/basic`: every encoding feature appears here at
 //! least once. Run it and open <http://localhost:3000/docs>.
 
+// Each endpoint's type is written once, on its const, rather than named by an
+// alias. Clippy counts those as complex types.
+#![allow(clippy::type_complexity)]
+
 use std::{convert::Infallible, time::Duration};
 
 use futures_util::stream;
 use http::{StatusCode, header};
 use ruse::{
-    Accepts, Body, Cookie, Endpoint, Event, File, Form, Json, Multipart, MultipartStream, Path,
-    Payload, Raw, ReplyOf, RequestOf, Response, ResponseExt, Responses, Router, SameSite, Sse,
+    Accepts, Body, Cookie, Endpoint, ErasedEndpoint, Event, File, Form, Json, Multipart,
+    MultipartStream, Path, Payload, Raw, Response, ResponseExt, Responses, Router, SameSite, Sse,
     Text, WebSocket, codec, response,
 };
 use serde::{Deserialize, Serialize};
@@ -34,17 +38,23 @@ struct Signup {
 
 /// The browser posts a plain HTML form; API clients can send JSON instead,
 /// and get JSON or a form back depending on their `Accept` header.
-type SignupApi = Endpoint<
+const SIGNUP: Endpoint<
     Accepts<Signup, (codec::Form, codec::Json)>,
     response::Created<Accepts<Signup, (codec::Json, codec::Form)>>,
->;
+> = Endpoint::post("signup", "/signup");
 
-async fn signup(req: RequestOf<SignupApi>) -> ReplyOf<SignupApi> {
-    let signup: Signup = req.payload;
-    Ok(Responses::new(signup))
+fn signup() -> ErasedEndpoint {
+    SIGNUP.handle(|req| async move {
+        let signup: Signup = req.payload;
+        Ok(Responses::new(signup))
+    })
 }
 
-type ShoutApi = Endpoint<Form<Signup>, response::Ok<Text>>;
+const SHOUT: Endpoint<Form<Signup>, response::Ok<Text>> = Endpoint::post("shout", "/shout");
+
+fn shout() -> ErasedEndpoint {
+    SHOUT.handle(|req| async move { Ok(Responses::new(req.payload.email.to_uppercase())) })
+}
 
 /// `Text` responses can carry any content type.
 const EXPORT: Endpoint<(), response::Ok<Text<&'static str>>> =
@@ -53,6 +63,10 @@ const EXPORT: Endpoint<(), response::Ok<Text<&'static str>>> =
             .content_type("text/csv")
             .header("content-disposition", "attachment; filename=\"export.csv\""),
     );
+
+fn export() -> ErasedEndpoint {
+    EXPORT.handle(|_req| async { Ok(Responses::new("email\nferris@example.com\n")) })
+}
 
 // ---------------------------------------------------------------------------
 // Uploads
@@ -74,29 +88,30 @@ struct Stored {
     bytes: u64,
 }
 
-type AvatarApi = Endpoint<Multipart<Avatar>, response::Created<Stored>>;
-
-const AVATAR: AvatarApi = Endpoint::post("uploadAvatar", "/avatar").payload(
-    Payload::new()
-        .max_size(8 * 1024 * 1024)
-        .max_file_size(4 * 1024 * 1024)
-        .max_parts(8),
-);
-
-async fn avatar(req: RequestOf<AvatarApi>) -> ReplyOf<AvatarApi> {
-    let Avatar {
-        username,
-        image,
-        extra,
-    } = req.payload;
-    let bytes = image.len() + extra.iter().map(File::len).sum::<usize>();
-    println!(
-        "{username} uploaded {:?} ({bytes} bytes)",
-        image.file_name()
+const AVATAR: Endpoint<Multipart<Avatar>, response::Created<Stored>> =
+    Endpoint::post("uploadAvatar", "/avatar").payload(
+        Payload::new()
+            .max_size(8 * 1024 * 1024)
+            .max_file_size(4 * 1024 * 1024)
+            .max_parts(8),
     );
-    Ok(Responses::new(Stored {
-        bytes: bytes as u64,
-    }))
+
+fn avatar() -> ErasedEndpoint {
+    AVATAR.handle(|req| async move {
+        let Avatar {
+            username,
+            image,
+            extra,
+        } = req.payload;
+        let bytes = image.len() + extra.iter().map(File::len).sum::<usize>();
+        println!(
+            "{username} uploaded {:?} ({bytes} bytes)",
+            image.file_name()
+        );
+        Ok(Responses::new(Stored {
+            bytes: bytes as u64,
+        }))
+    })
 }
 
 /// Only documents the form: the handler reads the parts itself.
@@ -107,21 +122,21 @@ struct Video {
     video: File,
 }
 
-type VideoApi = Endpoint<MultipartStream<Video>, response::Created<Stored>>;
-
-const VIDEO: VideoApi =
+const VIDEO: Endpoint<MultipartStream<Video>, response::Created<Stored>> =
     Endpoint::post("uploadVideo", "/videos").payload(Payload::new().max_size(1 << 30));
 
-async fn video(req: RequestOf<VideoApi>) -> ReplyOf<VideoApi> {
-    let mut parts = req.payload;
-    let mut bytes = 0;
-    while let Ok(Some(mut part)) = parts.next_part().await {
-        // Write each chunk to storage here.
-        while let Ok(Some(chunk)) = part.chunk().await {
-            bytes += chunk.len() as u64;
+fn video() -> ErasedEndpoint {
+    VIDEO.handle(|req| async move {
+        let mut parts = req.payload;
+        let mut bytes = 0;
+        while let Ok(Some(mut part)) = parts.next_part().await {
+            // Write each chunk to storage here.
+            while let Ok(Some(chunk)) = part.chunk().await {
+                bytes += chunk.len() as u64;
+            }
         }
-    }
-    Ok(Responses::new(Stored { bytes }))
+        Ok(Responses::new(Stored { bytes }))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -131,18 +146,22 @@ async fn video(req: RequestOf<VideoApi>) -> ReplyOf<VideoApi> {
 // is sent as it's produced. A declared length becomes `Content-Length`.
 // ---------------------------------------------------------------------------
 
-type EchoApi = Endpoint<Body, response::Ok<Body>>;
+const ECHO: Endpoint<Body, response::Ok<Body>> = Endpoint::post("echo", "/echo");
 
-type DownloadApi = Endpoint<(), response::Ok<Body>>;
+fn echo() -> ErasedEndpoint {
+    ECHO.handle(|req| async move { Ok(Responses::new(req.payload)) })
+}
 
-const DOWNLOAD: DownloadApi = Endpoint::get("download", "/download")
+const DOWNLOAD: Endpoint<(), response::Ok<Body>> = Endpoint::get("download", "/download")
     .responses(Response::new().content_type("application/zip"));
 
-async fn download(_: RequestOf<DownloadApi>) -> ReplyOf<DownloadApi> {
-    let chunks = stream::iter((0..64).map(|_| Ok::<_, Infallible>(vec![0u8; 16 * 1024])));
-    Ok(Responses::new(
-        Body::from_stream(chunks).with_length(64 * 16 * 1024),
-    ))
+fn download() -> ErasedEndpoint {
+    DOWNLOAD.handle(|_req| async {
+        let chunks = stream::iter((0..64).map(|_| Ok::<_, Infallible>(vec![0u8; 16 * 1024])));
+        Ok(Responses::new(
+            Body::from_stream(chunks).with_length(64 * 16 * 1024),
+        ))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -163,26 +182,29 @@ struct MarketClosed {
     reopens_in_secs: u64,
 }
 
-type PricesApi = Endpoint<(), response::Ok<Sse<Price, MarketClosed>>>;
+const PRICES: Endpoint<(), response::Ok<Sse<Price, MarketClosed>>> =
+    Endpoint::get("prices", "/prices");
 
-async fn prices(_: RequestOf<PricesApi>) -> ReplyOf<PricesApi> {
-    let ticks = stream::unfold(0u64, |n| async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let item = if n < 10 {
-            Ok(Event::new(Price {
-                symbol: "RUSE",
-                cents: 1000 + n,
-            })
-            .event("price")
-            .id(n.to_string()))
-        } else {
-            Err(MarketClosed {
-                reopens_in_secs: 60,
-            })
-        };
-        (n <= 10).then_some((item, n + 1))
-    });
-    Ok(Responses::new(Sse::new(ticks)))
+fn prices() -> ErasedEndpoint {
+    PRICES.handle(|_req| async {
+        let ticks = stream::unfold(0u64, |n| async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let item = if n < 10 {
+                Ok(Event::new(Price {
+                    symbol: "RUSE",
+                    cents: 1000 + n,
+                })
+                .event("price")
+                .id(n.to_string()))
+            } else {
+                Err(MarketClosed {
+                    reopens_in_secs: 60,
+                })
+            };
+            (n <= 10).then_some((item, n + 1))
+        });
+        Ok(Responses::new(Sse::new(ticks)))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -212,26 +234,29 @@ struct RoomPath {
 
 type Chat = WebSocket<ClientMessage, ServerMessage>;
 
-type ChatApi = Endpoint<Path<RoomPath>, response::SwitchingProtocols<Chat>>;
+const CHAT: Endpoint<Path<RoomPath>, response::SwitchingProtocols<Chat>> =
+    Endpoint::get("chat", "/rooms/:room");
 
-async fn chat(req: RequestOf<ChatApi>) -> ReplyOf<ChatApi> {
-    let room = req.path.room;
-    Ok(Responses::new(Chat::on_upgrade(
-        move |mut socket| async move {
-            while let Some(message) = socket.recv().await {
-                let Ok(ClientMessage::Say { text }) = message else {
-                    continue;
-                };
-                let reply = ServerMessage {
-                    room: room.clone(),
-                    text,
-                };
-                if socket.send(reply).await.is_err() {
-                    break;
+fn chat() -> ErasedEndpoint {
+    CHAT.handle(|req| async move {
+        let room = req.path.room;
+        Ok(Responses::new(Chat::on_upgrade(
+            move |mut socket| async move {
+                while let Some(message) = socket.recv().await {
+                    let Ok(ClientMessage::Say { text }) = message else {
+                        continue;
+                    };
+                    let reply = ServerMessage {
+                        room: room.clone(),
+                        text,
+                    };
+                    if socket.send(reply).await.is_err() {
+                        break;
+                    }
                 }
-            }
-        },
-    )))
+            },
+        )))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -251,67 +276,64 @@ struct Webhook {
     event: String,
 }
 
-type WebhookApi = Endpoint<Raw<Json<Webhook>>, response::Ok<Text>>;
+const WEBHOOK: Endpoint<Raw<Json<Webhook>>, response::Ok<Text>> =
+    Endpoint::post("webhook", "/webhooks/github");
 
-const WEBHOOK: WebhookApi = Endpoint::post("webhook", "/webhooks/github");
-
-async fn webhook(req: RequestOf<WebhookApi>) -> ReplyOf<WebhookApi> {
-    let signature = req.raw().headers.contains_key("x-hub-signature-256");
-    let who = req.cookie("session").unwrap_or("anonymous").to_owned();
-    let body = req.payload.collect().await.unwrap_or_default();
-    Ok(Responses::new(format!(
-        "{} bytes from {who}, signature present: {signature}",
-        body.len()
-    )))
+fn webhook() -> ErasedEndpoint {
+    WEBHOOK.handle(|req| async move {
+        let signature = req.raw().headers.contains_key("x-hub-signature-256");
+        let who = req.cookie("session").unwrap_or("anonymous").to_owned();
+        let body = req.payload.collect().await.unwrap_or_default();
+        Ok(Responses::new(format!(
+            "{} bytes from {who}, signature present: {signature}",
+            body.len()
+        )))
+    })
 }
 
-type OldApi = Endpoint<(), response::Ok<Text>>;
+const OLD: Endpoint<(), response::Ok<Text>> = Endpoint::get("old", "/old");
 
-const OLD: OldApi = Endpoint::get("old", "/old");
-
-async fn old(_: RequestOf<OldApi>) -> ReplyOf<OldApi> {
-    Ok(Responses::raw(
-        http::Response::builder()
-            .status(StatusCode::PERMANENT_REDIRECT)
-            .header(header::LOCATION, "/new")
-            .body(Body::from("moved"))
-            .unwrap(),
-    ))
+fn old() -> ErasedEndpoint {
+    OLD.handle(|_req| async {
+        Ok(Responses::raw(
+            http::Response::builder()
+                .status(StatusCode::PERMANENT_REDIRECT)
+                .header(header::LOCATION, "/new")
+                .body(Body::from("moved"))
+                .unwrap(),
+        ))
+    })
 }
 
-type ThemeApi = Endpoint<(), response::Ok<Text>>;
+const THEME: Endpoint<(), response::Ok<Text>> = Endpoint::get("theme", "/theme");
 
-async fn theme(req: RequestOf<ThemeApi>) -> ReplyOf<ThemeApi> {
-    let theme = req.cookie("theme").unwrap_or("light");
-    Ok(Responses::new(theme.to_owned()).set_cookie(
-        Cookie::new("theme", theme)
-            .path("/")
-            .max_age(Duration::from_hours(24))
-            .same_site(SameSite::Lax),
-    ))
+fn theme() -> ErasedEndpoint {
+    THEME.handle(|req| async move {
+        let theme = req.cookie("theme").unwrap_or("light");
+        Ok(Responses::new(theme.to_owned()).set_cookie(
+            Cookie::new("theme", theme)
+                .path("/")
+                .max_age(Duration::from_hours(24))
+                .same_site(SameSite::Lax),
+        ))
+    })
 }
 
 #[tokio::main]
 async fn main() {
     let router = Router::new()
-        .with(SignupApi::post("signup", "/signup").handle(signup))
-        .with(
-            ShoutApi::post("shout", "/shout")
-                .handle(|req| async move { Ok(Responses::new(req.payload.email.to_uppercase())) }),
-        )
-        .with(EXPORT.handle(|_| async { Ok(Responses::new("email\nferris@example.com\n")) }))
-        .with(AVATAR.handle(avatar))
-        .with(VIDEO.handle(video))
-        .with(
-            EchoApi::post("echo", "/echo")
-                .handle(|req| async move { Ok(Responses::new(req.payload)) }),
-        )
-        .with(DOWNLOAD.handle(download))
-        .with(PricesApi::get("prices", "/prices").handle(prices))
-        .with(ChatApi::get("chat", "/rooms/:room").handle(chat))
-        .with(WEBHOOK.handle(webhook))
-        .with(OLD.handle(old))
-        .with(ThemeApi::get("theme", "/theme").handle(theme));
+        .with(signup())
+        .with(shout())
+        .with(export())
+        .with(avatar())
+        .with(video())
+        .with(echo())
+        .with(download())
+        .with(prices())
+        .with(chat())
+        .with(webhook())
+        .with(old())
+        .with(theme());
 
     let spec =
         ruse_openapi::generate(&router, ruse_openapi::Info::new("Encodings", "0.1.0")).unwrap();

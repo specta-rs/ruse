@@ -4,6 +4,10 @@
 //! Workers `fetch` handler. Scalar is loaded from jsDelivr, so the browser
 //! bundle is not part of the worker.
 
+// Each endpoint's type is written once, on its const, rather than named by an
+// alias. Clippy counts those as complex types.
+#![allow(clippy::type_complexity)]
+
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicU32, Ordering},
@@ -12,9 +16,8 @@ use std::sync::{
 mod encodings;
 
 use ruse::{
-    Declared, Endpoint, Errors, Headers, HttpStatus, Json, Path, Payload, Provide, Query, Reply,
-    ReplyOf, Request, RequestOf, Response, Responses, Router, State, StatusCode, With, WithHeaders,
-    response,
+    Declared, Endpoint, ErasedEndpoint, Errors, Headers, HttpStatus, Json, Path, Payload, Provide,
+    Query, Response, Responses, Router, State, StatusCode, With, WithHeaders, response,
 };
 use ruse_openapi::{OpenAPI, scalar};
 use serde::{Deserialize, Serialize};
@@ -103,13 +106,11 @@ struct Bindings {
 
 // Endpoints -----------------------------------------------------------------
 
-type GetUserApi = Endpoint<
+const GET_USER: Endpoint<
     (Path<UserPath>, Headers<CommonHeaders>),
     response::Ok<User>,
     response::Of<UserNotFound>,
->;
-
-const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
+> = Endpoint::get("getUser", "/users/:id")
     .responses(Response::new().annotate(OpenAPI::Description("The user")))
     .annotate(OpenAPI::Summary("Fetch a user by id"))
     .annotate(OpenAPI::Tags(&["users"]));
@@ -117,7 +118,7 @@ const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
 const LIST_USERS: Endpoint<Query<ListUsersQuery>, response::Ok<UserPage>> =
     Endpoint::get("listUsers", "/users").annotate(OpenAPI::Tags(&["users"]));
 
-type CreateUserApi = Endpoint<
+const CREATE_USER: Endpoint<
     Json<CreateUser>,
     (
         response::Created<User, Location>,
@@ -127,9 +128,7 @@ type CreateUserApi = Endpoint<
         response::Of<ValidationError>,
         response::Unauthorized<Unauthorized>,
     ),
->;
-
-const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
+> = Endpoint::post("createUser", "/users")
     .payload(Payload::new().annotate(OpenAPI::Description("The new user")))
     .annotate(OpenAPI::Summary("Create a user"))
     .annotate(OpenAPI::Tags(&["users"]));
@@ -137,20 +136,24 @@ const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
 const DELETE_USER: Endpoint<Path<UserPath>> =
     Endpoint::delete("deleteUser", "/users/:id").annotate(OpenAPI::Exclude(true));
 
-type HelloApi = Endpoint<(), response::Ok<Hello>, (), With<(), (Provide<Bindings>,)>>;
-
-const HELLO: HelloApi = Endpoint::get("hello", "/hello")
-    .annotate(OpenAPI::Summary(
-        "Greet the caller using a var from the Worker's Env",
-    ))
-    .annotate(OpenAPI::Tags(&["greeting"]));
+const HELLO: Endpoint<(), response::Ok<Hello>, (), With<(), (Provide<Bindings>,)>> =
+    Endpoint::get("hello", "/hello")
+        .annotate(OpenAPI::Summary(
+            "Greet the caller using a var from the Worker's Env",
+        ))
+        .annotate(OpenAPI::Tags(&["greeting"]));
 
 // Handlers ------------------------------------------------------------------
+//
+// Each handler is a function returning its handled endpoint. The closure
+// takes its request and reply types from the const.
 
-async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
-    let _request_id: Option<&str> = req.headers.request_id.as_deref();
-    let user = find_user(req.path.id).declared()?;
-    Ok(Responses::new(user))
+fn get_user() -> ErasedEndpoint {
+    GET_USER.handle(|req| async move {
+        let _request_id: Option<&str> = req.headers.request_id.as_deref();
+        let user = find_user(req.path.id).declared()?;
+        Ok(Responses::new(user))
+    })
 }
 
 fn find_user(id: u32) -> Result<User, UserNotFound> {
@@ -164,57 +167,63 @@ fn find_user(id: u32) -> Result<User, UserNotFound> {
 }
 
 #[allow(clippy::no_effect_underscore_binding)]
-async fn list_users(req: Request<Query<ListUsersQuery>>) -> Reply<response::Ok<UserPage>> {
-    let _tags: &[String] = &req.query.tag;
-    Ok(Responses::new(UserPage {
-        users: Vec::new(),
-        next_page: Some(req.query.page.unwrap_or(0) + 1),
-    }))
+fn list_users() -> ErasedEndpoint {
+    LIST_USERS.handle(|req| async move {
+        let _tags: &[String] = &req.query.tag;
+        Ok(Responses::new(UserPage {
+            users: Vec::new(),
+            next_page: Some(req.query.page.unwrap_or(0) + 1),
+        }))
+    })
 }
 
-async fn delete_user(_req: Request<Path<UserPath>>) -> Reply {
-    Ok(Responses::empty())
+fn create_user(next_id: Arc<AtomicU32>) -> ErasedEndpoint {
+    CREATE_USER.handle(move |req| {
+        let next_id = Arc::clone(&next_id);
+        async move {
+            if req.payload.name.is_empty() {
+                return Err(Errors::new(ValidationError {
+                    message: "name is required".into(),
+                }));
+            }
+
+            let id = next_id.fetch_add(1, Ordering::Relaxed);
+            Ok(Responses::new(WithHeaders(
+                User {
+                    id,
+                    name: req.payload.name,
+                },
+                Location {
+                    location: format!("/users/{id}"),
+                },
+            )))
+        }
+    })
 }
 
-async fn hello(req: RequestOf<HelloApi>) -> ReplyOf<HelloApi> {
-    let bindings: &Bindings = req.provided.get();
-    Ok(Responses::new(Hello {
-        message: format!("{}, Ferris!", bindings.greeting),
-    }))
+fn delete_user() -> ErasedEndpoint {
+    DELETE_USER.handle(|_req| async { Ok(Responses::empty()) })
+}
+
+fn hello(greeting: String) -> ErasedEndpoint {
+    HELLO.handle_with((State(Bindings { greeting }),), |req| async move {
+        let bindings: &Bindings = req.provided.get();
+        Ok(Responses::new(Hello {
+            message: format!("{}, Ferris!", bindings.greeting),
+        }))
+    })
 }
 
 // Application ---------------------------------------------------------------
 
 /// The application, built from the Worker's `GREETING` var.
 fn router(greeting: String) -> Router {
-    let next_id = Arc::new(AtomicU32::new(1));
-
     let router = Router::new()
-        .with(HELLO.handle_with((State(Bindings { greeting }),), hello))
-        .with(GET_USER.handle(get_user))
-        .with(LIST_USERS.handle(list_users))
-        .with(DELETE_USER.handle(delete_user))
-        .with(CREATE_USER.handle(move |req| {
-            let next_id = Arc::clone(&next_id);
-            async move {
-                if req.payload.name.is_empty() {
-                    return Err(Errors::new(ValidationError {
-                        message: "name is required".into(),
-                    }));
-                }
-
-                let id = next_id.fetch_add(1, Ordering::Relaxed);
-                Ok(Responses::new(WithHeaders(
-                    User {
-                        id,
-                        name: req.payload.name,
-                    },
-                    Location {
-                        location: format!("/users/{id}"),
-                    },
-                )))
-            }
-        }))
+        .with(hello(greeting))
+        .with(get_user())
+        .with(list_users())
+        .with(delete_user())
+        .with(create_user(Arc::new(AtomicU32::new(1))))
         .merge(encodings::router());
 
     let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0"))

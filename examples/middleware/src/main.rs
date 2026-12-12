@@ -27,9 +27,8 @@ use std::{
 
 use http::{HeaderValue, Response as HttpResponse};
 use ruse::{
-    Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, HttpStatus, Json, LayerRequest,
-    Middleware, Next, Provide, ReplyOf, RequestOf, Responses, Router, StatusCode, With, errors,
-    response,
+    Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Handled, HttpStatus, Json, LayerRequest,
+    Middleware, Next, Provide, Responses, Router, StatusCode, With, errors, response,
     security::{Bearer, CredentialOf, Name, SecurityLayer},
 };
 use ruse_openapi::{Info, generate};
@@ -152,39 +151,50 @@ impl GroupDef for Public {
 // Each endpoint names its group. `ME` can fail with `Unauthorized` and
 // `RENAME` with `TooManyRequests` too, though neither lists them.
 
-type MeApi = Endpoint<(), response::Ok<User>, (), Users>;
-type RenameApi = Endpoint<Json<Rename>, response::Ok<User>, (), With<Users, (RateLimit,)>>;
-type LoginApi = Endpoint<Json<Login>, response::Ok<Token>, (), Public>;
-
-const ME: MeApi = Endpoint::get("me", "/me");
-const RENAME: RenameApi = Endpoint::post("rename", "/me/name");
-const LOGIN: LoginApi = Endpoint::post("login", "/login");
+const ME: Endpoint<(), response::Ok<User>, (), Users> = Endpoint::get("me", "/me");
+const RENAME: Endpoint<Json<Rename>, response::Ok<User>, (), With<Users, (RateLimit,)>> =
+    Endpoint::post("rename", "/me/name");
+const LOGIN: Endpoint<Json<Login>, response::Ok<Token>, (), Public> =
+    Endpoint::post("login", "/login");
 
 // Handlers ----------------------------------------------------------------------
+//
+// An endpoint in a group handles to a `Handled<G>`, which only that group's
+// `Group::with` accepts, so its middleware can't be skipped.
 
-async fn me(req: RequestOf<MeApi>) -> ReplyOf<MeApi> {
-    let session: &Session = req.provided.get();
-    Ok(Responses::new(User {
-        name: session.user.clone(),
-    }))
+fn me() -> Handled<Users> {
+    ME.handle(|req| async move {
+        let session: &Session = req.provided.get();
+        Ok(Responses::new(User {
+            name: session.user.clone(),
+        }))
+    })
 }
 
-async fn rename(req: RequestOf<RenameApi>) -> ReplyOf<RenameApi> {
-    let session: &Session = req.provided.get();
-    let state: &AppState = req.provided.get();
-    let name = req.payload.name;
-    state
-        .sessions
-        .lock()
-        .unwrap()
-        .insert(session.token.clone(), name.clone());
-    Ok(Responses::new(User { name }))
+/// `RateLimit` is the endpoint's own middleware, so its layer is supplied
+/// here rather than by the group.
+fn rename(limit: u32) -> Handled<Users> {
+    let rate_limit = RateLimitLayer {
+        limit,
+        counts: Mutex::default(),
+    };
+    RENAME.handle_with((rate_limit,), |req| async move {
+        let session: &Session = req.provided.get();
+        let state: &AppState = req.provided.get();
+        let name = req.payload.name;
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(session.token.clone(), name.clone());
+        Ok(Responses::new(User { name }))
+    })
 }
 
 /// A demo login: every name gets a fresh token. The handler can read the
 /// request id the API's middleware provided.
-fn login(state: AppState) -> impl Fn(RequestOf<LoginApi>) -> std::future::Ready<ReplyOf<LoginApi>> {
-    move |req| {
+fn login(state: AppState) -> Handled<Public> {
+    LOGIN.handle(move |req| {
         let id: &RequestId = req.provided.get();
         let token = format!("token-{}", id.0);
         state
@@ -192,8 +202,8 @@ fn login(state: AppState) -> impl Fn(RequestOf<LoginApi>) -> std::future::Ready<
             .lock()
             .unwrap()
             .insert(token.clone(), req.payload.name);
-        std::future::ready(Ok(Responses::new(Token { token })))
-    }
+        async move { Ok(Responses::new(Token { token })) }
+    })
 }
 
 // Layers --------------------------------------------------------------------------
@@ -296,16 +306,10 @@ fn build(rename_limit: u32) -> Router {
         .middleware(SessionAuthLayer {
             state: state.clone(),
         })
-        .with(ME.handle(me))
-        .with(RENAME.handle_with(
-            (RateLimitLayer {
-                limit: rename_limit,
-                counts: Mutex::default(),
-            },),
-            rename,
-        ));
+        .with(me())
+        .with(rename(rename_limit));
 
-    let public = Group::<Public>::new().with(LOGIN.handle(login(state)));
+    let public = Group::<Public>::new().with(login(state));
 
     let router = Api::<MyApi>::new()
         .middleware(RequestIdsLayer::default())
@@ -405,14 +409,8 @@ mod tests {
                     .middleware(SessionAuthLayer {
                         state: AppState::default(),
                     })
-                    .with(ME.handle(me))
-                    .with(RENAME.handle_with(
-                        (RateLimitLayer {
-                            limit: 1,
-                            counts: Mutex::default(),
-                        },),
-                        rename,
-                    )),
+                    .with(me())
+                    .with(rename(1)),
             )
             .into_router();
         let spec = generate(&router, Info::new("Middleware", "0.1.0"))
