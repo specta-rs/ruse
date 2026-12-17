@@ -14,8 +14,8 @@ use crate::{IntoListener, ws};
 
 /// A failure from [`serve`].
 ///
-/// [`serve`] only returns when it can no longer accept connections, so every
-/// variant means the server has stopped. It implements
+/// [`serve`] only returns when the server never started, so every variant
+/// means nothing is being served. It implements
 /// [`std::error::Error`], with the underlying error as its
 /// [`source`](std::error::Error::source).
 ///
@@ -44,10 +44,10 @@ pub enum ServeError {
     ///
     /// No socket was opened.
     Validation(ValidationError),
-    /// The listener could not be bound, or accepting a connection failed.
+    /// The listener could not be bound.
     ///
-    /// An accept failure stops the whole server, not only the one
-    /// connection.
+    /// Once the listener is bound, accept failures no longer end the server:
+    /// see [`serve`].
     Io(io::Error),
 }
 
@@ -89,9 +89,14 @@ impl From<io::Error> for ServeError {
 /// [crate documentation](crate) for streaming, `WebSocket`s, the
 /// [`Timer`] and [`Spawner`] every request receives, and shutdown.
 ///
-/// Call it from inside a Tokio runtime with the time driver enabled. The
-/// returned future runs until the server fails; drop it to stop accepting
-/// connections.
+/// Call it from inside a Tokio runtime with the time driver enabled. Once the
+/// listener is bound the returned future never completes; drop it to stop
+/// accepting connections.
+///
+/// A failed `accept` doesn't stop the server. A connection that was reset
+/// or aborted before it was accepted is skipped, and any other error, such as
+/// running out of file descriptors, pauses accepting for a second before
+/// trying again, so the server recovers once resources are freed.
 ///
 /// ```no_run
 /// # use ruse::Router;
@@ -103,9 +108,9 @@ impl From<io::Error> for ServeError {
 /// # Errors
 ///
 /// Returns [`ServeError::Validation`] when the router is invalid,
-/// and [`ServeError::Io`] when the listener cannot be bound or accepting a
-/// connection fails. Errors on an individual connection are not reported;
-/// that connection is closed and the server keeps running.
+/// and [`ServeError::Io`] when the listener cannot be bound. Errors on an
+/// individual connection are not reported; that connection is closed and the
+/// server keeps running.
 pub async fn serve<L>(listener: L, router: Router) -> Result<(), ServeError>
 where
     L: IntoListener,
@@ -118,12 +123,36 @@ where
 async fn serve_listener(listener: TcpListener, router: Router) -> Result<(), ServeError> {
     let router = Arc::new(router);
     loop {
-        let (stream, _) = listener.accept().await?;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(error) if is_connection_error(&error) => continue,
+            // Usually `EMFILE`/`ENFILE`: retrying at once would spin, so wait
+            // for open connections to finish and free their descriptors.
+            Err(_) => {
+                tokio::time::sleep(ACCEPT_BACKOFF).await;
+                continue;
+            }
+        };
         let router = Arc::clone(&router);
         tokio::spawn(async move {
             let _ = serve_connection(stream, router).await;
         });
     }
+}
+
+/// How long to pause accepting after an error that isn't about one
+/// connection.
+const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether an accept error only concerns the one connection being accepted.
+fn is_connection_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+    )
 }
 
 async fn serve_connection(stream: TcpStream, router: Arc<Router>) -> Result<(), hyper::Error> {

@@ -120,7 +120,9 @@
 //!
 //! # Shutdown
 //!
-//! [`serve`] runs until it fails; there is no built-in graceful shutdown.
+//! Once its listener is bound, [`serve`] runs until it is dropped; accept
+//! errors are retried rather than ending the server. There is no built-in
+//! graceful shutdown.
 //! To stop accepting connections, drop the future, for example by racing it
 //! against a signal with [`tokio::select!`](https://docs.rs/tokio/latest/tokio/macro.select.html):
 //!
