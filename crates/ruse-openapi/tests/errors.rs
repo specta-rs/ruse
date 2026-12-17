@@ -79,7 +79,7 @@ struct Problem;
 struct Body;
 
 async fn problem_handler(
-    _request: Request<()>,
+    _request: Request<Json<Body>>,
 ) -> Result<Responses<()>, ruse::Errors<(response::BadRequest<Problem>,)>> {
     Err(ruse::Errors::new(Problem))
 }
@@ -92,8 +92,10 @@ async fn payload_problem_handler(
 
 #[test]
 fn reserved_statuses_cannot_be_declared() {
+    // The endpoint decodes its body, so `400` is always the DecodeError
+    // response and cannot also be declared.
     let bad_request = Router::new().with(
-        Endpoint::<(), (), (response::BadRequest<Problem>,)>::get("bad400", "/bad")
+        Endpoint::<Json<Body>, (), (response::BadRequest<Problem>,)>::post("bad400", "/bad")
             .handle(problem_handler),
     );
     match generate(&bad_request, Info::new("Basic", "0.1.0")) {

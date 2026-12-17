@@ -187,16 +187,6 @@ expression: spec
         "responses": {
           "204": {
             "description": "Success"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DecodeError"
-                }
-              }
-            },
-            "description": "The request could not be decoded."
           }
         },
         "summary": "Audit events",

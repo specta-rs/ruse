@@ -151,14 +151,20 @@ fn a_router_replacement_is_documented_for_earlier_endpoints() {
     );
 }
 
-async fn ping(_req: Request<()>) -> ruse::Result<Responses<()>> {
+#[derive(Deserialize, Type)]
+#[allow(dead_code)]
+struct PingQuery {
+    verbose: bool,
+}
+
+async fn ping(_req: Request<ruse::Query<PingQuery>>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 #[test]
 fn an_unreplaced_operation_keeps_the_decode_error() {
     let router = Router::new()
-        .with(Endpoint::<()>::get("ping", "/ping").handle(ping))
+        .with(Endpoint::<ruse::Query<PingQuery>>::get("ping", "/ping").handle(ping))
         .with(
             CreateApi::post("createItem", "/items")
                 .on_decode_error::<ValidationError>()
@@ -293,5 +299,176 @@ async fn a_bodyless_decode_error_replacement_is_served_bodyless() {
     assert!(
         response.into_body().collect().await.unwrap().is_empty(),
         "a bodyless response carries a body"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Regression: the automatic `400` used to be documented for every operation.
+// The runtime decodes only the parts the endpoint declares, and a `Raw`
+// payload is handed over undecoded, so an input with nothing decodable can
+// never answer `400`.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Type)]
+struct Health {
+    status: String,
+}
+
+type HealthApi = Endpoint<(), response::Ok<Health>>;
+
+async fn health(_req: RequestOf<HealthApi>) -> ReplyOf<HealthApi> {
+    Ok(Responses::new(Health {
+        status: "ok".into(),
+    }))
+}
+
+#[test]
+fn an_input_that_cannot_be_decoded_has_no_decode_error() {
+    let router = Router::new().with(HealthApi::get("getHealth", "/health").handle(health));
+    let spec = spec(&router);
+
+    let responses = spec["paths"]["/health"]["get"]["responses"]
+        .as_object()
+        .unwrap();
+    assert!(responses.contains_key("200"), "{responses:?}");
+    assert!(
+        !responses.contains_key("400"),
+        "a phantom 400: {responses:?}"
+    );
+    assert!(
+        spec["components"]["schemas"]["DecodeError"].is_null(),
+        "nothing uses the DecodeError component: {spec}"
+    );
+}
+
+#[derive(Deserialize, Type)]
+#[allow(dead_code)]
+struct Upload {
+    name: String,
+}
+
+type RawApi = Endpoint<ruse::Raw<Json<Upload>>, response::Ok<Health>>;
+
+async fn raw(request: RequestOf<RawApi>) -> ReplyOf<RawApi> {
+    let _body = request.payload.collect().await.unwrap();
+    Ok(Responses::new(Health {
+        status: "ok".into(),
+    }))
+}
+
+#[test]
+fn a_raw_payload_has_no_decode_error() {
+    let router = Router::new().with(RawApi::post("upload", "/upload").handle(raw));
+    let spec = spec(&router);
+
+    let operation = &spec["paths"]["/upload"]["post"];
+    assert!(operation["responses"]["400"].is_null(), "{operation}");
+    assert_eq!(
+        operation["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/Upload",
+        "the body is still documented: {operation}"
+    );
+    assert!(
+        spec["components"]["schemas"]["DecodeError"].is_null(),
+        "nothing uses the DecodeError component: {spec}"
+    );
+}
+
+#[derive(Deserialize, Type)]
+#[allow(dead_code)]
+struct ThingPath {
+    id: u32,
+}
+
+#[derive(Deserialize, Type)]
+#[allow(dead_code)]
+struct ThingQuery {
+    page: Option<u32>,
+}
+
+#[derive(Deserialize, Type)]
+#[allow(dead_code)]
+struct ThingHeaders {
+    #[serde(rename = "x-thing")]
+    thing: Option<String>,
+}
+
+#[derive(Deserialize, Type)]
+#[allow(dead_code)]
+struct ThingBody {
+    name: String,
+}
+
+async fn by_path(_req: Request<ruse::Path<ThingPath>>) -> ruse::Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+async fn by_query(_req: Request<ruse::Query<ThingQuery>>) -> ruse::Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+async fn by_headers(_req: Request<ruse::Headers<ThingHeaders>>) -> ruse::Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+async fn by_body(_req: Request<Json<ThingBody>>) -> ruse::Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+#[test]
+fn a_decodable_input_keeps_the_decode_error() {
+    let router = Router::new()
+        .with(Endpoint::<ruse::Path<ThingPath>>::get("byPath", "/path/:id").handle(by_path))
+        .with(Endpoint::<ruse::Query<ThingQuery>>::get("byQuery", "/query").handle(by_query))
+        .with(
+            Endpoint::<ruse::Headers<ThingHeaders>>::get("byHeaders", "/headers")
+                .handle(by_headers),
+        )
+        .with(Endpoint::<Json<ThingBody>>::post("byBody", "/body").handle(by_body));
+    let spec = spec(&router);
+
+    for (path, method) in [
+        ("/path/{id}", "get"),
+        ("/query", "get"),
+        ("/headers", "get"),
+        ("/body", "post"),
+    ] {
+        assert_eq!(
+            spec["paths"][path][method]["responses"]["400"]["content"]["application/json"]["schema"]
+                ["$ref"],
+            "#/components/schemas/DecodeError",
+            "{method} {path} lost its 400"
+        );
+    }
+    assert!(spec["components"]["schemas"]["DecodeError"].is_object());
+}
+
+#[derive(Debug, Serialize, Type)]
+struct Problem {
+    message: String,
+}
+
+type DeclaredApi = Endpoint<(), response::Ok<Health>, (response::BadRequest<Problem>,)>;
+
+async fn declared(_req: RequestOf<DeclaredApi>) -> ReplyOf<DeclaredApi> {
+    Err(Errors::new(Problem {
+        message: "no".into(),
+    }))
+}
+
+#[test]
+fn an_undeclared_decode_error_frees_the_400_status() {
+    let router = Router::new().with(DeclaredApi::get("declared", "/declared").handle(declared));
+    let spec = spec(&router);
+
+    let responses = &spec["paths"]["/declared"]["get"]["responses"];
+    assert_eq!(responses["400"]["description"], "Success");
+    assert_eq!(
+        responses["400"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/Problem"
+    );
+    assert!(
+        spec["components"]["schemas"]["DecodeError"].is_null(),
+        "nothing uses the DecodeError component: {spec}"
     );
 }

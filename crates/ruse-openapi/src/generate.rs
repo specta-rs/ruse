@@ -1067,12 +1067,20 @@ fn responses(
     decode_error: Option<DecodeErrorResponse>,
     types: &Types,
 ) -> Result<Value, Error> {
-    let payload = endpoint.input().payload();
+    let input = endpoint.input();
+    let payload = input.payload();
     // Mirror the runtime: `match_media` picks a body for every request when
     // one of them accepts any content type, and a buffered body always has a
     // limit. A raw handler reads the body itself, so the runtime checks
     // neither and the document must not promise either response.
     let raw = endpoint.is_raw();
+    // The runtime decodes only the parts the endpoint declares, and a raw
+    // payload is handed to the handler undecoded, so an input with nothing
+    // decodable can never answer `400`.
+    let decodable = input.path().is_some()
+        || input.query().is_some()
+        || input.headers().is_some()
+        || (payload.is_some() && !raw);
     let unsupported =
         !raw && payload.is_some_and(|payload| !payload.bodies().any(accepts_anything));
     let too_large = !raw && payload.is_some_and(|payload| can_exceed_limit(&payload));
@@ -1083,7 +1091,7 @@ fn responses(
     let mut responses: BTreeMap<String, Value> = BTreeMap::new();
     for meta in endpoint.responses().iter().chain(endpoint.errors()) {
         let reserved = match meta.status() {
-            StatusCode::BAD_REQUEST if decode_error.is_none() => {
+            StatusCode::BAD_REQUEST if decode_error.is_none() && decodable => {
                 Some("400 is always the DecodeError response, so it cannot also be declared")
             }
             StatusCode::UNSUPPORTED_MEDIA_TYPE if unsupported => {
@@ -1117,10 +1125,10 @@ fn responses(
             .or_insert_with(|| json!({"description": "Success"}));
     }
 
-    // Every operation can fail to decode its request. A replacement is
-    // already documented: validation requires it to be one of the endpoint's
-    // declared errors.
-    if decode_error.is_none() {
+    // An operation that decodes at least one part can fail to decode its
+    // request. A replacement is already documented: validation requires it to
+    // be one of the endpoint's declared errors.
+    if decode_error.is_none() && decodable {
         responses.entry("400".into()).or_insert_with(|| {
             json!({
                 "description": "The request could not be decoded.",
