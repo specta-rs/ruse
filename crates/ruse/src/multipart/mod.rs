@@ -2,9 +2,9 @@
 //!
 //! [`Multipart<T>`] reads the whole form into memory and decodes it into `T`
 //! with serde, the same way a query string is decoded. A [`File`] field takes
-//! an uploaded file, and `Option<File>` and `Vec<File>` work as usual. Unlike
-//! a query string, a list field with no parts is a missing field, so give it
-//! `#[serde(default)]` when it may be empty:
+//! an uploaded file, and `Option<File>` and `Vec<File>` work as usual. As in
+//! a query string, a list field with no parts is an empty list, since a
+//! browser sends no part at all for an empty file input:
 //!
 //! ```
 //! use ruse::{Body, Endpoint, File, Multipart, Responses, Router, response};
@@ -13,8 +13,7 @@
 //! struct Upload {
 //!     title: String,
 //!     avatar: File,
-//!     // A browser sends no part for an empty file list.
-//!     #[serde(default)]
+//!     // No `attachments` parts decodes as an empty list.
 //!     attachments: Vec<File>,
 //! }
 //!
@@ -107,8 +106,8 @@ const MEDIA: &[MediaType] = &[MediaType::new("multipart/form-data", Format::Stru
 /// [`DEFAULT_MAX_SIZE`](crate::DEFAULT_MAX_SIZE) unless
 /// [`Payload::max_size`](crate::Payload::max_size) says otherwise, then
 /// decoded with serde. Text fields follow the query string's rules: a
-/// repeated field fills a `Vec` and scalars are parsed from their text, but
-/// an absent list is a missing field unless it has `#[serde(default)]`. A
+/// repeated field fills a `Vec`, an absent list is empty, an absent `Option`
+/// is `None`, and scalars are parsed from their text. A
 /// part with a file name is a file, and decodes into a [`File`],
 /// `Option<File>` or `Vec<File>` field.
 ///
@@ -228,7 +227,7 @@ where
             };
             fields.push((name, value));
         }
-        de::from_fields(fields).map_err(PayloadError::Decode)
+        de::from_fields(fields, Schema::of::<T>()).map_err(PayloadError::Decode)
     }
 }
 

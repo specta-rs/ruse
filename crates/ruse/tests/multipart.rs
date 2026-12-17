@@ -257,3 +257,23 @@ async fn streams_parts_in_order() {
         [("note".into(), 2), ("file".into(), 256 * 1024)]
     );
 }
+
+#[tokio::test]
+async fn an_absent_list_is_empty() {
+    let body = form(&[
+        Part::Text("title", "Hello"),
+        Part::Text("count", "1"),
+        Part::File("avatar", "me.txt", "text/plain", b"face"),
+    ]);
+    let (status, body) = send(&router(), "/upload", body).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let summary: Summary = serde_json::from_slice(&body).unwrap();
+    assert_eq!(summary.tags, Vec::<String>::new());
+    assert_eq!(summary.attachments, Vec::<usize>::new());
+    assert!(!summary.cover);
+
+    // A missing scalar or file is still a decode error.
+    let body = form(&[Part::Text("title", "Hello"), Part::Text("count", "1")]);
+    let (status, _) = send(&router(), "/upload", body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

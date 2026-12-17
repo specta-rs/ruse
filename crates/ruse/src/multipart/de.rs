@@ -13,7 +13,7 @@ use serde::{
 };
 
 use super::{FILE_TOKEN, File};
-use crate::codec::Strings;
+use crate::{codec::Strings, meta::Schema};
 
 type Error = de::value::Error;
 
@@ -29,7 +29,14 @@ thread_local! {
 }
 
 /// Decodes a form's fields, in the order they arrived.
-pub(super) fn from_fields<T: DeserializeOwned>(fields: Vec<(String, Value)>) -> Result<T, String> {
+///
+/// `schema` is `T`'s definition. It names the list fields, so a list field
+/// with no parts decodes as an empty list, as it does in a query or a
+/// urlencoded form: a client sends an empty list as no parts at all.
+pub(super) fn from_fields<T: DeserializeOwned>(
+    fields: Vec<(String, Value)>,
+    schema: Schema,
+) -> Result<T, String> {
     let mut entries: Vec<(String, Vec<Value>)> = Vec::new();
     for (name, value) in fields {
         match entries.iter_mut().find(|(existing, _)| *existing == name) {
@@ -37,7 +44,7 @@ pub(super) fn from_fields<T: DeserializeOwned>(fields: Vec<(String, Value)>) -> 
             None => entries.push((name, vec![value])),
         }
     }
-    T::deserialize(Fields { entries }).map_err(|error| error.to_string())
+    T::deserialize(Fields { entries, schema }).map_err(|error| error.to_string())
 }
 
 /// Takes the file the deserializer stashed.
@@ -58,6 +65,7 @@ impl Visitor<'_> for FileVisitor {
 
 struct Fields {
     entries: Vec<(String, Vec<Value>)>,
+    schema: Schema,
 }
 
 impl<'de> Deserializer<'de> for Fields {
@@ -94,9 +102,32 @@ impl<'de> Deserializer<'de> for Fields {
         visitor.visit_some(self)
     }
 
+    /// Decodes a struct, filling its absent list fields with empty lists.
+    ///
+    /// A field with a serde default is never filled in, so its default
+    /// applies, and an `Option` is left absent, so it stays `None`. The
+    /// schema is only read when a field is missing.
+    fn deserialize_struct<V: Visitor<'de>>(
+        mut self,
+        _name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Error> {
+        let missing =
+            |entries: &[(String, Vec<Value>)], name: &str| !entries.iter().any(|(n, _)| n == name);
+        if fields.iter().any(|name| missing(&self.entries, name)) {
+            for list in crate::validate::list_fields(self.schema) {
+                if fields.contains(&list.as_str()) && missing(&self.entries, &list) {
+                    self.entries.push((list, Vec::new()));
+                }
+            }
+        }
+        self.deserialize_any(visitor)
+    }
+
     serde::forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf seq tuple tuple_struct enum identifier ignored_any struct map
+        bytes byte_buf seq tuple tuple_struct enum identifier ignored_any map
     }
 }
 
