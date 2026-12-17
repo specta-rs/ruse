@@ -13,6 +13,12 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: "Space-separated crates to publish; leave empty for the whole workspace"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -37,6 +43,7 @@ jobs:
       # The release tag names the `ruse` crate version; the whole workspace is
       # bumped in lockstep so a single tag releases every crate.
       - name: The tag must match the `ruse` crate version
+        if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
           version="$(cargo metadata --no-deps --format-version 1 \
@@ -72,13 +79,26 @@ jobs:
 
       # `--workspace` publishes every crate in dependency order. `--locked`
       # requires `Cargo.lock` to be committed and up to date, so a release can
-      # never drift from the versions CI tested.
+      # never drift from the versions CI tested. Trusted publishing cannot create
+      # a new crate, so the first publish of a new crate must be done manually.
+      # The `packages` dispatch input can resume a partial release by publishing
+      # individual crates.
       - name: cargo publish
-        run: cargo publish --workspace --locked
+        run: |
+          set -euo pipefail
+          if [ -z "${PACKAGES:-}" ]; then
+            cargo publish --workspace --locked
+          else
+            for package in $PACKAGES; do
+              cargo publish --package "$package" --locked
+            done
+          fi
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          PACKAGES: ${{ inputs.packages }}
 
       - name: Create the GitHub release
+        if: github.ref_type == 'tag'
         run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}
