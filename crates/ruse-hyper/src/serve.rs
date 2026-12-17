@@ -16,7 +16,10 @@ use std::{
 use futures_core::Stream;
 use futures_util::stream::FuturesUnordered;
 use hyper::{
-    Request, Response, Uri, body::Incoming, header::HeaderValue, server::conn::http1,
+    Request, Response, Uri,
+    body::Incoming,
+    header::{HeaderValue, SEC_WEBSOCKET_KEY},
+    server::conn::http1,
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
@@ -322,9 +325,9 @@ fn is_connection_error(error: &io::Error) -> bool {
 }
 
 async fn serve_connection(stream: TcpStream, router: Arc<Router>) -> Result<(), hyper::Error> {
-    let service = service_fn(move |mut request| {
-        detach_request(&mut request);
-        handle(Arc::clone(&router), request)
+    let service = service_fn(|mut request| {
+        let websocket = detach_request(&mut request);
+        handle(&router, request, websocket)
     });
     http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
@@ -341,7 +344,7 @@ async fn serve_connection(stream: TcpStream, router: Arc<Router>) -> Result<(), 
 ///
 /// The copies go into a small per-thread slab and are split off as shared
 /// bytes, so a small request usually needs no allocation of its own.
-fn detach_request(request: &mut Request<Incoming>) {
+fn detach_request(request: &mut Request<Incoming>) -> bool {
     let (has_origin_path, path_len) = {
         let uri = request.uri();
         match (
@@ -353,11 +356,14 @@ fn detach_request(request: &mut Request<Incoming>) {
         }
     };
     let absolute_uri = (!has_origin_path).then(|| request.uri().to_string());
-    let header_bytes: usize = request
-        .headers()
-        .values()
-        .map(|value| value.as_bytes().len())
-        .sum();
+    let mut header_bytes = 0;
+    let mut websocket = false;
+    for (name, value) in request.headers() {
+        header_bytes += value.as_bytes().len();
+        if name == SEC_WEBSOCKET_KEY {
+            websocket = true;
+        }
+    }
     let total = path_len + header_bytes;
     let buffer = detach_bytes(total, |buffer| {
         if has_origin_path && let Some(path) = request.uri().path_and_query() {
@@ -392,6 +398,7 @@ fn detach_request(request: &mut Request<Incoming>) {
     {
         *request.uri_mut() = uri;
     }
+    websocket
 }
 
 /// Copies request data into a reusable slab and splits off a shared handle.
@@ -437,8 +444,9 @@ fn detach_bytes(total: usize, fill: impl FnOnce(&mut BytesMut)) -> Bytes {
 /// runs in its own task, so Hyper dropping the response future on disconnect
 /// does not cancel it.
 async fn handle(
-    router: Arc<Router>,
+    router: &Router,
     mut request: Request<Incoming>,
+    #[cfg_attr(not(feature = "websocket"), allow(unused_variables))] websocket: bool,
 ) -> Result<Response<ruse::Body>, std::convert::Infallible> {
     static TIMER: OnceLock<Timer> = OnceLock::new();
     static SPAWNER: OnceLock<Spawner> = OnceLock::new();
@@ -462,11 +470,17 @@ async fn handle(
         );
     }
     #[cfg(feature = "websocket")]
-    let pending = ws::prepare(&mut request);
+    let pending = if websocket {
+        ws::prepare(&mut request)
+    } else {
+        None
+    };
     let response = router.handle(request).await;
     #[cfg(feature = "websocket")]
     let mut response = response;
     #[cfg(feature = "websocket")]
-    ws::finish(&mut response, pending);
+    if pending.is_some() || !response.extensions().is_empty() {
+        ws::finish(&mut response, pending);
+    }
     Ok(response)
 }
