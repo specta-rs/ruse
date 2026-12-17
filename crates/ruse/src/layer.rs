@@ -1,8 +1,13 @@
 //! Server-only layers.
 
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+    fmt,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, OnceLock},
+};
 
-use http::{HeaderMap, Method, Response as HttpResponse, Uri, Version};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Response as HttpResponse, Uri, Version};
 
 use crate::{body::Body, handler::ErasedEndpoint};
 
@@ -20,12 +25,80 @@ pub type ServerFuture = Pin<Box<dyn Future<Output = HttpResponse<Body>> + Send +
 /// version and headers are copies taken before the request moves into the
 /// handler, because the wrapped future has to be `'static`. Extensions
 /// aren't copied.
-#[derive(Clone, Debug)]
 pub struct ServerRequest {
     method: Method,
     uri: Uri,
     version: Version,
-    headers: HeaderMap,
+    source: HeaderSource,
+    headers: OnceLock<HeaderMap>,
+}
+
+/// The request's headers, copied without allocating for the common small
+/// request and only turned into a `HeaderMap` when a layer asks for it.
+#[derive(Clone)]
+enum HeaderSource {
+    Inline(Option<(HeaderName, HeaderValue)>),
+    Heap(Vec<(HeaderName, HeaderValue)>),
+}
+
+impl HeaderSource {
+    fn new(headers: &HeaderMap) -> Self {
+        let mut iter = headers.iter();
+        let Some((name, value)) = iter.next() else {
+            return Self::Inline(None);
+        };
+        if iter.next().is_none() {
+            return Self::Inline(Some((name.clone(), value.clone())));
+        }
+        Self::Heap(
+            headers
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        )
+    }
+
+    fn materialize(&self) -> HeaderMap {
+        match self {
+            Self::Inline(None) => HeaderMap::new(),
+            Self::Inline(Some((name, value))) => {
+                let mut map = HeaderMap::with_capacity(1);
+                map.append(name.clone(), value.clone());
+                map
+            }
+            Self::Heap(pairs) => {
+                let mut map = HeaderMap::with_capacity(pairs.len());
+                for (name, value) in pairs {
+                    map.append(name.clone(), value.clone());
+                }
+                map
+            }
+        }
+    }
+}
+
+impl Clone for ServerRequest {
+    fn clone(&self) -> Self {
+        Self {
+            method: self.method.clone(),
+            uri: self.uri.clone(),
+            version: self.version,
+            source: self.source.clone(),
+            headers: OnceLock::new(),
+        }
+    }
+}
+
+#[allow(clippy::missing_fields_in_debug)]
+impl fmt::Debug for ServerRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerRequest")
+            .field("method", &self.method)
+            .field("uri", &self.uri)
+            .field("version", &self.version)
+            .field("headers", self.headers())
+            .finish()
+    }
 }
 
 impl ServerRequest {
@@ -35,7 +108,8 @@ impl ServerRequest {
             method: parts.method.clone(),
             uri: parts.uri.clone(),
             version: parts.version,
-            headers: parts.headers.clone(),
+            source: HeaderSource::new(&parts.headers),
+            headers: OnceLock::new(),
         }
     }
 
@@ -56,7 +130,7 @@ impl ServerRequest {
 
     /// The request's headers.
     pub fn headers(&self) -> &HeaderMap {
-        &self.headers
+        self.headers.get_or_init(|| self.source.materialize())
     }
 }
 

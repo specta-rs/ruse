@@ -169,7 +169,10 @@ async fn serve_listener(listener: TcpListener, router: Router) -> Result<(), Ser
 /// wakes once for whichever connection became ready and processes all ready
 /// work before parking again. Batching connections this way avoids paying a
 /// task wake and scheduler park for every request on a lightly loaded
-/// runtime while still scaling out to every worker as concurrency grows.
+/// runtime while still scaling out to every worker as concurrency grows. On a
+/// multi-worker runtime, two shards are used as soon as there are two
+/// connections so one connection's work does not pin all others to a single
+/// worker.
 const CONNECTIONS_PER_SHARD: usize = 32;
 
 /// A task driving a group of connections.
@@ -198,7 +201,14 @@ impl ShardPool {
 
     fn assign(&mut self, stream: TcpStream, router: &Arc<Router>) {
         let active = self.active.fetch_add(1, Ordering::Relaxed) + 1;
-        let desired = active.div_ceil(CONNECTIONS_PER_SHARD).clamp(1, self.max);
+        // Use two shards as soon as there are two connections so a lightly
+        // loaded multi-worker runtime can use more than one worker, and add
+        // more shards as connections grow.
+        let desired = if active < 2 || self.max < 2 {
+            1
+        } else {
+            active.div_ceil(CONNECTIONS_PER_SHARD).max(2).min(self.max)
+        };
         while self.shards.len() < desired {
             let (connections, incoming) = unbounded_channel();
             let shard_active = Arc::new(AtomicUsize::new(0));
@@ -313,8 +323,7 @@ fn is_connection_error(error: &io::Error) -> bool {
 async fn serve_connection(stream: TcpStream, router: Arc<Router>) -> Result<(), hyper::Error> {
     let service = service_fn(move |mut request| {
         detach_request(&mut request);
-        let router = Arc::clone(&router);
-        async move { Ok::<_, std::convert::Infallible>(handle(&router, request).await) }
+        handle(Arc::clone(&router), request)
     });
     http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
@@ -391,7 +400,10 @@ fn detach_request(request: &mut Request<Incoming>) {
 /// [`Endpoint::uninterruptible`](ruse::Endpoint::uninterruptible): the work
 /// runs in its own task, so Hyper dropping the response future on disconnect
 /// does not cancel it.
-async fn handle(router: &Router, mut request: Request<Incoming>) -> Response<ruse::Body> {
+async fn handle(
+    router: Arc<Router>,
+    mut request: Request<Incoming>,
+) -> Result<Response<ruse::Body>, std::convert::Infallible> {
     static TIMER: OnceLock<Timer> = OnceLock::new();
     static SPAWNER: OnceLock<Spawner> = OnceLock::new();
     request
@@ -409,5 +421,5 @@ async fn handle(router: &Router, mut request: Request<Incoming>) -> Response<rus
     let mut response = response;
     #[cfg(feature = "websocket")]
     ws::finish(&mut response, pending);
-    response
+    Ok(response)
 }

@@ -93,10 +93,11 @@
 //! - **Concurrency.** Accepted connections are driven by a small number of
 //!   Tokio tasks that share the runtime's workers, so [`serve`] works on the
 //!   multi-threaded and the current-thread runtime. Connections are batched
-//!   per task up to a modest concurrency, and more tasks are added as live
-//!   connections grow, up to the runtime's worker count. A connection that
-//!   fails (a malformed request, a client reset) is dropped without affecting
-//!   the others.
+//!   per task up to a modest concurrency; on a multi-worker runtime two tasks
+//!   are used once there are two connections, and more tasks are added as
+//!   live connections grow, up to the runtime's worker count. A connection
+//!   that fails (a malformed request, a client reset) is dropped without
+//!   affecting the others.
 //! - **Streaming.** The request body is passed to the router as Hyper's
 //!   incoming body and is read only as far as the endpoint needs; a streamed
 //!   response body, such as [`Sse`](ruse::Sse) or a [`Body`](ruse::Body)
