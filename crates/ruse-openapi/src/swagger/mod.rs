@@ -187,7 +187,7 @@ impl Docs {
         // The operation ids are namespaced by the docs path, so several docs
         // routers can share a document. The endpoints' paths are relative to
         // the docs root and mounted below.
-        let docs = Router::new().with(ui::asset_endpoint(
+        let docs = Router::new().with(ui::page_endpoint(
             path,
             "ruseSwaggerDocs",
             "/",

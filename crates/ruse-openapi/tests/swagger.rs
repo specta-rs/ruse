@@ -4,10 +4,19 @@
 use http::{HeaderMap, Request as HttpRequest, StatusCode};
 
 async fn send(router: &ruse::Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let request = HttpRequest::builder()
-        .uri(uri)
-        .body(ruse::Body::empty())
-        .unwrap();
+    send_with_headers(router, uri, &[]).await
+}
+
+async fn send_with_headers(
+    router: &ruse::Router,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut request = HttpRequest::builder().uri(uri);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request.body(ruse::Body::empty()).unwrap();
     let (parts, body) = router.handle(request).await.into_parts();
     (
         parts.status,
@@ -74,6 +83,42 @@ async fn serves_the_page_and_the_bundled_assets() {
     ))
     .unwrap();
     assert_eq!(body, expected);
+}
+
+#[tokio::test]
+async fn the_page_revalidates_with_etag() {
+    let router = ruse_openapi::swagger::docs("/docs", "/openapi.json");
+
+    let (status, headers, body) = send(&router, "/docs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
+    let etag = headers
+        .get("etag")
+        .expect("the page carries an ETag")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(etag.starts_with('"') && etag.ends_with('"'));
+    assert_ne!(body.as_slice(), b"");
+
+    for value in [
+        etag.clone(),
+        format!("W/{etag}"),
+        format!("\"stale\", W/{etag}"),
+        String::from("*"),
+    ] {
+        let (status, headers, body) =
+            send_with_headers(&router, "/docs", &[("if-none-match", value.as_str())]).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{value}");
+        assert!(body.is_empty(), "{value}");
+        assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
+        assert_eq!(headers.get("etag").unwrap(), etag.as_str());
+    }
+
+    let (status, _, body) =
+        send_with_headers(&router, "/docs", &[("if-none-match", "\"stale\"")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(body.as_slice(), b"");
 }
 
 #[tokio::test]

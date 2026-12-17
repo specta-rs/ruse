@@ -1,7 +1,9 @@
 //! Plumbing shared by the documentation UI modules.
 
-use ruse::{Endpoint, ErasedEndpoint, Response, Responses, response};
+use ruse::{Endpoint, ErasedEndpoint, Headers, Response, Responses, WithHeaders, response};
 use specta::{Type, Types, datatype::DataType};
+
+use crate::conditional::{self, ConditionalHeaders, EntityHeaders};
 
 /// The content type of a generated HTML page.
 pub(crate) const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
@@ -38,6 +40,15 @@ impl From<Asset> for ruse::bytes::Bytes {
 /// An endpoint serving one [`Asset`].
 type AssetApi = Endpoint<(), response::Ok<ruse::Bytes<Asset>>>;
 
+/// An endpoint serving one revalidatable HTML page.
+type PageApi = Endpoint<
+    Headers<ConditionalHeaders>,
+    (
+        response::Ok<ruse::Bytes<Asset>, EntityHeaders>,
+        response::NotModified<(), EntityHeaders>,
+    ),
+>;
+
 /// Builds an endpoint that serves `asset` as `content_type` with a fixed
 /// `cache_control` header.
 ///
@@ -64,6 +75,49 @@ pub(crate) fn asset_endpoint(
         .handle(move |_request| {
             let asset = asset.clone();
             async move { Ok(Responses::new(asset)) }
+        })
+}
+
+/// Builds an endpoint that serves the page `asset` as `content_type` with a
+/// fixed `cache_control` header and a strong `ETag`.
+///
+/// A request whose `If-None-Match` matches the `ETag` gets `304 Not Modified`
+/// with an empty body, so a client that already has the page does not download
+/// it again. Every repeated `If-None-Match` field line is checked, because RFC
+/// 9110 combines them into one list.
+///
+/// Its operation id is `"{docs}.{id}"`, namespaced by the docs path so
+/// several docs routers can be merged into one router.
+pub(crate) fn page_endpoint(
+    docs: &'static str,
+    id: &'static str,
+    path: &'static str,
+    content_type: &'static str,
+    cache_control: &'static str,
+    asset: Asset,
+) -> ErasedEndpoint {
+    // Operation ids are `&'static str`. A docs router is built once, so the
+    // few bytes leaked per asset are bounded by the number of docs routers.
+    let id: &'static str = Box::leak(format!("{docs}.{id}").into_boxed_str());
+    let etag = conditional::etag(&asset.0);
+    PageApi::get(id, path)
+        .annotate(crate::OpenAPI::Exclude(true))
+        .responses((
+            Response::new()
+                .content_type(content_type)
+                .header("cache-control", cache_control),
+            Response::new().header("cache-control", cache_control),
+        ))
+        .handle(move |request| {
+            let asset = asset.clone();
+            let etag = etag.clone();
+            async move {
+                let headers = EntityHeaders::new(etag);
+                if headers.matches(&request.headers) {
+                    return Ok(Responses::new(WithHeaders((), headers)));
+                }
+                Ok(Responses::new(WithHeaders(asset, headers)))
+            }
         })
 }
 

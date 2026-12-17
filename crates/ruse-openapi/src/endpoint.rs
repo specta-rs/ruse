@@ -1,14 +1,14 @@
 //! The endpoint that serves the document.
 
-use std::{fmt::Write, sync::Arc};
+use std::sync::Arc;
 
 use ruse::{Endpoint, ErasedEndpoint, Headers, Response, Responses, WithHeaders, response};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use specta::Type;
 
-use crate::{OpenAPI, Spec};
+use crate::{
+    OpenAPI, Spec,
+    conditional::{self, ConditionalHeaders, EntityHeaders},
+};
 
 type JsonEndpointApi = Endpoint<
     Headers<ConditionalHeaders>,
@@ -17,23 +17,6 @@ type JsonEndpointApi = Endpoint<
         response::NotModified<(), EntityHeaders>,
     ),
 >;
-
-/// The request header used to revalidate a cached document.
-#[derive(Deserialize, Type)]
-struct ConditionalHeaders {
-    /// Every `If-None-Match` field line.
-    ///
-    /// RFC 9110 combines repeated field lines into one comma-separated list,
-    /// which is why this is a list rather than one string.
-    #[serde(rename = "if-none-match")]
-    if_none_match: Option<Vec<String>>,
-}
-
-/// The headers every document response carries.
-#[derive(Serialize, Type)]
-struct EntityHeaders {
-    etag: String,
-}
 
 /// Serves `spec` as JSON at `path`.
 ///
@@ -49,7 +32,7 @@ struct EntityHeaders {
 pub fn json_endpoint(path: &'static str, spec: Spec) -> ErasedEndpoint {
     let body = Arc::new(spec.into_value());
     let encoded = serde_json::to_vec(body.as_ref()).expect("a Spec is always serializable");
-    let etag = Arc::new(format!("\"{}\"", hex(&Sha256::digest(&encoded))));
+    let etag = Arc::new(conditional::etag(&encoded));
 
     JsonEndpointApi::get("ruseOpenAPISpec", path)
         .annotate(OpenAPI::Exclude(true))
@@ -61,38 +44,11 @@ pub fn json_endpoint(path: &'static str, spec: Spec) -> ErasedEndpoint {
             let body = Arc::clone(&body);
             let etag = Arc::clone(&etag);
             async move {
-                let headers = EntityHeaders {
-                    etag: (*etag).clone(),
-                };
-                let matches = request
-                    .headers
-                    .if_none_match
-                    .as_deref()
-                    .is_some_and(|values| {
-                        values
-                            .iter()
-                            .any(|value| etag_matches(value, etag.as_str()))
-                    });
-                if matches {
+                let headers = EntityHeaders::new((*etag).clone());
+                if headers.matches(&request.headers) {
                     return Ok(Responses::new(WithHeaders((), headers)));
                 }
                 Ok(Responses::new(WithHeaders((*body).clone(), headers)))
             }
         })
-}
-
-/// Whether an `If-None-Match` value matches the current strong `ETag`.
-fn etag_matches(if_none_match: &str, etag: &str) -> bool {
-    if_none_match.split(',').any(|candidate| {
-        let candidate = candidate.trim();
-        candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
-    })
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(&mut out, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    out
 }
