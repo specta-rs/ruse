@@ -183,6 +183,13 @@ async fn serves_head_without_a_body() {
     );
     assert!(header(&response, "etag").is_some());
     assert_eq!(body(response).await.len(), 0);
+
+    let direct = site
+        .assets()
+        .serve(&request(Method::HEAD, "/favicon.ico", &[]));
+    assert_eq!(direct.status(), StatusCode::OK);
+    assert!(header(&direct, "etag").is_some());
+    assert_eq!(body(direct).await.len(), 0);
 }
 
 #[tokio::test]
@@ -210,6 +217,19 @@ async fn does_not_swallow_protocol_404s() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
+    for path in ["/%61pi/missing", "/api%2Fmissing", "//api/missing"] {
+        let response = call(site.assets(), request(Method::GET, path, &[])).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert!(body(response).await.is_empty(), "{path}");
+    }
+
+    let response = call(
+        site.assets().exclude_prefix("/oauth"),
+        request(Method::GET, "/%6fauth/missing", &[]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
     let response = call(site.assets(), request(Method::POST, "/login", &[])).await;
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(header(&response, "allow").as_deref(), Some("GET, HEAD"));
@@ -230,6 +250,8 @@ async fn rejects_path_traversal() {
         "/assets/%2e%2e/%2e%2e/secret.txt",
         "/%2e%2e%2fsecret.txt",
         "/assets\\..\\secret.txt",
+        "/C:/secret.txt",
+        "/C:..%2Fsecret.txt",
     ] {
         let response = call(site.assets(), request(Method::GET, path, &[])).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");

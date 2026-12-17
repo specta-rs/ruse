@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use http::{
     HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode,
@@ -138,7 +138,7 @@ impl StaticAssets {
         }
 
         if let Some(index) = self.spa_index
-            && !self.is_excluded(path)
+            && !self.is_excluded(&normalized_path(&segments))
             && let Some(bytes) = self.read(index)
         {
             return respond(request, index, bytes);
@@ -188,7 +188,9 @@ impl StaticAssets {
 
     fn read(&self, relative: &str) -> Option<Vec<u8>> {
         match &self.source {
-            Source::Disk(root) => std::fs::read(disk_path(root, relative)).ok(),
+            Source::Disk(root) => {
+                disk_path(root, relative).and_then(|path| std::fs::read(path).ok())
+            }
             Source::Embedded(files) => files
                 .iter()
                 .find(|file| file.path.trim_start_matches('/') == relative)
@@ -201,6 +203,11 @@ fn respond(request: &HttpRequest<Body>, relative: &str, bytes: Vec<u8>) -> HttpR
     let etag = etag(&bytes);
     let headers = EntityHeaders::new(etag);
     let cache_control = cache_control(relative);
+    let body = if request.method() == http::Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(bytes)
+    };
 
     if headers.matches_headers(request.headers()) {
         return empty_response(StatusCode::NOT_MODIFIED)
@@ -223,16 +230,41 @@ fn respond(request: &HttpRequest<Body>, relative: &str, bytes: Vec<u8>) -> HttpR
             ETAG,
             HeaderValue::from_str(&headers.etag).unwrap_or(HeaderValue::from_static("")),
         )
-        .body(Body::from(bytes))
+        .body(body)
         .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
 }
 
-fn disk_path(root: &Path, relative: &str) -> PathBuf {
+fn normalized_path(segments: &[String]) -> String {
+    format!("/{}", segments.join("/"))
+}
+
+fn is_normal_segment(segment: &str) -> bool {
+    if segment.is_empty() || segment == "." || segment == ".." {
+        return false;
+    }
+    let bytes = segment.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    let mut components = Path::new(segment).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    )
+}
+
+fn disk_path(root: &Path, relative: &str) -> Option<PathBuf> {
     let mut path = root.to_path_buf();
     for segment in relative.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        if !is_normal_segment(segment) {
+            return None;
+        }
         path.push(segment);
     }
-    path
+    Some(path)
 }
 
 fn empty_response(status: StatusCode) -> http::response::Builder {
@@ -302,7 +334,7 @@ fn decode_segments(path: &str) -> Option<(Vec<String>, bool)> {
         if segment.is_empty() {
             continue;
         }
-        if segment == "." || segment == ".." {
+        if !is_normal_segment(segment) {
             return None;
         }
         segments.push(segment.to_owned());
