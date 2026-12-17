@@ -247,3 +247,45 @@ fn first_media<C: codec::Codecs>() -> &'static str {
             MediaType::content_type(*media)
         })
 }
+
+/// An endpoint input the typed client can encode into a request.
+///
+/// Endpoint::call bounds its input with this trait; it is implemented for
+/// every input whose path, query and headers are Serialize. Users never
+/// implement it.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the client can't encode `{Self}` as a call's input",
+    label = "input isn't encodable by the client",
+    note = "path, query and headers must be Serialize"
+)]
+pub trait ClientInput: crate::input::InputType + Sized {
+    /// Encodes the path part into URL path segments.
+    fn path_pairs(path: &Self::Path) -> Result<Vec<(String, String)>, String>;
+
+    /// Encodes the query part into URL query pairs.
+    fn query_pairs(query: &Self::Query) -> Result<Vec<(String, String)>, String>;
+
+    /// Encodes the headers part into header pairs.
+    fn header_pairs(headers: &Self::Headers) -> Result<Vec<(String, String)>, String>;
+}
+
+impl<I> ClientInput for I
+where
+    I: crate::input::InputType,
+    I::Path: Serialize,
+    I::Query: Serialize,
+    I::Headers: Serialize,
+{
+    fn path_pairs(path: &Self::Path) -> Result<Vec<(String, String)>, String> {
+        crate::client::url::path_pairs(path)
+    }
+
+    fn query_pairs(query: &Self::Query) -> Result<Vec<(String, String)>, String> {
+        crate::client::url::query_pairs(query)
+    }
+
+    fn header_pairs(headers: &Self::Headers) -> Result<Vec<(String, String)>, String> {
+        crate::client::url::header_pairs(headers)
+    }
+}

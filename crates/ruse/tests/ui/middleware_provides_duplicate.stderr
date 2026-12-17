@@ -5,8 +5,7 @@ error[E0283]: type annotations needed
    |     ^^^^^^^^^^^^^^^^^^^^^^^ cannot infer type of the type parameter `Idx` declared on the function `well_formed`
    |
    = note: multiple `impl`s satisfying `Cons<Session, Cons<Session, Nil>>: Has<Session, _>` found in the `ruse` crate:
-           - impl<T, H, Rest, I> Has<T, There<I>> for Cons<H, Rest>
-             where Rest: Has<T, I>;
+           - impl<T, H0, Rest> Has<T, There<Here>> for Cons<H0, Cons<T, Rest>>;
            - impl<T, Rest> Has<T, Here> for Cons<T, Rest>;
    = note: required for `Cons<Session, Cons<Session, Nil>>` to implement `Subset<Cons<Session, Cons<Session, Nil>>, Cons<_, Cons<_, Nil>>>`
    = note: required for `Cons<Session, Cons<Session, Nil>>` to implement `AllUnique<Cons<_, Cons<_, Nil>>>`
