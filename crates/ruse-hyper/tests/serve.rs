@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use ruse::{Endpoint, Request, Responses, Result, Router, response};
+use ruse::{Endpoint, Request, Responses, Result, Router, Text, response};
 use ruse_hyper::{IntoListener, ServeError, serve};
 use serde::Serialize;
 use specta::Type;
@@ -24,6 +24,13 @@ async fn hello(_request: Request<()>) -> Result<Responses<(response::Ok<Hello>,)
 
 fn router() -> Router {
     Router::new().with(Endpoint::<(), (response::Ok<Hello>,)>::get("hello", "/hello").handle(hello))
+}
+
+type EchoTextApi = Endpoint<Text, (response::Ok<Text>,)>;
+const ECHO_TEXT: EchoTextApi = Endpoint::post("echoText", "/echo-text");
+
+fn text_router() -> Router {
+    Router::new().with(ECHO_TEXT.handle(|req| async move { Ok(Responses::new(req.payload)) }))
 }
 
 async fn round_trip(router: Router, request: &str) -> String {
@@ -78,6 +85,35 @@ async fn serves_404s_and_405s() {
     );
     assert!(
         response.to_ascii_lowercase().contains("allow: get"),
+        "{response}"
+    );
+}
+
+#[tokio::test]
+async fn rejects_a_huge_declared_body_without_reading_it() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, text_router()));
+
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            b"POST /echo-text HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\n\
+              Content-Length: 1099511627776\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        stream.read_to_string(&mut response),
+    )
+    .await
+    .expect("the server answered without waiting for the body")
+    .unwrap();
+    server.abort();
+    assert!(
+        response.starts_with("HTTP/1.1 413 Payload Too Large"),
         "{response}"
     );
 }

@@ -3,7 +3,7 @@
 //! Path, query, header and form values arrive as strings and are decoded with
 //! serde through the deserializers here.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 use http::HeaderMap;
 use serde::{
@@ -77,7 +77,7 @@ pub(crate) fn from_query_with<T: DeserializeOwned>(
 ) -> Result<T, String> {
     const INLINE: usize = 4;
     let mut inline = ruse_inline::InlineArray::<(Cow<'_, str>, Cow<'_, str>), INLINE>::new();
-    let mut overflow: Option<Vec<(Cow<'_, str>, Cow<'_, str>)>> = None;
+    let mut grouped: Option<Entries<'_, '_>> = None;
     let bytes = query.as_bytes();
     let mut start = 0;
     loop {
@@ -115,13 +115,15 @@ pub(crate) fn from_query_with<T: DeserializeOwned>(
                     Cow::Owned(percent_decode(value, true)),
                 ),
             };
-            if let Some(pairs) = &mut overflow {
-                pairs.push(entry);
+            if let Some(entries) = &mut grouped {
+                push_pair(entries, entry.0, entry.1);
             } else if let Err(entry) = inline.push(entry) {
-                let mut pairs = inline.take();
-                pairs.reserve(INLINE * 2);
-                pairs.push(entry);
-                overflow = Some(pairs);
+                let mut entries = Entries::Empty;
+                for (name, value) in inline.take() {
+                    push_pair(&mut entries, name, value);
+                }
+                push_pair(&mut entries, entry.0, entry.1);
+                grouped = Some(entries);
             }
         }
         if end >= bytes.len() {
@@ -129,15 +131,9 @@ pub(crate) fn from_query_with<T: DeserializeOwned>(
         }
         start = end + 1;
     }
-    let entries = match overflow {
+    let entries = match grouped {
         None => Entries::Flat(inline.as_slice()),
-        Some(pairs) => {
-            let mut entries = Entries::Empty;
-            for (name, value) in pairs {
-                push_pair(&mut entries, name, value);
-            }
-            entries
-        }
+        Some(entries) => entries,
     };
     T::deserialize(Pairs::new(entries, false, lists)).map_err(|error| error.to_string())
 }
@@ -417,11 +413,20 @@ impl<'a> Values<'a> {
             Self::One(value) => value,
             Self::Two(..) | Self::Many(_) => unreachable!("combined headers have one value"),
         };
-        let mut combined = String::with_capacity(existing.len() + 2 + value.len());
-        combined.push_str(existing);
-        combined.push_str(", ");
-        combined.push_str(value);
-        *existing = Cow::Owned(combined);
+        match existing {
+            Cow::Borrowed(old) => {
+                let mut combined = String::with_capacity(old.len() + 2 + value.len());
+                combined.push_str(old);
+                combined.push_str(", ");
+                combined.push_str(value);
+                *existing = Cow::Owned(combined);
+            }
+            Cow::Owned(combined) => {
+                combined.reserve(2 + value.len());
+                combined.push_str(", ");
+                combined.push_str(value);
+            }
+        }
     }
 
     #[inline(always)]
@@ -433,11 +438,63 @@ impl<'a> Values<'a> {
     }
 }
 
+/// Entries keyed by name, with a hash index once there are enough of them.
+///
+/// A small query or form stays a linear scan; a large one switches to a hash
+/// index rather than paying quadratic lookups for every distinct key.
+struct ManyEntries<'a> {
+    entries: Vec<(Cow<'a, str>, Values<'a>)>,
+    index: Option<HashMap<Cow<'a, str>, usize>>,
+}
+
+impl<'a> ManyEntries<'a> {
+    const INDEX_THRESHOLD: usize = 32;
+
+    fn new(entries: Vec<(Cow<'a, str>, Values<'a>)>) -> Self {
+        let mut many = Self {
+            entries,
+            index: None,
+        };
+        many.ensure_index();
+        many
+    }
+
+    fn ensure_index(&mut self) {
+        if self.index.is_some() || self.entries.len() < Self::INDEX_THRESHOLD {
+            return;
+        }
+        let mut index = HashMap::with_capacity(self.entries.len() * 2);
+        for (position, (name, _)) in self.entries.iter().enumerate() {
+            index.insert(name.clone(), position);
+        }
+        self.index = Some(index);
+    }
+
+    fn position(&self, name: &str) -> Option<usize> {
+        match &self.index {
+            Some(index) => index.get(name).copied(),
+            None => self
+                .entries
+                .iter()
+                .position(|(existing, _)| existing == name),
+        }
+    }
+
+    fn push(&mut self, name: Cow<'a, str>, values: Values<'a>) {
+        let position = self.entries.len();
+        if let Some(index) = &mut self.index {
+            index.insert(name.clone(), position);
+        }
+        self.entries.push((name, values));
+        self.ensure_index();
+    }
+}
+
 /// Name/value entries, keeping the common empty and single-entry cases inline.
 enum Entries<'a, 's> {
     Empty,
     One(Cow<'a, str>, Cow<'a, str>),
-    Many(Vec<(Cow<'a, str>, Values<'a>)>),
+    Many(ManyEntries<'a>),
     /// Query pairs kept on the stack, grouped as they are yielded.
     Flat(&'s [(Cow<'a, str>, Cow<'a, str>)]),
 }
@@ -448,7 +505,7 @@ impl Entries<'_, '_> {
         match self {
             Self::Empty => false,
             Self::One(existing, _) => existing == name,
-            Self::Many(entries) => entries.iter().any(|(existing, _)| existing == name),
+            Self::Many(many) => many.position(name).is_some(),
             Self::Flat(entries) => entries.iter().any(|(existing, _)| existing == name),
         }
     }
@@ -461,22 +518,22 @@ fn push_pair<'a>(entries: &mut Entries<'a, '_>, name: Cow<'a, str>, value: Cow<'
         Entries::One(first_name, first_value) => {
             if *first_name == name {
                 let first_value = std::mem::replace(first_value, Cow::Borrowed(""));
-                *entries = Entries::Many(vec![(
+                *entries = Entries::Many(ManyEntries::new(vec![(
                     std::mem::replace(first_name, Cow::Borrowed("")),
                     Values::Two(first_value, value),
-                )]);
+                )]));
             } else {
                 let first_name = std::mem::replace(first_name, Cow::Borrowed(""));
                 let first_value = std::mem::replace(first_value, Cow::Borrowed(""));
-                *entries = Entries::Many(vec![
+                *entries = Entries::Many(ManyEntries::new(vec![
                     (first_name, Values::One(first_value)),
                     (name, Values::One(value)),
-                ]);
+                ]));
             }
         }
-        Entries::Many(list) => match list.iter_mut().find(|(existing, _)| *existing == name) {
-            Some((_, values)) => values.push(value),
-            None => list.push((name, Values::One(value))),
+        Entries::Many(many) => match many.position(name.as_ref()) {
+            Some(position) => many.entries[position].1.push(value),
+            None => many.push(name, Values::One(value)),
         },
         Entries::Flat(_) => unreachable!("query entries are grouped as they are yielded"),
     }
@@ -496,15 +553,15 @@ fn push_header<'a>(entries: &mut Entries<'a, '_>, name: Cow<'a, str>, value: Cow
             } else {
                 let first_name = std::mem::replace(first_name, Cow::Borrowed(""));
                 let first_value = std::mem::replace(first_value, Cow::Borrowed(""));
-                *entries = Entries::Many(vec![
+                *entries = Entries::Many(ManyEntries::new(vec![
                     (first_name, Values::One(first_value)),
                     (name, Values::One(value)),
-                ]);
+                ]));
             }
         }
-        Entries::Many(list) => match list.iter_mut().find(|(existing, _)| *existing == name) {
-            Some((_, values)) => values.combine(&value),
-            None => list.push((name, Values::One(value))),
+        Entries::Many(many) => match many.position(name.as_ref()) {
+            Some(position) => many.entries[position].1.combine(&value),
+            None => many.push(name, Values::One(value)),
         },
         Entries::Flat(_) => unreachable!("headers are not stored flat"),
     }
@@ -684,8 +741,8 @@ impl<'a, 's> PairsMap<'a, 's> {
                 name: Some(name),
                 value: Some(value),
             },
-            Entries::Many(entries) => MapState::General {
-                entries: EntryIter::Many(entries.into_iter()),
+            Entries::Many(many) => MapState::General {
+                entries: EntryIter::Many(many.entries.into_iter()),
                 current: None,
             },
             Entries::Flat(entries) => MapState::General {

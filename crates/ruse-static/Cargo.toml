@@ -10,6 +10,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+futures-core.workspace = true
 http.workspace = true
 ruse.workspace = true
 serde = { workspace = true, features = ["derive"] }

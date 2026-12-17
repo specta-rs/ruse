@@ -1,17 +1,21 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
+    io::{self, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
+    pin::Pin,
     sync::Arc,
+    task::{Context, Poll},
 };
 
+use futures_core::Stream;
 use http::{
     HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode,
     header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, ETAG},
 };
-use ruse::{Body, Router};
+use ruse::{Body, Router, bytes::Bytes};
 
-use crate::conditional::{EntityHeaders, etag};
+use crate::conditional::{EntityHeaders, etag, etag_reader};
 
 const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
 const HTML_CACHE: &str = "no-cache";
@@ -64,8 +68,13 @@ enum Source {
 }
 
 struct Resource {
-    bytes: Cow<'static, [u8]>,
+    content: ResourceContent,
     etag: Option<String>,
+}
+
+enum ResourceContent {
+    Bytes(Cow<'static, [u8]>),
+    File(std::fs::File),
 }
 
 /// A static site served by a Ruse router fallback.
@@ -484,14 +493,22 @@ impl StaticAssets {
         }
 
         if let Some((relative, resource)) = resolved {
-            return respond(request, &relative, resource);
+            return match respond(request, &relative, resource) {
+                Ok(response) => response,
+                Err(_) => server_error(),
+            };
         }
 
         if let Some(index) = self.spa_index
             && !excluded
         {
             match self.read(index) {
-                Ok(Some(resource)) => return respond(request, index, resource),
+                Ok(Some(resource)) => {
+                    return match respond(request, index, resource) {
+                        Ok(response) => response,
+                        Err(_) => server_error(),
+                    };
+                }
                 Ok(None) => {}
                 Err(_) => return server_error(),
             }
@@ -516,7 +533,7 @@ impl StaticAssets {
         &self,
         segments: &[String],
         trailing_slash: bool,
-    ) -> std::io::Result<Option<(String, Resource)>> {
+    ) -> io::Result<Option<(String, Resource)>> {
         if segments.is_empty() {
             return Ok(self
                 .read("index.html")?
@@ -544,7 +561,7 @@ impl StaticAssets {
         Ok(None)
     }
 
-    fn read(&self, relative: &str) -> std::io::Result<Option<Resource>> {
+    fn read(&self, relative: &str) -> io::Result<Option<Resource>> {
         match &self.source {
             Source::Disk(root) => {
                 let Some(path) = disk_path(root, relative) else {
@@ -568,9 +585,9 @@ impl StaticAssets {
                     }
                     (Err(error), _) | (_, Err(error)) => return Err(error),
                 };
-                match std::fs::read(&real) {
-                    Ok(bytes) => Ok(Some(Resource {
-                        bytes: Cow::Owned(bytes),
+                match std::fs::File::open(&real) {
+                    Ok(file) => Ok(Some(Resource {
+                        content: ResourceContent::File(file),
                         etag: None,
                     })),
                     Err(error) if is_missing_file(&error) => Ok(None),
@@ -578,42 +595,62 @@ impl StaticAssets {
                 }
             }
             Source::Embedded(site) => Ok(site.files.get(relative).map(|file| Resource {
-                bytes: Cow::Borrowed(file.bytes),
+                content: ResourceContent::Bytes(Cow::Borrowed(file.bytes)),
                 etag: Some(file.etag.clone()),
             })),
         }
     }
 }
 
-fn respond(request: &HttpRequest<Body>, relative: &str, resource: Resource) -> HttpResponse<Body> {
+fn respond(
+    request: &HttpRequest<Body>,
+    relative: &str,
+    resource: Resource,
+) -> io::Result<HttpResponse<Body>> {
     let Resource {
-        bytes,
+        content,
         etag: cached_etag,
     } = resource;
-    let etag = cached_etag.unwrap_or_else(|| etag(bytes.as_ref()));
-    let headers = EntityHeaders::new(etag);
-    let cache_control = cache_control(relative);
-    let body = if request.method() == http::Method::HEAD {
-        Body::empty()
-    } else {
-        match bytes {
-            Cow::Borrowed(slice) => Body::from(slice),
-            Cow::Owned(vec) => Body::from(vec),
+    let (etag, source) = match content {
+        ResourceContent::Bytes(bytes) => {
+            let etag = cached_etag.unwrap_or_else(|| etag(bytes.as_ref()));
+            (etag, BodySource::Bytes(bytes))
+        }
+        ResourceContent::File(mut file) => {
+            let (etag, len) = etag_reader(&mut file)?;
+            file.seek(SeekFrom::Start(0))?;
+            (etag, BodySource::File { file, len })
         }
     };
-
+    let headers = EntityHeaders::new(etag);
+    let cache_control = cache_control(relative);
     if headers.matches_headers(request.headers()) {
-        return empty_response(StatusCode::NOT_MODIFIED)
+        return Ok(empty_response(StatusCode::NOT_MODIFIED)
             .header(
                 ETAG,
                 HeaderValue::from_str(&headers.etag).unwrap_or(HeaderValue::from_static("")),
             )
             .header(CACHE_CONTROL, HeaderValue::from_static(cache_control))
             .body(Body::empty())
-            .unwrap_or_else(|_| HttpResponse::new(Body::empty()));
+            .unwrap_or_else(|_| HttpResponse::new(Body::empty())));
     }
 
-    empty_response(StatusCode::OK)
+    let body = if request.method() == http::Method::HEAD {
+        Body::empty()
+    } else {
+        match source {
+            BodySource::Bytes(Cow::Borrowed(slice)) => Body::from(slice),
+            BodySource::Bytes(Cow::Owned(vec)) => Body::from(vec),
+            BodySource::File { len: 0, .. } => Body::empty(),
+            BodySource::File { file, len } => Body::from_stream(FileChunks {
+                file,
+                remaining: len,
+            })
+            .with_length(len),
+        }
+    };
+
+    Ok(empty_response(StatusCode::OK)
         .header(
             CONTENT_TYPE,
             HeaderValue::from_static(content_type(relative)),
@@ -624,7 +661,55 @@ fn respond(request: &HttpRequest<Body>, relative: &str, resource: Resource) -> H
             HeaderValue::from_str(&headers.etag).unwrap_or(HeaderValue::from_static("")),
         )
         .body(body)
-        .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
+        .unwrap_or_else(|_| HttpResponse::new(Body::empty())))
+}
+
+enum BodySource {
+    Bytes(Cow<'static, [u8]>),
+    File { file: std::fs::File, len: u64 },
+}
+
+/// A disk file streamed in bounded chunks instead of read into memory at once.
+struct FileChunks {
+    file: std::fs::File,
+    remaining: u64,
+}
+
+impl Stream for FileChunks {
+    type Item = io::Result<Bytes>;
+
+    fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        const CHUNK: usize = 64 * 1024;
+        let this = self.get_mut();
+        if this.remaining == 0 {
+            return Poll::Ready(None);
+        }
+        let limit = usize::try_from(this.remaining)
+            .unwrap_or(usize::MAX)
+            .min(CHUNK);
+        let mut buffer = vec![0u8; limit];
+        loop {
+            match this.file.read(&mut buffer) {
+                Ok(0) => {
+                    this.remaining = 0;
+                    return Poll::Ready(Some(Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "the static file ended before its declared length",
+                    ))));
+                }
+                Ok(read) => {
+                    this.remaining -= read as u64;
+                    buffer.truncate(read);
+                    return Poll::Ready(Some(Ok(Bytes::from(buffer))));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    this.remaining = 0;
+                    return Poll::Ready(Some(Err(error)));
+                }
+            }
+        }
+    }
 }
 
 fn normalized_path(segments: &[String]) -> String {
@@ -670,13 +755,13 @@ fn server_error() -> HttpResponse<Body> {
         .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
 }
 
-fn is_missing_file(error: &std::io::Error) -> bool {
+fn is_missing_file(error: &io::Error) -> bool {
     matches!(
         error.kind(),
-        std::io::ErrorKind::NotFound
-            | std::io::ErrorKind::NotADirectory
-            | std::io::ErrorKind::IsADirectory
-            | std::io::ErrorKind::InvalidFilename
+        io::ErrorKind::NotFound
+            | io::ErrorKind::NotADirectory
+            | io::ErrorKind::IsADirectory
+            | io::ErrorKind::InvalidFilename
     )
 }
 

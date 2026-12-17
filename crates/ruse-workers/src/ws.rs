@@ -5,7 +5,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use futures_channel::mpsc::{UnboundedReceiver, unbounded};
+use futures_channel::mpsc::{Receiver, channel};
 use futures_core::Stream;
 use futures_sink::Sink;
 use futures_util::StreamExt;
@@ -31,7 +31,7 @@ pub(crate) fn finish(response: &mut http::Response<ruse::Body>) -> worker::Resul
     AsRef::<web_sys::WebSocket>::as_ref(&server).set_binary_type(BinaryType::Arraybuffer);
     server.accept()?;
 
-    let (sender, incoming) = unbounded();
+    let (mut sender, incoming) = channel(64);
     let events = server.clone();
     spawn_local(async move {
         let Ok(mut events) = events.events() else {
@@ -50,7 +50,7 @@ pub(crate) fn finish(response: &mut http::Response<ruse::Body>) -> worker::Resul
                 }))),
                 Err(error) => Err(SocketError::new(error.to_string())),
             };
-            if sender.unbounded_send(message).is_err() {
+            if !send(&mut sender, message).await {
                 break;
             }
         }
@@ -64,10 +64,23 @@ pub(crate) fn finish(response: &mut http::Response<ruse::Body>) -> worker::Resul
     Ok(())
 }
 
+/// Waits for room in the bounded queue, returning false once it is closed.
+async fn send<T>(sender: &mut futures_channel::mpsc::Sender<T>, message: T) -> bool {
+    let mut message = Some(message);
+    std::future::poll_fn(|cx| match std::task::ready!(sender.poll_ready(cx)) {
+        Ok(()) => {
+            let message = message.take().expect("polled after completion");
+            Poll::Ready(sender.start_send(message).is_ok())
+        }
+        Err(_) => Poll::Ready(false),
+    })
+    .await
+}
+
 /// The server end of a pair, speaking Ruse's [`Message`]s.
 struct Transport {
     socket: WebSocket,
-    incoming: UnboundedReceiver<Result<Message, SocketError>>,
+    incoming: Receiver<Result<Message, SocketError>>,
 }
 
 impl Stream for Transport {

@@ -317,6 +317,37 @@ async fn rejects_path_traversal() {
 }
 
 #[tokio::test]
+async fn streams_large_disk_files_in_bounded_chunks() {
+    let contents: Vec<u8> = (0..300 * 1024)
+        .map(|index| u8::try_from(index % 251).unwrap())
+        .collect();
+    let site = TempSite::new(&[]);
+    fs::create_dir_all(&site.root).unwrap();
+    fs::write(site.root.join("big.bin"), &contents).unwrap();
+
+    let response = call(site.assets(), request(Method::GET, "/big.bin", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let expected_etag = ruse_static::etag(&contents);
+    assert_eq!(
+        header(&response, "etag").as_deref(),
+        Some(expected_etag.as_str())
+    );
+    let mut body = response.into_body();
+    assert_eq!(body.size_hint().exact(), Some(contents.len() as u64));
+
+    let mut collected = Vec::new();
+    let mut chunks = 0;
+    while let Some(chunk) = body.chunk().await {
+        let chunk = chunk.unwrap();
+        assert!(chunk.len() <= 64 * 1024);
+        collected.extend_from_slice(&chunk);
+        chunks += 1;
+    }
+    assert!(chunks > 1);
+    assert_eq!(collected, contents);
+}
+
+#[tokio::test]
 async fn serves_embedded_files() {
     static FILES: &[EmbeddedFile] = &[
         EmbeddedFile {

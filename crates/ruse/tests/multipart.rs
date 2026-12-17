@@ -4,7 +4,7 @@
 use http::{Request as HttpRequest, StatusCode};
 use ruse::{
     Body, DecodeError, Endpoint, File, Multipart, MultipartStream, Payload, ReplyOf, RequestOf,
-    Responses, Router, response,
+    Responses, Router, Text, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -135,11 +135,40 @@ async fn stream(req: RequestOf<StreamApi>) -> ReplyOf<StreamApi> {
     Ok(Responses::new(Streamed { parts: seen }))
 }
 
+type LimitedStreamApi = Endpoint<MultipartStream<StreamForm>, (response::Ok<Text>,)>;
+
+const LIMITED_STREAM: LimitedStreamApi =
+    Endpoint::post("limitedStream", "/limited-stream").payload(Payload::new().max_size(64));
+
+async fn limited_stream(req: RequestOf<LimitedStreamApi>) -> ReplyOf<LimitedStreamApi> {
+    let mut parts = req.payload;
+    let mut total = 0u64;
+    let result = 'read: loop {
+        match parts.next_part().await {
+            Ok(Some(mut part)) => loop {
+                match part.chunk().await {
+                    Ok(Some(chunk)) => total += chunk.len() as u64,
+                    Ok(None) => break,
+                    Err(error) => break 'read Err(error),
+                }
+            },
+            Ok(None) => break Ok(total),
+            Err(error) => break Err(error),
+        }
+    };
+    Ok(Responses::new(match result {
+        Ok(total) => total.to_string(),
+        Err(ruse::multipart::MultipartError::TooLarge) => "too large".to_owned(),
+        Err(_) => "invalid".to_owned(),
+    }))
+}
+
 fn router() -> Router {
     Router::new()
         .with(UploadApi::post("upload", "/upload").handle(upload))
         .with(LIMITED.handle(upload))
         .with(StreamApi::post("stream", "/stream").handle(stream))
+        .with(LIMITED_STREAM.handle(limited_stream))
 }
 
 fn valid_form() -> Vec<u8> {
@@ -256,6 +285,20 @@ async fn streams_parts_in_order() {
         streamed.parts,
         [("note".into(), 2), ("file".into(), 256 * 1024)]
     );
+}
+
+#[tokio::test]
+async fn a_streamed_form_over_its_max_size_is_too_large() {
+    let big = vec![b'x'; 256];
+    let body = form(&[Part::File(
+        "file",
+        "big.bin",
+        "application/octet-stream",
+        &big,
+    )]);
+    let (status, body) = send(&router(), "/limited-stream", body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"too large");
 }
 
 #[tokio::test]

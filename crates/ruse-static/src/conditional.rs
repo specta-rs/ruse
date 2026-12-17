@@ -49,7 +49,7 @@
 //! # }
 //! ```
 
-use std::fmt::Write;
+use std::{fmt::Write, io::Read};
 
 use http::{HeaderMap, header::IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
@@ -175,6 +175,27 @@ impl EntityHeaders {
 /// ```
 pub fn etag(bytes: &[u8]) -> String {
     format!("\"{}\"", hex(&Sha256::digest(bytes)))
+}
+
+/// Computes a strong `ETag` while reading, without holding the whole stream.
+pub(crate) fn etag_reader(reader: &mut impl Read) -> std::io::Result<(String, u64)> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                hasher.update(&buffer[..read]);
+                total = total
+                    .checked_add(read as u64)
+                    .ok_or_else(|| std::io::Error::other("the file is too large to hash"))?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((format!("\"{}\"", hex(&hasher.finalize())), total))
 }
 
 /// Whether an `If-None-Match` value matches the current strong `ETag`.

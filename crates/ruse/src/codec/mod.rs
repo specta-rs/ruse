@@ -376,6 +376,9 @@ pub(crate) fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<Bytes, BoxErro
         }
         if let Err(error) = serde_json::to_writer(Writer(&mut buffer), value) {
             buffer.truncate(0);
+            if buffer.capacity() > MAX_RETAINED {
+                *buffer = BytesMut::with_capacity(SLAB);
+            }
             return Err(error.into());
         }
         let written = buffer.len();

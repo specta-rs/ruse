@@ -349,16 +349,25 @@ impl Body {
         let mut length: u64 = 0;
         while let Some(chunk) = self.chunk().await {
             let chunk = chunk.map_err(CollectError::Read)?;
-            length += chunk.len() as u64;
+            let Some(next_length) = length.checked_add(chunk.len() as u64) else {
+                return Err(CollectError::TooLarge);
+            };
+            length = next_length;
             if limit.is_some_and(|limit| length > limit) {
                 return Err(CollectError::TooLarge);
             }
             match (&mut first, &mut rest) {
                 (None, _) => first = Some(chunk),
-                (Some(first), None) => {
-                    let mut buffer = BytesMut::with_capacity(first.len() + chunk.len());
-                    buffer.extend_from_slice(first);
+                (Some(slot), None) => {
+                    let first = std::mem::replace(slot, Bytes::new());
+                    let Some(capacity) = first.len().checked_add(chunk.len()) else {
+                        return Err(CollectError::TooLarge);
+                    };
+                    let mut buffer = BytesMut::with_capacity(capacity);
+                    buffer.extend_from_slice(&first);
                     buffer.extend_from_slice(&chunk);
+                    drop(first);
+                    drop(chunk);
                     rest = Some(buffer);
                 }
                 (Some(_), Some(buffer)) => buffer.extend_from_slice(&chunk),

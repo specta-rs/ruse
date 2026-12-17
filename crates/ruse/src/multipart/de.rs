@@ -5,7 +5,7 @@
 //! [`File`]'s `Deserialize` impl through a thread-local slot, which keeps
 //! its bytes from being copied through serde.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
 
 use serde::{
     Deserializer,
@@ -37,11 +37,29 @@ pub(super) fn from_fields<T: DeserializeOwned>(
     fields: Vec<(String, Value)>,
     schema: Schema,
 ) -> Result<T, String> {
+    const INDEX_THRESHOLD: usize = 32;
     let mut entries: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut index: Option<HashMap<String, usize>> = None;
     for (name, value) in fields {
-        match entries.iter_mut().find(|(existing, _)| *existing == name) {
-            Some((_, values)) => values.push(value),
-            None => entries.push((name, vec![value])),
+        let position = match &index {
+            Some(index) => index.get(&name).copied(),
+            None => entries.iter().position(|(existing, _)| *existing == name),
+        };
+        if let Some(position) = position {
+            entries[position].1.push(value);
+        } else {
+            let position = entries.len();
+            if let Some(index) = &mut index {
+                index.insert(name.clone(), position);
+            }
+            entries.push((name, vec![value]));
+            if index.is_none() && entries.len() >= INDEX_THRESHOLD {
+                let mut built = HashMap::with_capacity(entries.len() * 2);
+                for (position, (name, _)) in entries.iter().enumerate() {
+                    built.insert(name.clone(), position);
+                }
+                index = Some(built);
+            }
         }
     }
     T::deserialize(Fields { entries, schema }).map_err(|error| error.to_string())

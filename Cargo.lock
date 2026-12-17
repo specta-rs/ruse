@@ -1540,6 +1540,7 @@ dependencies = [
 name = "ruse-static"
 version = "0.2.6"
 dependencies = [
+ "futures-core",
  "http",
  "ruse",
  "ruse-static-build",

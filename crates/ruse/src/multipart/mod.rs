@@ -211,7 +211,11 @@ where
     }
 
     async fn decode(body: Body, cx: DecodeCx) -> Result<T, PayloadError> {
-        let body = body.limited(cx.limits.buffered());
+        let limit = cx.limits.buffered();
+        if body.size_hint().lower() > limit {
+            return Err(PayloadError::TooLarge);
+        }
+        let body = body.limited(limit);
         let mut parts = Parts::new(body, &cx)?;
         let mut fields = Vec::new();
         while let Some(part) = parts.next_part().await? {
@@ -405,7 +409,7 @@ impl Parts {
         else {
             return Ok(None);
         };
-        self.count += 1;
+        self.count = self.count.checked_add(1).ok_or(MultipartError::TooLarge)?;
         if self.limits.max_parts().is_some_and(|max| self.count > max) {
             return Err(MultipartError::TooLarge);
         }
@@ -480,7 +484,10 @@ impl Part {
     pub async fn chunk(&mut self) -> Result<Option<Bytes>, MultipartError> {
         let chunk = self.field.chunk().await.map_err(MultipartError::from)?;
         if let Some(chunk) = &chunk {
-            self.read += chunk.len() as u64;
+            self.read = self
+                .read
+                .checked_add(chunk.len() as u64)
+                .ok_or(MultipartError::TooLarge)?;
             if self.limit.is_some_and(|limit| self.read > limit) {
                 return Err(MultipartError::TooLarge);
             }
@@ -500,9 +507,15 @@ impl Part {
         let Some(second) = self.chunk().await? else {
             return Ok(first);
         };
-        let mut buffer = BytesMut::with_capacity(first.len() + second.len());
+        let capacity = first
+            .len()
+            .checked_add(second.len())
+            .ok_or(MultipartError::TooLarge)?;
+        let mut buffer = BytesMut::with_capacity(capacity);
         buffer.extend_from_slice(&first);
         buffer.extend_from_slice(&second);
+        drop(first);
+        drop(second);
         while let Some(chunk) = self.chunk().await? {
             buffer.extend_from_slice(&chunk);
         }
