@@ -429,6 +429,8 @@ pub use endpoint::{
 };
 pub use group::{Group, GroupInfo};
 pub use handler::{ErasedEndpoint, Request};
+#[doc(hidden)]
+pub use handler::{adapter_extensions, insert_adapter_extensions, take_adapter_extensions};
 pub use http::StatusCode;
 pub use input::{Alternative, DeclaredPayload, InputMeta, InputType, NoPayload, PayloadPart, Raw};
 pub use layer::{ServerFuture, ServerLayer, ServerRequest};

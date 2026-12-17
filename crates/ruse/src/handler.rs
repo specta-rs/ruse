@@ -1,5 +1,11 @@
 use std::{
-    any::TypeId, borrow::Cow, cell::OnceCell, fmt, future::Future, marker::PhantomData, pin::Pin,
+    any::TypeId,
+    borrow::Cow,
+    cell::{OnceCell, RefCell},
+    fmt,
+    future::Future,
+    marker::PhantomData,
+    pin::Pin,
     sync::Arc,
 };
 
@@ -19,6 +25,7 @@ use crate::{
     middleware::{Context, Level, Provided, Rest, Slot, Supplied, TakeValues, list::Nil, supply},
     prefix,
     response::{EncodeCx, EncodeError, Encoding},
+    spawner::Spawner,
     timer::Timer,
     union::{Errors, ResponseParts, Responses},
     ws,
@@ -107,7 +114,7 @@ pub struct Request<In: InputType, P = Nil> {
     /// `req.provided.get::<Session, _>()` reads one by type; a type the
     /// endpoint's middleware don't provide fails to compile.
     pub provided: Provided<P>,
-    raw: http::request::Parts,
+    raw: RawRequest,
     cookies: OnceCell<Box<[(String, String)]>>,
 }
 
@@ -121,7 +128,7 @@ impl<In: InputType, P> Request<In, P> {
     /// [`payload`](Self::payload), or use [`Raw`](crate::Raw) to receive it
     /// undecoded.
     pub fn raw(&self) -> &http::request::Parts {
-        &self.raw
+        &self.raw.0
     }
 
     /// The value of the request's `name` cookie, if it sent one.
@@ -157,9 +164,114 @@ impl<In: InputType, P> Request<In, P> {
     pub fn cookie(&self, name: &str) -> Option<&str> {
         let cookies = self
             .cookies
-            .get_or_init(|| cookie::values(&self.raw.headers).into_boxed_slice());
+            .get_or_init(|| cookie::values(&self.raw.0.headers).into_boxed_slice());
         cookie::find(cookies, name)
     }
+}
+
+/// The request's Parts, with a drop hook that recycles its header storage and
+/// the adapter's runtime extensions.
+///
+/// Hyper and http allocate a fresh `HeaderMap` for response headers, then reuse
+/// it for the next request's headers, which are dropped with the request.
+/// Keeping that map in a small thread-local pool lets the next response take
+/// it back, so its header table and cold storage stay allocated across
+/// requests instead of being freed and reallocated every time.
+///
+/// Adapters also insert a fixed set of runtime extensions into every request.
+/// A small pool lets the next request reuse the same map and boxes.
+struct RawRequest(http::request::Parts);
+
+impl Drop for RawRequest {
+    fn drop(&mut self) {
+        recycle_response_headers(&mut self.0.headers);
+        recycle_adapter_extensions(&mut self.0.extensions);
+    }
+}
+
+/// Marks the runtime extensions an adapter installed on a request.
+#[derive(Clone, Copy)]
+struct AdapterMarker;
+
+const POOLED_ADAPTER_EXTENSIONS: usize = 4;
+
+thread_local! {
+    static ADAPTER_EXTENSIONS: RefCell<Vec<http::Extensions>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Builds the extension map an adapter installs on a request.
+#[doc(hidden)]
+pub fn adapter_extensions(timer: Timer, spawner: Spawner) -> http::Extensions {
+    let mut extensions = http::Extensions::new();
+    extensions.insert(AdapterMarker);
+    extensions.insert(timer);
+    extensions.insert(spawner);
+    extensions
+}
+
+/// Adds the adapter's runtime extensions to an existing map.
+#[doc(hidden)]
+pub fn insert_adapter_extensions(
+    extensions: &mut http::Extensions,
+    timer: Timer,
+    spawner: Spawner,
+) {
+    extensions.insert(AdapterMarker);
+    extensions.insert(timer);
+    extensions.insert(spawner);
+}
+
+/// Takes a recycled adapter extension map, if one is available on this thread.
+#[doc(hidden)]
+pub fn take_adapter_extensions() -> Option<http::Extensions> {
+    ADAPTER_EXTENSIONS.with(|pool| pool.borrow_mut().pop())
+}
+
+#[inline]
+fn recycle_adapter_extensions(extensions: &mut http::Extensions) {
+    if extensions.len() != 3 || extensions.get::<AdapterMarker>().is_none() {
+        return;
+    }
+    let extensions = std::mem::take(extensions);
+    ADAPTER_EXTENSIONS.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.len() < POOLED_ADAPTER_EXTENSIONS {
+            pool.push(extensions);
+        }
+    });
+}
+
+const POOLED_HEADER_MAPS: usize = 4;
+const MAX_POOLED_HEADER_CAPACITY: usize = 32;
+
+thread_local! {
+    static RESPONSE_HEADERS: RefCell<Vec<HeaderMap>> = const { RefCell::new(Vec::new()) };
+}
+
+#[inline]
+pub(crate) fn take_response_headers(capacity: usize) -> HeaderMap {
+    let mut map = RESPONSE_HEADERS
+        .with(|pool| pool.borrow_mut().pop())
+        .unwrap_or_default();
+    if capacity > 0 {
+        map.reserve(capacity);
+    }
+    map
+}
+
+#[inline]
+fn recycle_response_headers(headers: &mut HeaderMap) {
+    let capacity = headers.capacity();
+    if capacity == 0 || capacity > MAX_POOLED_HEADER_CAPACITY {
+        return;
+    }
+    headers.clear();
+    RESPONSE_HEADERS.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.len() < POOLED_HEADER_MAPS {
+            pool.push(std::mem::take(headers));
+        }
+    });
 }
 
 impl<In: InputType, P> fmt::Debug for Request<In, P> {
@@ -988,7 +1100,7 @@ async fn decode_request<In: InputType, P: Send + 'static>(
         payload,
         provided: Provided::new(provided),
         cookies: OnceCell::new(),
-        raw: parts,
+        raw: RawRequest(parts),
     })
 }
 
@@ -1045,7 +1157,7 @@ fn build_buffered_request<In: InputType, P: Send + 'static>(
         payload,
         provided: Provided::new(provided),
         cookies: OnceCell::new(),
-        raw: parts,
+        raw: RawRequest(parts),
     })
 }
 
@@ -1069,7 +1181,7 @@ fn build_no_payload_request<In: InputType, P: Send + 'static>(
         payload,
         provided: Provided::new(provided),
         cookies: OnceCell::new(),
-        raw: parts,
+        raw: RawRequest(parts),
     })
 }
 
@@ -1257,7 +1369,7 @@ fn build_response(meta: &ResponseMeta, has_body: bool, encoding: Encoding) -> Ht
         let mut response = HttpResponse::new(if has_body { body } else { Body::empty() });
         *response.status_mut() = meta.status;
         if has_body && let Some(content_type) = content_type {
-            let mut map = HeaderMap::with_capacity(1);
+            let mut map = take_response_headers(1);
             map.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
             *response.headers_mut() = map;
         }
@@ -1279,7 +1391,7 @@ fn build_response(meta: &ResponseMeta, has_body: bool, encoding: Encoding) -> Ht
     };
     let capacity = meta.static_headers.len() + headers.len() + usize::from(content_type.is_some());
     let mut map = if capacity > 0 {
-        HeaderMap::with_capacity(capacity)
+        take_response_headers(capacity)
     } else {
         HeaderMap::new()
     };

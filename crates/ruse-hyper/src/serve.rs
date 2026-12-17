@@ -1,6 +1,7 @@
 //! The Hyper server.
 
 use std::{
+    cell::RefCell,
     fmt,
     future::poll_fn,
     io,
@@ -15,14 +16,14 @@ use std::{
 use futures_core::Stream;
 use futures_util::stream::FuturesUnordered;
 use hyper::{
-    Request, Response, Uri,
-    body::{Bytes, Incoming},
-    header::HeaderValue,
-    server::conn::http1,
+    Request, Response, Uri, body::Incoming, header::HeaderValue, server::conn::http1,
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use ruse::{Router, Spawner, Timer, ValidationError};
+use ruse::{
+    Router, Spawner, Timer, ValidationError,
+    bytes::{Bytes, BytesMut},
+};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -337,6 +338,9 @@ async fn serve_connection(stream: TcpStream, router: Arc<Router>) -> Result<(), 
 /// slices across the response prevents Hyper from reusing that buffer for the
 /// next request, so it allocates a fresh one for every request. Detaching them
 /// synchronously before the async handler keeps the read buffer reusable.
+///
+/// The copies go into a small per-thread slab and are split off as shared
+/// bytes, so a small request usually needs no allocation of its own.
 fn detach_request(request: &mut Request<Incoming>) {
     let (has_origin_path, path_len) = {
         let uri = request.uri();
@@ -355,14 +359,14 @@ fn detach_request(request: &mut Request<Incoming>) {
         .map(|value| value.as_bytes().len())
         .sum();
     let total = path_len + header_bytes;
-    let mut buffer = Vec::with_capacity(total);
-    if has_origin_path && let Some(path) = request.uri().path_and_query() {
-        buffer.extend_from_slice(path.as_str().as_bytes());
-    }
-    for value in request.headers().values() {
-        buffer.extend_from_slice(value.as_bytes());
-    }
-    let buffer = Bytes::from(buffer);
+    let buffer = detach_bytes(total, |buffer| {
+        if has_origin_path && let Some(path) = request.uri().path_and_query() {
+            buffer.extend_from_slice(path.as_str().as_bytes());
+        }
+        for value in request.headers().values() {
+            buffer.extend_from_slice(value.as_bytes());
+        }
+    });
     let mut cursor = 0;
     if has_origin_path {
         let path = buffer.slice_ref(&buffer[..path_len]);
@@ -390,6 +394,38 @@ fn detach_request(request: &mut Request<Incoming>) {
     }
 }
 
+/// Copies request data into a reusable slab and splits off a shared handle.
+const DETACH_SLAB: usize = 1024;
+const DETACH_MAX_RETAINED: usize = 16 * 1024;
+
+thread_local! {
+    static DETACH_BUFFER: RefCell<BytesMut> = RefCell::new(BytesMut::new());
+}
+
+fn detach_bytes(total: usize, fill: impl FnOnce(&mut BytesMut)) -> Bytes {
+    if total == 0 {
+        return Bytes::new();
+    }
+    DETACH_BUFFER.with(|cell| {
+        if let Ok(mut buffer) = cell.try_borrow_mut() {
+            if buffer.capacity() < total {
+                *buffer = BytesMut::with_capacity(total.max(DETACH_SLAB));
+            }
+            fill(&mut buffer);
+            debug_assert_eq!(buffer.len(), total);
+            let bytes = buffer.split_to(total).freeze();
+            if buffer.capacity() > DETACH_MAX_RETAINED {
+                *buffer = BytesMut::with_capacity(DETACH_SLAB);
+            }
+            bytes
+        } else {
+            let mut buffer = BytesMut::with_capacity(total.max(DETACH_SLAB));
+            fill(&mut buffer);
+            buffer.split_to(total).freeze()
+        }
+    })
+}
+
 /// Routes one request.
 ///
 /// Both bodies stream: the request body is handed to the router as Hyper's
@@ -406,14 +442,25 @@ async fn handle(
 ) -> Result<Response<ruse::Body>, std::convert::Infallible> {
     static TIMER: OnceLock<Timer> = OnceLock::new();
     static SPAWNER: OnceLock<Spawner> = OnceLock::new();
-    request
-        .extensions_mut()
-        .insert(TIMER.get_or_init(|| Timer::new(tokio::time::sleep)).clone());
-    request.extensions_mut().insert(
-        SPAWNER
-            .get_or_init(|| Spawner::new(|future| drop(tokio::spawn(future))))
-            .clone(),
-    );
+    if request.extensions().is_empty() {
+        let extensions = ruse::take_adapter_extensions().unwrap_or_else(|| {
+            ruse::adapter_extensions(
+                TIMER.get_or_init(|| Timer::new(tokio::time::sleep)).clone(),
+                SPAWNER
+                    .get_or_init(|| Spawner::new(|future| drop(tokio::spawn(future))))
+                    .clone(),
+            )
+        });
+        *request.extensions_mut() = extensions;
+    } else {
+        ruse::insert_adapter_extensions(
+            request.extensions_mut(),
+            TIMER.get_or_init(|| Timer::new(tokio::time::sleep)).clone(),
+            SPAWNER
+                .get_or_init(|| Spawner::new(|future| drop(tokio::spawn(future))))
+                .clone(),
+        );
+    }
     #[cfg(feature = "websocket")]
     let pending = ws::prepare(&mut request);
     let response = router.handle(request).await;
