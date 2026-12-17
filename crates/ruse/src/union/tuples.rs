@@ -28,6 +28,18 @@ impl<A0: Declare> ResponseSet for (A0,) {
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta()]
     }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
+    }
 }
 
 impl<A0: Declare + DecodeDeclaration + Send + Sync> DecodeResponses for (A0,) {
@@ -60,6 +72,18 @@ impl<A0: Declare, A1: Declare> ResponseSet for (A0, A1) {
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta(), self.1.meta()]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -114,6 +138,18 @@ impl<A0: Declare, A1: Declare, A2: Declare> ResponseSet for (A0, A1, A2) {
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta(), self.1.meta(), self.2.meta()]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -190,6 +226,18 @@ impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare> ResponseSet for (A0, A1
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.0.meta(), self.1.meta(), self.2.meta(), self.3.meta()]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -294,6 +342,18 @@ impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare> ResponseSe
             self.3.meta(),
             self.4.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -426,6 +486,18 @@ impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declar
             self.4.meta(),
             self.5.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -580,6 +652,18 @@ impl<A0: Declare, A1: Declare, A2: Declare, A3: Declare, A4: Declare, A5: Declar
             self.5.meta(),
             self.6.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -764,6 +848,18 @@ impl<
             self.6.meta(),
             self.7.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -971,6 +1067,18 @@ impl<
             self.7.meta(),
             self.8.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -1201,6 +1309,18 @@ impl<
             self.8.meta(),
             self.9.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -1454,6 +1574,18 @@ impl<
             self.9.meta(),
             self.10.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -1730,6 +1862,18 @@ impl<
             self.10.meta(),
             self.11.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -2029,6 +2173,18 @@ impl<
             self.11.meta(),
             self.12.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -2351,6 +2507,18 @@ impl<
             self.12.meta(),
             self.13.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -2713,6 +2881,18 @@ impl<
             self.13.meta(),
             self.14.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 
@@ -3116,6 +3296,18 @@ impl<
             self.14.meta(),
             self.15.meta(),
         ]
+    }
+
+    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        crate::union::Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 

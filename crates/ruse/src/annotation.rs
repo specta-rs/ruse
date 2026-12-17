@@ -386,8 +386,8 @@ impl Annotation {
 /// ```
 #[derive(Clone, Copy)]
 pub struct Annotations {
-    items: [Option<Annotation>; CAPACITY],
-    len: usize,
+    pub(crate) items: [Option<Annotation>; CAPACITY],
+    pub(crate) len: usize,
 }
 
 impl Annotations {

@@ -10,6 +10,7 @@ use crate::{
         DecodePlan, ErasedEndpoint, ErasedHandler, HandlerAdapter, NegotiationNeeds, Request,
     },
     input::{DeclaredPayload, InputType},
+    parts::InputParts,
     meta::ResponseMeta,
     method::Method,
     middleware::{
@@ -183,10 +184,10 @@ pub struct Endpoint<In = (), Out = (), Err = (), G = ()> {
     id: &'static str,
     path: &'static str,
     prefix: Option<&'static str>,
-    annotations: Annotations,
-    payload: PayloadOptions,
-    responses: Out,
-    errors: Err,
+    annotations: Option<Annotations>,
+    payload: Option<PayloadOptions>,
+    responses: Option<Out>,
+    errors: Option<Err>,
     decode_error: Option<DecodeErrorResponse>,
     uninterruptible: bool,
     _marker: PhantomData<fn() -> (In, G)>,
@@ -198,9 +199,27 @@ pub struct Endpoint<In = (), Out = (), Err = (), G = ()> {
 // `InputType` and `ResponseSet` each have several impls (`()`, every part
 // and tuples of parts; a single `Response` and each tuple length), so they
 // narrow nothing on their own. See `handle`.
+macro_rules! endpoint_value {
+    ($method:expr, $id:expr, $path:expr) => {
+        Self {
+            method: $method,
+            id: $id,
+            path: $path,
+            prefix: None,
+            annotations: None,
+            payload: None,
+            responses: None,
+            errors: None,
+            decode_error: None,
+            uninterruptible: false,
+            _marker: PhantomData,
+        }
+    };
+}
+
 impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
 where
-    In: InputType,
+    In: InputParts,
     Out: ResponseSet,
     Err: ResponseSet,
     G: Stack,
@@ -243,35 +262,35 @@ where
     ///     Endpoint::get("getUser", "/users/:id");
     /// ```
     pub const fn get(id: &'static str, path: &'static str) -> Self {
-        Self::new(Method::Get, id, path)
+        endpoint_value!(Method::Get, id, path)
     }
 
     /// Defines a `POST` endpoint.
     ///
     /// See [`Endpoint::get`] for the arguments.
     pub const fn post(id: &'static str, path: &'static str) -> Self {
-        Self::new(Method::Post, id, path)
+        endpoint_value!(Method::Post, id, path)
     }
 
     /// Defines a `PUT` endpoint.
     ///
     /// See [`Endpoint::get`] for the arguments.
     pub const fn put(id: &'static str, path: &'static str) -> Self {
-        Self::new(Method::Put, id, path)
+        endpoint_value!(Method::Put, id, path)
     }
 
     /// Defines a `PATCH` endpoint.
     ///
     /// See [`Endpoint::get`] for the arguments.
     pub const fn patch(id: &'static str, path: &'static str) -> Self {
-        Self::new(Method::Patch, id, path)
+        endpoint_value!(Method::Patch, id, path)
     }
 
     /// Defines a `DELETE` endpoint.
     ///
     /// See [`Endpoint::get`] for the arguments.
     pub const fn delete(id: &'static str, path: &'static str) -> Self {
-        Self::new(Method::Delete, id, path)
+        endpoint_value!(Method::Delete, id, path)
     }
 
     /// Defines a `HEAD` endpoint.
@@ -280,30 +299,14 @@ where
     /// takes precedence over the implicit one a `GET` endpoint on the same
     /// path provides. It can't take a payload.
     pub const fn head(id: &'static str, path: &'static str) -> Self {
-        Self::new(Method::Head, id, path)
+        endpoint_value!(Method::Head, id, path)
     }
 
     /// Defines an `OPTIONS` endpoint.
     ///
     /// See [`Endpoint::get`] for the arguments. It can't take a payload.
     pub const fn options(id: &'static str, path: &'static str) -> Self {
-        Self::new(Method::Options, id, path)
-    }
-
-    const fn new(method: Method, id: &'static str, path: &'static str) -> Self {
-        Self {
-            method,
-            id,
-            path,
-            prefix: None,
-            annotations: Annotations::EMPTY,
-            payload: PayloadOptions::EMPTY,
-            responses: Out::EMPTY,
-            errors: Err::EMPTY,
-            decode_error: None,
-            uninterruptible: false,
-            _marker: PhantomData,
-        }
+        endpoint_value!(Method::Options, id, path)
     }
 
     /// Makes the handler run to completion when the client disconnects.
@@ -414,7 +417,17 @@ where
     /// ```
     #[must_use]
     pub const fn annotate(mut self, annotation: Annotation) -> Self {
-        self.annotations = self.annotations.push(annotation);
+        let mut annotations = match self.annotations {
+            Some(annotations) => annotations,
+            None => Annotations::EMPTY,
+        };
+        assert!(
+            annotations.len < crate::annotation::CAPACITY,
+            "an item can carry at most 16 annotations"
+        );
+        annotations.items[annotations.len] = Some(annotation);
+        annotations.len += 1;
+        self.annotations = Some(annotations);
         self
     }
 
@@ -457,7 +470,7 @@ where
     /// ```
     #[must_use]
     pub const fn responses(mut self, responses: Out) -> Self {
-        self.responses = responses;
+        self.responses = Some(responses);
         self
     }
 
@@ -484,7 +497,7 @@ where
     /// ```
     #[must_use]
     pub const fn errors(mut self, errors: Err) -> Self {
-        self.errors = errors;
+        self.errors = Some(errors);
         self
     }
 }
@@ -540,7 +553,7 @@ where
     /// ```
     #[must_use]
     pub const fn payload(mut self, payload: Payload<In::Payload>) -> Self {
-        self.payload = payload.options();
+        self.payload = Some(payload.options());
         self
     }
 }
@@ -813,7 +826,7 @@ where
         F: Fn(Request<HIn, HP>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
     {
-        let input = HIn::metadata(self.payload);
+        let input = HIn::metadata(self.payload.unwrap_or(PayloadOptions::EMPTY));
         let decode = DecodePlan::new(&input);
         let raw = input.raw();
         let has_payload = input.payload().is_some();
@@ -904,7 +917,7 @@ where
     {
         let mut supplied = Vec::new();
         layers.into_list().erase(&mut supplied);
-        let input = HIn::metadata(self.payload);
+        let input = HIn::metadata(self.payload.unwrap_or(PayloadOptions::EMPTY));
         let decode = DecodePlan::new(&input);
         let raw = input.raw();
         let has_payload = input.payload().is_some();
@@ -940,14 +953,15 @@ where
         let mut slots = Vec::new();
         G::slots(&mut slots);
         supply(&mut slots, Level::Endpoint, own);
-        let handler = make(self.responses.metas(), self.merged_error_values().metas());
+        let responses = self.responses.unwrap_or(Out::EMPTY);
+        let handler = make(responses.metas(), self.merged_error_values().metas());
         G::wrap(ErasedEndpoint::new(
             self.method,
             self.id,
             path.clone(),
             path,
             invalid_prefix,
-            self.annotations,
+            self.annotations.unwrap_or(Annotations::EMPTY),
             handler,
             self.decode_error,
             self.uninterruptible,
@@ -971,15 +985,18 @@ impl<In, Out, Err, G> Endpoint<In, Out, Err, G> {
 
     /// The payload options set with [`Endpoint::payload`].
     pub(crate) const fn payload_options(&self) -> PayloadOptions {
-        self.payload
+        match self.payload {
+            Some(payload) => payload,
+            None => PayloadOptions::EMPTY,
+        }
     }
 
     /// The success declarations, with their annotations.
     pub(crate) fn response_values(&self) -> Out
     where
-        Out: Copy,
+        Out: ResponseSet,
     {
-        self.responses
+        self.responses.unwrap_or(Out::EMPTY)
     }
 }
 
@@ -1003,7 +1020,7 @@ impl<In, Out, Err, G: Stack> Endpoint<In, Out, Err, G> {
     where
         Err: ResponseSet,
     {
-        G::with_errors(self.errors)
+        G::with_errors(self.errors.unwrap_or(Err::EMPTY))
     }
 }
 
@@ -1022,8 +1039,8 @@ impl<In, Out, Err, G> fmt::Debug for Endpoint<In, Out, Err, G> {
             .field("id", &self.id)
             .field("path", &self.path)
             .field("prefix", &self.prefix)
-            .field("annotations", &self.annotations)
-            .field("payload", &self.payload)
+            .field("annotations", &self.annotations.unwrap_or(Annotations::EMPTY))
+            .field("payload", &self.payload_options())
             .field("decode_error", &self.decode_error)
             .field("uninterruptible", &self.uninterruptible)
             .finish_non_exhaustive()

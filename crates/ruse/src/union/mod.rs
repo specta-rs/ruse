@@ -124,6 +124,24 @@ pub trait ResponseSet: Copy + 'static {
 
     /// The runtime metadata of each declaration, in declaration order.
     fn metas(&self) -> Vec<ResponseMeta>;
+
+    /// This set followed by `rest`; the unit set is the identity.
+    #[doc(hidden)]
+    /// This set followed by rest when this set is non-empty, otherwise rest.
+    #[doc(hidden)]
+    type WithRight<Rest: ResponseSet>: ResponseSet;
+
+    /// Appends rest after this set, skipping an empty set on either side.
+    #[doc(hidden)]
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest>;
+
+    /// left followed by this set, skipping an empty set on either side.
+    #[doc(hidden)]
+    type Joined<Left: ResponseSet>: ResponseSet;
+
+    /// Joins left before this set, skipping an empty set on either side.
+    #[doc(hidden)]
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left>;
 }
 
 impl ResponseSet for () {
@@ -131,6 +149,18 @@ impl ResponseSet for () {
 
     fn metas(&self) -> Vec<ResponseMeta> {
         Vec::new()
+    }
+
+    type WithRight<Rest: ResponseSet> = Rest;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Rest {
+        rest
+    }
+
+    type Joined<Left: ResponseSet> = Left;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Left {
+        left
     }
 }
 
@@ -146,6 +176,18 @@ where
 
     fn metas(&self) -> Vec<ResponseMeta> {
         vec![self.meta()]
+    }
+
+    type WithRight<Rest: ResponseSet> = Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
     }
 }
 

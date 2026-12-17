@@ -49,6 +49,18 @@ impl<A: ResponseSet, B: ResponseSet> ResponseSet for Merge<A, B> {
         metas.extend(self.1.metas());
         metas
     }
+
+    type WithRight<Rest: ResponseSet> = Merge<Self, Rest>;
+
+    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {
+        Merge(self, rest)
+    }
+
+    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;
+
+    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {
+        left.append(self)
+    }
 }
 
 #[diagnostic::do_not_recommend]
