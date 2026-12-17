@@ -318,6 +318,13 @@ impl<T, const N: usize> InlineArray<T, N> {
         unsafe { std::slice::from_raw_parts(self.data.as_ptr().cast(), self.len) }
     }
 
+    /// The initialized values, mutably.
+    #[inline]
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: the first `len` slots were initialized.
+        unsafe { std::slice::from_raw_parts_mut(self.data.as_mut_ptr().cast(), self.len) }
+    }
+
     /// Takes all values out as a vector, leaving the array empty.
     #[inline]
     pub fn take(&mut self) -> Vec<T> {

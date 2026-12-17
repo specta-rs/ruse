@@ -565,6 +565,9 @@ pub trait InputType {
     /// The payload declaration.
     type Payload: PayloadPart;
 
+    /// Whether the input declares no path, query or headers part at all.
+    const EMPTY: bool = false;
+
     /// The runtime metadata of every part, with the payload's options.
     fn metadata(payload: PayloadOptions) -> InputMeta;
 

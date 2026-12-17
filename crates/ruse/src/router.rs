@@ -742,7 +742,8 @@ impl Router {
     /// assert_eq!(router.handle(get("/nope")).await.status(), StatusCode::NOT_FOUND);
     /// # }
     /// ```
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::too_many_lines)]
     pub async fn handle<B>(&self, request: HttpRequest<B>) -> HttpResponse<Body>
     where
         B: http_body::Body<Data = Bytes> + Send + 'static,
@@ -767,6 +768,42 @@ impl Router {
                     .is_uninterruptible()
                     .then(|| parts.extensions.get::<Spawner>().cloned())
                     .flatten();
+                let decode_errors = DecodeErrors::new(routes.decode_error(index));
+                if !endpoint.has_middleware() {
+                    let body = if endpoint.has_payload() {
+                        Some(Body::new(body))
+                    } else {
+                        drop(body);
+                        None
+                    };
+                    let mut parts = Some(parts);
+                    if endpoint.layers().is_empty() {
+                        let response =
+                            endpoint.call_parts(&mut parts, params, body, decode_errors, true);
+                        let response = if endpoint.is_uninterruptible() && spawner.is_some() {
+                            detach(response.into_boxed(), spawner).await
+                        } else {
+                            response.await
+                        };
+                        return for_head(response, method);
+                    }
+                    // Only a layered request pays for the metadata copy.
+                    let metadata = ServerRequest::new(parts.as_ref().expect("parts are present"));
+                    let response = layer::wrap(
+                        endpoint.layers(),
+                        Some(endpoint),
+                        &metadata,
+                        endpoint
+                            .call_parts(&mut parts, params, body, decode_errors, false)
+                            .into_boxed(),
+                    );
+                    let response = if endpoint.is_uninterruptible() && spawner.is_some() {
+                        detach(response, spawner).await
+                    } else {
+                        response.await
+                    };
+                    return for_head(response, method);
+                }
                 let body = if endpoint.has_payload() {
                     Body::new(body)
                 } else {
@@ -778,7 +815,6 @@ impl Router {
                     parts,
                     body,
                 };
-                let decode_errors = DecodeErrors::new(routes.decode_error(index));
                 if endpoint.layers().is_empty() {
                     let response = endpoint.call(raw, decode_errors);
                     let response = if endpoint.is_uninterruptible() && spawner.is_some() {
@@ -1033,10 +1069,10 @@ struct PathSegments<'a> {
 }
 
 impl<'a> PathSegments<'a> {
-    #[inline]
+    #[inline(always)]
     fn new(path: &'a str) -> Self {
         Self {
-            rest: path.trim_start_matches('/'),
+            rest: path.strip_prefix('/').unwrap_or(path),
             done: false,
         }
     }
@@ -1183,10 +1219,32 @@ impl AllowedMethods {
     }
 }
 
+/// The `Allow` methods of the entries matching a path, in endpoint order.
+fn allowed_from<'a>(
+    entries: impl Iterator<Item = &'a RouteEntry>,
+    method: Option<Method>,
+) -> AllowedMethods {
+    let mut allowed = AllowedMethods::default();
+    for entry in entries {
+        let endpoint_method = entry.method;
+        if Some(endpoint_method) == method {
+            continue;
+        }
+        if method == Some(Method::Head) && endpoint_method == Method::Get {
+            // A HEAD request would have matched the implicit GET already.
+        } else {
+            allowed.push(endpoint_method);
+        }
+        if endpoint_method == Method::Get {
+            allowed.push(Method::Head);
+        }
+    }
+    allowed
+}
+
 /// Endpoint indices matched by a path, kept inline for the common case.
 struct MatchedIndices {
-    inline: [RouteEntry; 8],
-    len: usize,
+    inline: ruse_inline::InlineArray<RouteEntry, 8>,
     overflow: Option<Vec<RouteEntry>>,
 }
 
@@ -1194,11 +1252,7 @@ impl MatchedIndices {
     #[inline]
     fn new() -> Self {
         Self {
-            inline: [RouteEntry {
-                endpoint: 0,
-                method: Method::Get,
-            }; 8],
-            len: 0,
+            inline: ruse_inline::InlineArray::new(),
             overflow: None,
         }
     }
@@ -1206,12 +1260,11 @@ impl MatchedIndices {
     fn push(&mut self, entry: RouteEntry) {
         if let Some(overflow) = &mut self.overflow {
             overflow.push(entry);
-        } else if self.len < self.inline.len() {
-            self.inline[self.len] = entry;
-            self.len += 1;
-        } else {
-            let mut overflow = Vec::with_capacity(self.inline.len() * 2);
-            overflow.extend_from_slice(&self.inline);
+            return;
+        }
+        if let Err(entry) = self.inline.push(entry) {
+            let mut overflow = self.inline.take();
+            overflow.reserve(8);
             overflow.push(entry);
             self.overflow = Some(overflow);
         }
@@ -1226,14 +1279,14 @@ impl MatchedIndices {
     fn as_slice(&self) -> &[RouteEntry] {
         match &self.overflow {
             Some(overflow) => overflow,
-            None => &self.inline[..self.len],
+            None => self.inline.as_slice(),
         }
     }
 
     fn as_mut_slice(&mut self) -> &mut [RouteEntry] {
         match &mut self.overflow {
             Some(overflow) => overflow,
-            None => &mut self.inline[..self.len],
+            None => self.inline.as_mut_slice(),
         }
     }
 }
@@ -1357,7 +1410,10 @@ impl RouteTable {
 
         if method.is_some() {
             let mut path_matched = false;
-            if let Some((endpoint, ranges)) = self.walk_find_fast(method, path, &mut path_matched) {
+            let mut leaf = None;
+            if let Some((endpoint, ranges)) =
+                self.walk_find_fast(method, path, &mut path_matched, &mut leaf)
+            {
                 return RouteOutcome::Matched {
                     endpoint,
                     params: self.path_params(endpoint, ranges, path),
@@ -1365,6 +1421,13 @@ impl RouteTable {
             }
             if !path_matched {
                 return RouteOutcome::NotFound;
+            }
+            // The fast walk follows one path through the trie, so when it
+            // reaches a leaf with no matching method those are all the
+            // endpoints that match the path.
+            if let Some(node) = leaf {
+                let allowed = allowed_from(self.nodes[node].routes.iter(), method);
+                return RouteOutcome::MethodNotAllowed(allowed);
             }
         }
         let allowed = self.allowed(method, path);
@@ -1453,6 +1516,7 @@ impl RouteTable {
         method: Option<Method>,
         path: &str,
         path_matched: &mut bool,
+        leaf: &mut Option<usize>,
     ) -> Option<(usize, Option<ParamRanges>)> {
         let mut node = 0;
         let mut raw: Option<ParamRanges> = None;
@@ -1464,11 +1528,17 @@ impl RouteTable {
                 return self.walk_find(node, path, &mut segments, &mut raw, method, path_matched);
             }
             let Some(segment) = segments.next() else {
-                for route in &self.nodes[node].routes {
+                let routes = &self.nodes[node].routes;
+                if !routes.is_empty() {
                     *path_matched = true;
+                }
+                for route in routes {
                     if Some(route.method) == method {
                         return Some((route.endpoint, raw));
                     }
+                }
+                if !routes.is_empty() {
+                    *leaf = Some(node);
                 }
                 return None;
             };
@@ -1609,22 +1679,7 @@ impl RouteTable {
         matched
             .as_mut_slice()
             .sort_unstable_by_key(|entry| entry.endpoint);
-        let mut allowed = AllowedMethods::default();
-        for entry in matched.as_slice() {
-            let endpoint_method = entry.method;
-            if Some(endpoint_method) == method {
-                continue;
-            }
-            if method == Some(Method::Head) && endpoint_method == Method::Get {
-                // A HEAD request would have matched the implicit GET already.
-            } else {
-                allowed.push(endpoint_method);
-            }
-            if endpoint_method == Method::Get {
-                allowed.push(Method::Head);
-            }
-        }
-        allowed
+        allowed_from(matched.as_slice().iter(), method)
     }
 
     #[inline]

@@ -311,7 +311,7 @@ impl Body {
     #[inline]
     pub fn collect(self) -> impl Future<Output = Result<Bytes, BoxError>> + Send {
         match self.0 {
-            Kind::Full(bytes) => CollectFuture::Ready(Some(Ok(bytes.unwrap_or_default()))),
+            Kind::Full(bytes) => CollectFuture::Full(Some(bytes.unwrap_or_default())),
             _ => CollectFuture::Pending(Box::pin(async move {
                 self.collect_limited(None)
                     .await
@@ -425,7 +425,7 @@ impl Body {
 }
 
 enum CollectFuture {
-    Ready(Option<Result<Bytes, BoxError>>),
+    Full(Option<Bytes>),
     Pending(Pin<Box<dyn Future<Output = Result<Bytes, BoxError>> + Send>>),
 }
 
@@ -435,8 +435,8 @@ impl Future for CollectFuture {
     #[inline]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         match self.get_mut() {
-            Self::Ready(result) => {
-                Poll::Ready(result.take().expect("polled a completed collect future"))
+            Self::Full(bytes) => {
+                Poll::Ready(Ok(bytes.take().expect("polled a completed collect future")))
             }
             Self::Pending(future) => future.as_mut().poll(cx),
         }

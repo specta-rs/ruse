@@ -83,13 +83,18 @@ pub(crate) fn from_query_with<T: DeserializeOwned>(
     loop {
         let mut end = start;
         let mut equals = None;
-        let mut decode = false;
+        let mut decode_name = false;
+        let mut decode_value = false;
         while end < bytes.len() && bytes[end] != b'&' {
             let byte = bytes[end];
             if byte == b'=' && equals.is_none() {
                 equals = Some(end);
             } else if byte == b'%' || byte == b'+' {
-                decode = true;
+                if equals.is_some() {
+                    decode_value = true;
+                } else {
+                    decode_name = true;
+                }
             }
             end += 1;
         }
@@ -101,10 +106,14 @@ pub(crate) fn from_query_with<T: DeserializeOwned>(
             } else {
                 ""
             };
-            let entry = if decode {
-                (form_decode_cow(name), form_decode_cow(value))
-            } else {
-                (Cow::Borrowed(name), Cow::Borrowed(value))
+            let entry = match (decode_name, decode_value) {
+                (false, false) => (Cow::Borrowed(name), Cow::Borrowed(value)),
+                (true, false) => (Cow::Owned(percent_decode(name, true)), Cow::Borrowed(value)),
+                (false, true) => (Cow::Borrowed(name), Cow::Owned(percent_decode(value, true))),
+                (true, true) => (
+                    Cow::Owned(percent_decode(name, true)),
+                    Cow::Owned(percent_decode(value, true)),
+                ),
             };
             if let Some(pairs) = &mut overflow {
                 pairs.push(entry);
@@ -287,18 +296,6 @@ pub(crate) fn cookie_decode(value: &str) -> String {
 #[inline(always)]
 fn form_decode(value: &str) -> String {
     percent_decode(value, true)
-}
-
-#[inline(always)]
-fn form_decode_cow(value: &str) -> Cow<'_, str> {
-    if !value
-        .as_bytes()
-        .iter()
-        .any(|&byte| byte == b'%' || byte == b'+')
-    {
-        return Cow::Borrowed(value);
-    }
-    Cow::Owned(percent_decode(value, true))
 }
 
 #[inline(always)]

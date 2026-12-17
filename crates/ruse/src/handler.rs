@@ -498,7 +498,7 @@ impl ErasedEndpoint {
     }
 
     /// Decodes a request, calls the handler and encodes the result.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn call(
         &self,
         request: Incoming,
@@ -506,11 +506,7 @@ impl ErasedEndpoint {
     ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
         if self.middleware.is_empty() {
             let handler = self.handler.clone();
-            return if self.layers.is_empty() {
-                handler.call_eager(request, decode_errors, Context::new())
-            } else {
-                handler.call(request, decode_errors, Context::new())
-            };
+            return handler.call(request, decode_errors, Context::new());
         }
         // Validation reports a missing layer; an unvalidated router still
         // answers rather than panicking.
@@ -531,6 +527,22 @@ impl ErasedEndpoint {
             decode_errors,
         }
         .run(request, Context::new())
+    }
+
+    /// Decodes a request for an endpoint without middleware in place and
+    /// encodes the response.
+    #[inline(always)]
+    pub(crate) fn call_parts(
+        &self,
+        parts: &mut Option<http::request::Parts>,
+        path_params: PathParams,
+        body: Option<Body>,
+        decode_errors: DecodeErrors,
+        eager: bool,
+    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+        self.handler
+            .clone()
+            .call_parts(parts, path_params, body, decode_errors, eager)
     }
 
     /// Supplies the layers for this endpoint's middleware declared at
@@ -821,6 +833,13 @@ fn decode_parts<In: InputType>(
     path_params: &PathParams,
     parts: &http::request::Parts,
 ) -> Result<DecodedParts<In>, DecodeError> {
+    if In::EMPTY {
+        return Ok((
+            In::empty_path().expect("an empty input has a path value"),
+            In::empty_query().expect("an empty input has a query value"),
+            In::empty_headers().expect("an empty input has a headers value"),
+        ));
+    }
     let path = if input.path_ref().is_none()
         && let Some(empty) = In::empty_path()
     {
@@ -973,20 +992,17 @@ async fn decode_request<In: InputType, P: Send + 'static>(
     })
 }
 
-/// Decodes a request whose payload body is already buffered, without awaiting.
+/// Decodes the parts and a buffered payload from owned request fields.
 #[inline(always)]
-fn decode_request_buffered<In: InputType, P: Send + 'static>(
+fn build_buffered_request<In: InputType, P: Send + 'static>(
     input: &InputMeta,
     plan: &DecodePlan,
-    incoming: Incoming,
+    path_params: &PathParams,
+    parts: http::request::Parts,
+    body: &mut Body,
     decode_errors: &DecodeErrors,
     provided: P,
 ) -> Result<Request<In, P>, HttpResponse<Body>> {
-    let Incoming {
-        path_params,
-        parts,
-        mut body,
-    } = incoming;
     let payload_meta = input.payload_ref();
     let (alternative, index) = match payload_meta {
         Some(payload) if !input.raw() => {
@@ -995,7 +1011,7 @@ fn decode_request_buffered<In: InputType, P: Send + 'static>(
         }
         Some(_) | None => (0, 0),
     };
-    let (path, query, headers) = decode_parts::<In>(input, plan, &path_params, &parts)
+    let (path, query, headers) = decode_parts::<In>(input, plan, path_params, &parts)
         .map_err(|error| decode_errors.response(&error))?;
     let cx = DecodeCx {
         alternative,
@@ -1007,7 +1023,7 @@ fn decode_request_buffered<In: InputType, P: Send + 'static>(
             .then(|| parts.headers.get(header::CONTENT_TYPE).cloned())
             .flatten(),
     };
-    let payload = match In::Payload::decode_buffered(&mut body, cx) {
+    let payload = match In::Payload::decode_buffered(body, cx) {
         Some(Ok(payload)) => payload,
         Some(Err(PayloadError::TooLarge)) => {
             return Err(status_response(StatusCode::PAYLOAD_TOO_LARGE));
@@ -1033,21 +1049,17 @@ fn decode_request_buffered<In: InputType, P: Send + 'static>(
     })
 }
 
-/// Decodes the request for an endpoint with no payload, without awaiting.
+/// Decodes the parts of an endpoint with no payload from owned fields.
 #[inline(always)]
-fn decode_request_without_payload<In: InputType, P: Send + 'static>(
+fn build_no_payload_request<In: InputType, P: Send + 'static>(
     input: &InputMeta,
     plan: &DecodePlan,
-    incoming: Incoming,
+    path_params: &PathParams,
+    parts: http::request::Parts,
     decode_errors: &DecodeErrors,
     provided: P,
 ) -> Result<Request<In, P>, HttpResponse<Body>> {
-    let Incoming {
-        path_params,
-        parts,
-        body: _,
-    } = incoming;
-    let (path, query, headers) = decode_parts::<In>(input, plan, &path_params, &parts)
+    let (path, query, headers) = decode_parts::<In>(input, plan, path_params, &parts)
         .map_err(|error| decode_errors.response(&error))?;
     let payload = In::Payload::no_payload().expect("a no-payload input has a payload value");
     Ok(Request {
@@ -1105,10 +1117,18 @@ pub(crate) struct Negotiation {
 impl Negotiation {
     #[inline]
     pub(crate) fn of(request: &Incoming, needs: NegotiationNeeds) -> Option<Box<Self>> {
+        Self::of_parts(&request.parts, needs)
+    }
+
+    #[inline]
+    pub(crate) fn of_parts(
+        parts: &http::request::Parts,
+        needs: NegotiationNeeds,
+    ) -> Option<Box<Self>> {
         if !needs.accept && !needs.upgrade && !needs.timer {
             return None;
         }
-        let headers = &request.parts.headers;
+        let headers = &parts.headers;
         Some(Box::new(Self {
             accept: needs
                 .accept
@@ -1121,7 +1141,7 @@ impl Negotiation {
                 .flatten(),
             timer: needs
                 .timer
-                .then(|| request.parts.extensions.get::<Timer>().cloned())
+                .then(|| parts.extensions.get::<Timer>().cloned())
                 .flatten(),
         }))
     }
@@ -1231,6 +1251,21 @@ fn build_response(meta: &ResponseMeta, has_body: bool, encoding: Encoding) -> Ht
         body,
         upgrade,
     } = encoding;
+    // The common response has no typed headers, no fixed headers and at most
+    // the body's content type.
+    if headers.is_none() && meta.static_headers.len() == 0 {
+        let mut response = HttpResponse::new(if has_body { body } else { Body::empty() });
+        *response.status_mut() = meta.status;
+        if has_body && let Some(content_type) = content_type {
+            let mut map = HeaderMap::with_capacity(1);
+            map.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+            *response.headers_mut() = map;
+        }
+        if let Some(upgrade) = upgrade {
+            response.extensions_mut().insert(*upgrade);
+        }
+        return response;
+    }
     let headers = headers.map(|headers| *headers).unwrap_or_default();
     let content_type = if has_body {
         content_type.filter(|_| {
@@ -1248,29 +1283,21 @@ fn build_response(meta: &ResponseMeta, has_body: bool, encoding: Encoding) -> Ht
     } else {
         HeaderMap::new()
     };
-    if let Some(content_type) = content_type
-        && capacity == 1
-        && meta.static_headers.len() == 0
-        && headers.is_empty()
-    {
-        map.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    } else {
-        for (name, value) in meta.static_headers.iter() {
-            if let (Ok(name), Ok(value)) = (
-                HeaderName::from_bytes(name.as_bytes()),
-                HeaderValue::from_str(value),
-            ) {
-                map.append(name, value);
-            }
-        }
-        for (name, value) in headers {
+    for (name, value) in meta.static_headers.iter() {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
             map.append(name, value);
         }
-        if let Some(content_type) = content_type
-            && !map.contains_key(header::CONTENT_TYPE)
-        {
-            map.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-        }
+    }
+    for (name, value) in headers {
+        map.append(name, value);
+    }
+    if let Some(content_type) = content_type
+        && !map.contains_key(header::CONTENT_TYPE)
+    {
+        map.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     }
     let mut response = HttpResponse::new(if has_body { body } else { Body::empty() });
     *response.status_mut() = meta.status;
@@ -1298,16 +1325,17 @@ pub(crate) trait ErasedHandler: Send + Sync + 'static {
         cx: Context,
     ) -> ruse_inline::InlineFuture<HttpResponse<Body>>;
 
-    /// Like [`call`](Self::call), creating the handler future eagerly when
-    /// the caller always polls the result right away.
-    fn call_eager(
+    /// Like [`call`](Self::call) for an endpoint without middleware, taking
+    /// the request's parts in place so they aren't moved through an
+    /// intermediate value.
+    fn call_parts(
         self: Arc<Self>,
-        request: Incoming,
+        parts: &mut Option<http::request::Parts>,
+        path_params: PathParams,
+        body: Option<Body>,
         decode_errors: DecodeErrors,
-        cx: Context,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
-        self.call(request, decode_errors, cx)
-    }
+        eager: bool,
+    ) -> ruse_inline::InlineFuture<HttpResponse<Body>>;
 }
 
 #[allow(clippy::large_types_passed_by_value)]
@@ -1352,13 +1380,30 @@ where
         HandlerAdapter::call_impl(self, request, decode_errors, cx, false)
     }
 
-    fn call_eager(
+    #[inline(always)]
+    fn call_parts(
         self: Arc<Self>,
-        request: Incoming,
+        parts: &mut Option<http::request::Parts>,
+        path_params: PathParams,
+        body: Option<Body>,
         decode_errors: DecodeErrors,
-        cx: Context,
+        eager: bool,
     ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
-        HandlerAdapter::call_impl(self, request, decode_errors, cx, true)
+        if let Some(provided) = P::none() {
+            self.call_parts_with(parts, path_params, body, decode_errors, provided, eager)
+        } else {
+            let cx = Context::new();
+            let incoming = Incoming {
+                path_params,
+                parts: parts.take().expect("the request parts are present"),
+                body: body.unwrap_or_else(Body::empty),
+            };
+            if eager {
+                HandlerAdapter::call_impl(self, incoming, decode_errors, cx, true)
+            } else {
+                HandlerAdapter::call_impl(self, incoming, decode_errors, cx, false)
+            }
+        }
     }
 }
 
@@ -1373,6 +1418,7 @@ where
 {
     /// Finishes a decoded request eagerly, avoiding an extra async state when
     /// the handler future completes right away.
+    #[inline]
     fn finish_eager(
         self: Arc<Self>,
         future: Fut,
@@ -1406,18 +1452,65 @@ where
         mut cx: Context,
         eager: bool,
     ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
-        if In::Payload::NO_PAYLOAD {
-            let negotiation = Negotiation::of(&request, self.needs);
+        let provided = if let Some(provided) = P::none() {
+            provided
+        } else {
             let Some(provided) = P::take(&mut cx) else {
                 return ruse_inline::InlineFuture::new(std::future::ready(status_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                 )));
             };
-            drop(cx);
-            let request = match decode_request_without_payload::<In, P>(
+            provided
+        };
+        drop(cx);
+        self.call_impl_with(request, decode_errors, provided, eager)
+    }
+
+    /// Runs the user handler on a decoded request and encodes its result.
+    #[inline(always)]
+    fn run_handler(
+        self: Arc<Self>,
+        request: Request<In, P>,
+        negotiation: Option<Box<Negotiation>>,
+        eager: bool,
+    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+        if eager {
+            let future = (self.handler)(request);
+            return self.finish_eager(future, negotiation);
+        }
+        ruse_inline::InlineFuture::new(async move {
+            let result = (self.handler)(request).await;
+            encode_outcome(
+                &self.responses,
+                &self.errors,
+                result,
+                negotiation.as_deref(),
+            )
+        })
+    }
+
+    #[inline(always)]
+    fn call_parts_with(
+        self: Arc<Self>,
+        parts: &mut Option<http::request::Parts>,
+        path_params: PathParams,
+        body: Option<Body>,
+        decode_errors: DecodeErrors,
+        provided: P,
+        eager: bool,
+    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+        if In::Payload::NO_PAYLOAD {
+            let negotiation = Negotiation::of_parts(
+                parts.as_ref().expect("the request parts are present"),
+                self.needs,
+            );
+            drop(body);
+            let parts = parts.take().expect("the request parts are present");
+            let request = match build_no_payload_request::<In, P>(
                 &self.input,
                 &self.decode,
-                request,
+                &path_params,
+                parts,
                 &decode_errors,
                 provided,
             ) {
@@ -1426,32 +1519,82 @@ where
                     return ruse_inline::InlineFuture::new(std::future::ready(response));
                 }
             };
-            if eager {
-                let future = (self.handler)(request);
-                return self.finish_eager(future, negotiation);
-            }
-            return ruse_inline::InlineFuture::new(async move {
-                let result = (self.handler)(request).await;
-                encode_outcome(
-                    &self.responses,
-                    &self.errors,
-                    result,
-                    negotiation.as_deref(),
-                )
-            });
+            return self.run_handler(request, negotiation, eager);
+        }
+        if In::Payload::BUFFERED && body.as_ref().is_some_and(Body::is_full) {
+            let negotiation = Negotiation::of_parts(
+                parts.as_ref().expect("the request parts are present"),
+                self.needs,
+            );
+            let mut body = body.expect("a buffered payload has a body");
+            let parts = parts.take().expect("the request parts are present");
+            let request = match build_buffered_request::<In, P>(
+                &self.input,
+                &self.decode,
+                &path_params,
+                parts,
+                &mut body,
+                &decode_errors,
+                provided,
+            ) {
+                Ok(request) => request,
+                Err(response) => {
+                    return ruse_inline::InlineFuture::new(std::future::ready(response));
+                }
+            };
+            return self.run_handler(request, negotiation, eager);
+        }
+        let incoming = Incoming {
+            path_params,
+            parts: parts.take().expect("the request parts are present"),
+            body: body.unwrap_or_else(Body::empty),
+        };
+        self.call_impl_with(incoming, decode_errors, provided, eager)
+    }
+
+    #[inline(always)]
+    fn call_impl_with(
+        self: Arc<Self>,
+        request: Incoming,
+        decode_errors: DecodeErrors,
+        provided: P,
+        eager: bool,
+    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+        if In::Payload::NO_PAYLOAD {
+            let negotiation = Negotiation::of(&request, self.needs);
+            let Incoming {
+                path_params,
+                parts,
+                body: _,
+            } = request;
+            let request = match build_no_payload_request::<In, P>(
+                &self.input,
+                &self.decode,
+                &path_params,
+                parts,
+                &decode_errors,
+                provided,
+            ) {
+                Ok(request) => request,
+                Err(response) => {
+                    return ruse_inline::InlineFuture::new(std::future::ready(response));
+                }
+            };
+            return self.run_handler(request, negotiation, eager);
         }
         if In::Payload::BUFFERED && request.body.is_full() {
             let negotiation = Negotiation::of(&request, self.needs);
-            let Some(provided) = P::take(&mut cx) else {
-                return ruse_inline::InlineFuture::new(std::future::ready(status_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                )));
-            };
-            drop(cx);
-            let request = match decode_request_buffered::<In, P>(
+            let Incoming {
+                path_params,
+                parts,
+                mut body,
+            } = request;
+            let request = match build_buffered_request::<In, P>(
                 &self.input,
                 &self.decode,
-                request,
+                &path_params,
+                parts,
+                &mut body,
                 &decode_errors,
                 provided,
             ) {
@@ -1460,29 +1603,13 @@ where
                     return ruse_inline::InlineFuture::new(std::future::ready(response));
                 }
             };
-            if eager {
-                let future = (self.handler)(request);
-                return self.finish_eager(future, negotiation);
-            }
-            return ruse_inline::InlineFuture::new(async move {
-                let result = (self.handler)(request).await;
-                encode_outcome(
-                    &self.responses,
-                    &self.errors,
-                    result,
-                    negotiation.as_deref(),
-                )
-            });
+            return self.run_handler(request, negotiation, eager);
         }
         ruse_inline::InlineFuture::new(async move {
             let negotiation = Negotiation::of(&request, self.needs);
             // The endpoint's stack provides every value `P` names: `handle`
             // checks the stack and every layer has to call `Next::run` with
             // what it provides.
-            let Some(provided) = P::take(&mut cx) else {
-                return status_response(StatusCode::INTERNAL_SERVER_ERROR);
-            };
-            drop(cx);
             let request = match decode_request::<In, P>(
                 &self.input,
                 &self.decode,

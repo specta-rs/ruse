@@ -530,6 +530,10 @@ where
     type Headers = <I::Headers as Slot<()>>::Type;
     type Payload = <I::Payload as Slot<NoPayload>>::Type;
 
+    const EMPTY: bool = !<I::Path as Slot<()>>::DECLARED
+        && !<I::Query as Slot<()>>::DECLARED
+        && !<I::Headers as Slot<()>>::DECLARED;
+
     fn metadata(payload: PayloadOptions) -> InputMeta {
         InputMeta {
             path: <I::Path as Slot<()>>::DECLARED.then(Schema::of::<Self::Path>),

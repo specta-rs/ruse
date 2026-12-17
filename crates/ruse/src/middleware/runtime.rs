@@ -101,10 +101,20 @@ impl<H: Send + Sync + 'static, T: ProvideValues> ProvideValues for Cons<H, T> {
 pub trait TakeValues: Sized + Send + 'static {
     /// Takes every value, or `None` if one is missing.
     fn take(cx: &mut Context) -> Option<Self>;
+
+    /// The value when no middleware provides anything, if that's the
+    /// declaration's whole list.
+    fn none() -> Option<Self> {
+        None
+    }
 }
 
 impl TakeValues for Nil {
     fn take(_: &mut Context) -> Option<Self> {
+        Some(Nil)
+    }
+
+    fn none() -> Option<Self> {
         Some(Nil)
     }
 }

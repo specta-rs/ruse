@@ -34,7 +34,7 @@ mod pairs;
 
 use std::fmt;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use http::HeaderValue;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use specta::Type;
@@ -354,30 +354,59 @@ impl<T: DeserializeOwned> Decoder<T> for Json {
 
 /// Serializes `value` as JSON into a single buffer.
 ///
-/// The scratch buffer is reused per thread, and the response gets an
-/// exact-sized `Bytes` copy. A re-entrant call (from a `Serialize` impl that
-/// somehow encodes another response) falls back to its own buffer.
+/// Each thread keeps a tail of a slab buffer and splits completed slices off
+/// it, so a response's bytes are written in place instead of copied. A
+/// re-entrant call (from a `Serialize` impl that somehow encodes another
+/// response) falls back to its own buffer.
 pub(crate) fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<Bytes, BoxError> {
+    const SLAB: usize = 512;
     const MAX_RETAINED: usize = 16 * 1024;
     std::thread_local! {
-        static BUFFER: std::cell::RefCell<Vec<u8>> =
-            const { std::cell::RefCell::new(Vec::new()) };
+        static BUFFER: std::cell::RefCell<BytesMut> =
+            std::cell::RefCell::new(BytesMut::new());
     }
     BUFFER.with(|cell| {
         let Ok(mut buffer) = cell.try_borrow_mut() else {
-            let mut buffer = Vec::with_capacity(128);
-            serde_json::to_writer(&mut buffer, value)?;
-            return Ok(Bytes::copy_from_slice(&buffer));
+            let mut buffer = BytesMut::with_capacity(128);
+            serde_json::to_writer(Writer(&mut buffer), value)?;
+            return Ok(buffer.freeze());
         };
-        buffer.clear();
-        serde_json::to_writer(&mut *buffer, value)?;
-        let bytes = Bytes::copy_from_slice(&buffer);
+        if buffer.capacity() == 0 {
+            *buffer = BytesMut::with_capacity(SLAB);
+        }
+        if let Err(error) = serde_json::to_writer(Writer(&mut buffer), value) {
+            buffer.truncate(0);
+            return Err(error.into());
+        }
+        let written = buffer.len();
+        let bytes = buffer.split_to(written).freeze();
         if buffer.capacity() > MAX_RETAINED {
-            buffer.clear();
-            buffer.shrink_to_fit();
+            *buffer = BytesMut::with_capacity(SLAB);
         }
         Ok(bytes)
     })
+}
+
+/// Writes serialized bytes straight into a slab buffer.
+struct Writer<'a>(&'a mut BytesMut);
+
+impl std::io::Write for Writer<'_> {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    #[inline]
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// `application/x-www-form-urlencoded`.
