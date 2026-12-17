@@ -260,11 +260,7 @@ pub(crate) use runtime::{Level, Rest, Slot, supply};
 
 use std::marker::PhantomData;
 
-use crate::{
-    endpoint::EndpointTypes,
-    security::SchemeList,
-    union::{Merge, ResponseSet},
-};
+use crate::{endpoint::EndpointTypes, security::SchemeList, union::ResponseSet};
 
 use list::{AllUnique, Concat, Cons, Has, List, Nil, Remove, Subset, TypeList};
 
@@ -502,7 +498,8 @@ pub trait Middlewares: List {
     /// The responses the middleware can fail with, outermost first.
     type Errors: ResponseSet;
     /// The middleware's error declarations, with their annotations.
-    const ERRORS: Self::Errors;
+    #[doc(hidden)]
+    fn errors() -> Self::Errors;
 
     /// An endpoint's errors `Err` followed by the middleware's.
     ///
@@ -523,7 +520,8 @@ impl Middlewares for Nil {
     type Provides = Nil;
     type Secured = Nil;
     type Errors = ();
-    const ERRORS: Self::Errors = ();
+
+    fn errors() -> Self::Errors {}
     type WithErrors<Err: ResponseSet> = Err;
 
     fn with_errors<Err: ResponseSet>(errors: Err) -> Err {
@@ -542,12 +540,15 @@ where
 {
     type Provides = <<M::Provides as TypeList>::List as Concat<T::Provides>>::Output;
     type Secured = <M::Security as SchemeList>::Keep<M, T::Secured>;
-    type Errors = Merge<M::Errors, T::Errors>;
-    const ERRORS: Self::Errors = Merge(M::ERRORS, T::ERRORS);
-    type WithErrors<Err: ResponseSet> = Merge<Err, Self::Errors>;
+    type Errors = <T::Errors as ResponseSet>::Joined<M::Errors>;
+    type WithErrors<Err: ResponseSet> = <Self::Errors as ResponseSet>::Joined<Err>;
+
+    fn errors() -> Self::Errors {
+        T::errors().joined_with(M::ERRORS)
+    }
 
     fn with_errors<Err: ResponseSet>(errors: Err) -> Self::WithErrors<Err> {
-        Merge(errors, Self::ERRORS)
+        Self::errors().joined_with(errors)
     }
 
     #[allow(private_interfaces)]
@@ -1549,7 +1550,8 @@ impl<H, T, I, Is> UniqueProviders<Cons<I, Is>> for Cons<H, T>
 where
     Cons<H, T>: Remove<H, I>,
     T: UniqueProviders<Is>,
-{}
+{
+}
 
 /// Checks a middleware stack's requirements in order and that its provided
 /// types are unique.
@@ -1560,17 +1562,15 @@ where
     note = "each middleware's Requires must be provided outside it and no value may be provided twice"
 )]
 pub trait ValidStack<Outer, Idx> {}
-impl<Outer: List, Idx> ValidStack<Outer, Idx> for Nil
-where
-    Outer: UniqueProviders<Idx>,
-{}
+impl<Outer: List, Idx> ValidStack<Outer, Idx> for Nil where Outer: UniqueProviders<Idx> {}
 impl<Outer, M, T, I, Is> ValidStack<Outer, Cons<I, Is>> for Cons<M, T>
 where
     Outer: List + Subset<<M::Requires as TypeList>::List, I>,
     M: Middleware,
     Outer: Concat<<M::Provides as TypeList>::List>,
     T: ValidStack<<Outer as Concat<<M::Provides as TypeList>::List>>::Output, Is>,
-{}
+{
+}
 
 #[cfg(test)]
 mod tests {

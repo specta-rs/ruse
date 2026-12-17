@@ -88,7 +88,15 @@ fn generate() -> String {
             }
             out.push_str(&format!("self.{i}.meta()"));
         }
-        out.push_str("]\n    }\n}\n\n");
+        out.push_str("]\n    }\n\n");
+        out.push_str("    type WithRight<Rest: ResponseSet> = crate::union::Merge<Self, Rest>;\n\n");
+        out.push_str("    fn append<Rest: ResponseSet>(self, rest: Rest) -> Self::WithRight<Rest> {\n");
+        out.push_str("        crate::union::Merge(self, rest)\n");
+        out.push_str("    }\n\n");
+        out.push_str("    type Joined<Left: ResponseSet> = <Left as ResponseSet>::WithRight<Self>;\n\n");
+        out.push_str("    fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left> {\n");
+        out.push_str("        left.append(self)\n");
+        out.push_str("    }\n}\n\n");
 
         // The client decodes a response by status. Like `metas` this lives on
         // the tuple, so the status is compared against each declaration's

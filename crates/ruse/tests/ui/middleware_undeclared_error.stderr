@@ -6,7 +6,7 @@ error[E0277]: `Conflict` is not a declared response or error of this endpoint
    |                                      |
    |                                      required by a bound introduced by this call
    |
-   = help: the trait `Contains<Conflict, _>` is not implemented for `Merge<Response<Of, ruse::errors::NotFound>, Merge<Response<Of, Unauthorized>, ()>>`
+   = help: the trait `Contains<Conflict, _>` is not implemented for `Merge<Response<Of, ruse::errors::NotFound>, Response<Of, Unauthorized>>`
    = note: a response declared with headers takes `WithHeaders(body, headers)`
 note: required by a bound in `Errors::<L>::new`
   --> src/union/mod.rs
