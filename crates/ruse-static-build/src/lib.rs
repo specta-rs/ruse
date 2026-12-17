@@ -127,12 +127,12 @@ fn generate(directory: &Path, debug_assertions: bool) -> Result<Generated, Error
     source.push_str("#[allow(dead_code)]\n");
     writeln!(
         source,
-        "const __RUSE_STATIC_DISK_ROOT: &str = {:?};",
+        "pub(crate) const __RUSE_STATIC_DISK_ROOT: &str = {:?};",
         directory.to_string_lossy()
     )
     .expect("writing to a String cannot fail");
     source.push_str("#[allow(dead_code)]\n");
-    source.push_str("static __RUSE_STATIC_FILES: &[ruse_static::EmbeddedFile] = &[\n");
+    source.push_str("pub(crate) static __RUSE_STATIC_FILES: &[ruse_static::EmbeddedFile] = &[\n");
     for relative in files {
         let absolute = directory.join(&relative);
         writeln!(

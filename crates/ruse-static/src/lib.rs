@@ -28,14 +28,16 @@ pub use static_assets::{EmbeddedFile, StaticAssets};
 #[macro_export]
 macro_rules! bundled_assets {
     () => {{
-        include!(concat!(env!("OUT_DIR"), "/ruse-static-assets.rs"));
+        mod __ruse_static_assets {
+            include!(concat!(env!("OUT_DIR"), "/ruse-static-assets.rs"));
+        }
         #[cfg(debug_assertions)]
         {
-            $crate::StaticAssets::disk(__RUSE_STATIC_DISK_ROOT)
+            $crate::StaticAssets::disk(__ruse_static_assets::__RUSE_STATIC_DISK_ROOT)
         }
         #[cfg(not(debug_assertions))]
         {
-            $crate::StaticAssets::embedded(__RUSE_STATIC_FILES)
+            $crate::StaticAssets::embedded(__ruse_static_assets::__RUSE_STATIC_FILES)
         }
     }};
 }
