@@ -373,6 +373,7 @@ impl OAuthFlow {
     }
 
     /// Sets the refresh endpoint, often the token endpoint.
+    #[must_use]
     pub const fn refresh_url(mut self, url: &'static str) -> Self {
         self.refresh_url = Some(url);
         self
@@ -383,6 +384,7 @@ impl OAuthFlow {
     ///
     /// These are the scopes the flow offers. The scopes an endpoint requires
     /// come from its middleware's [`SCOPES`](crate::Middleware::SCOPES).
+    #[must_use]
     pub const fn scopes(mut self, scopes: &'static [(&'static str, &'static str)]) -> Self {
         self.scopes = scopes;
         self
@@ -421,6 +423,9 @@ impl OAuthFlows {
 
 /// How a scheme is sent, for `OpenAPI`: the `kind` of a [`SchemeMeta`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+// Every value lives in a `const` `Scheme::META`, so boxing the large OAuth
+// variant would only cost the `const` construction and save nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum SchemeKind {
     /// `Authorization: Bearer <token>`.
     Bearer {
