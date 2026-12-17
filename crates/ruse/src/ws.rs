@@ -533,6 +533,13 @@ fn select_protocol(
 
 /// Whether the request is a WebSocket opening handshake.
 pub(crate) fn is_handshake(headers: &HeaderMap) -> bool {
+    if !headers.contains_key(header::CONNECTION)
+        || !headers.contains_key(header::UPGRADE)
+        || !headers.contains_key(header::SEC_WEBSOCKET_VERSION)
+        || !headers.contains_key(header::SEC_WEBSOCKET_KEY)
+    {
+        return false;
+    }
     let has_token = |name, token: &str| {
         headers.get_all(name).iter().any(|value| {
             value.to_str().is_ok_and(|value| {

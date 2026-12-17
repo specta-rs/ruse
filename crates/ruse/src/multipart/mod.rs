@@ -204,6 +204,8 @@ where
 {
     type Value = T;
 
+    const NEEDS_CONTENT_TYPE: bool = true;
+
     fn meta(options: PayloadOptions) -> Option<PayloadMeta> {
         Some(payload_meta(<Self as Alternative>::BODY, &options))
     }
@@ -236,6 +238,8 @@ where
     T: Type + 'static,
 {
     type Value = Parts;
+
+    const NEEDS_CONTENT_TYPE: bool = true;
 
     fn meta(options: PayloadOptions) -> Option<PayloadMeta> {
         Some(payload_meta(<Self as Alternative>::BODY, &options))

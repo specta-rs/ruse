@@ -278,7 +278,31 @@ impl BodyMeta {
 
     /// The media type at `index` of [`BodyMeta::media`].
     pub(crate) fn media_at(self, index: usize) -> Option<MediaType> {
-        self.media().nth(index)
+        if index == 0 {
+            return self.first_media();
+        }
+        if self.content_type.is_some() {
+            self.media.get(index - 1).copied()
+        } else {
+            self.media.get(index).copied()
+        }
+    }
+
+    /// The first media type, without building the `media` iterator.
+    pub(crate) fn first_media(self) -> Option<MediaType> {
+        let format = self
+            .media
+            .first()
+            .map_or(Format::Binary, |media| media.format());
+        match self.content_type {
+            Some(content_type) => Some(MediaType::new(content_type, format)),
+            None => self.media.first().copied(),
+        }
+    }
+
+    /// The body's declared media types, ignoring a content type override.
+    pub(crate) fn declared_media(self) -> &'static [MediaType] {
+        self.media
     }
 
     /// Returns a copy that is sent or accepted as `content_type` only.
@@ -387,6 +411,11 @@ impl StaticHeaders {
             items,
             len: self.len + 1,
         }
+    }
+
+    /// How many fixed headers there are.
+    pub(crate) const fn len(&self) -> usize {
+        self.len
     }
 
     /// Iterates over the headers in insertion order.

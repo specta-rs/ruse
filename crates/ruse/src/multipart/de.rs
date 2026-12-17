@@ -164,7 +164,7 @@ impl<'de> MapAccess<'de> for FieldsMap {
 struct Values(Vec<Value>);
 
 impl Values {
-    fn text(self) -> Result<Strings, Error> {
+    fn text(self) -> Result<Strings<'static>, Error> {
         self.0
             .into_iter()
             .map(|value| match value {

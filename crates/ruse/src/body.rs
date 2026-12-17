@@ -357,6 +357,27 @@ impl Body {
         })
     }
 
+    /// Whether the body is already a single buffered chunk.
+    pub(crate) fn is_full(&self) -> bool {
+        matches!(self.0, Kind::Full(_))
+    }
+
+    /// Returns the bytes of a buffered body, or the body back otherwise.
+    pub(crate) fn try_into_full(self) -> Result<Bytes, Self> {
+        match self.0 {
+            Kind::Full(bytes) => Ok(bytes.unwrap_or_default()),
+            other => Err(Self(other)),
+        }
+    }
+
+    /// Takes the bytes out of a buffered body.
+    pub(crate) fn take_full(&mut self) -> Option<Bytes> {
+        match &mut self.0 {
+            Kind::Full(bytes) => Some(bytes.take().unwrap_or_default()),
+            _ => None,
+        }
+    }
+
     /// Limits the body to `limit` bytes; reading past it fails.
     pub(crate) fn limited(self, limit: u64) -> Self {
         if self.size_hint().upper().is_some_and(|upper| upper <= limit) {

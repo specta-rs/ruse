@@ -814,6 +814,7 @@ where
         let input = HIn::metadata(self.payload);
         let decode = DecodePlan::new(&input);
         let raw = input.raw();
+        let has_payload = input.payload().is_some();
         self.erase(
             |responses, errors| {
                 Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr> {
@@ -826,6 +827,7 @@ where
                 })
             },
             raw,
+            has_payload,
             &[],
         )
     }
@@ -901,6 +903,7 @@ where
         let input = HIn::metadata(self.payload);
         let decode = DecodePlan::new(&input);
         let raw = input.raw();
+        let has_payload = input.payload().is_some();
         self.erase(
             |responses, errors| {
                 Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr> {
@@ -913,6 +916,7 @@ where
                 })
             },
             raw,
+            has_payload,
             &supplied,
         )
     }
@@ -923,6 +927,7 @@ where
         self,
         make: impl FnOnce(Vec<ResponseMeta>, Vec<ResponseMeta>) -> Arc<dyn ErasedHandler>,
         raw: bool,
+        has_payload: bool,
         own: &[Supplied],
     ) -> <G::Group as Membership>::Handled {
         let (path, invalid_prefix) = self.resolved_path();
@@ -941,6 +946,7 @@ where
             self.decode_error,
             self.uninterruptible,
             raw,
+            has_payload,
             slots,
         ))
     }

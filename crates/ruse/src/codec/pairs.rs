@@ -3,10 +3,12 @@
 //! Path, query, header and form values arrive as strings and are decoded with
 //! serde through the deserializers here.
 
+use std::borrow::Cow;
+
 use http::HeaderMap;
 use serde::{
     Deserializer, Serialize,
-    de::{self, DeserializeOwned, MapAccess, SeqAccess, Visitor},
+    de::{self, DeserializeOwned, MapAccess, SeqAccess, Visitor, value::CowStrDeserializer},
 };
 use specta::{
     Type, Types,
@@ -34,7 +36,33 @@ pub(crate) fn from_pairs_with<T: DeserializeOwned>(
     pairs: Vec<(String, String)>,
     lists: &[String],
 ) -> Result<T, String> {
-    T::deserialize(Pairs::new(pairs, false, lists)).map_err(|error| error.to_string())
+    let mut entries = Entries::Empty;
+    for (name, value) in pairs {
+        push_pair(&mut entries, Cow::Owned(name), Cow::Owned(value));
+    }
+    T::deserialize(Pairs::new(entries, false, lists)).map_err(|error| error.to_string())
+}
+
+/// Decodes a request part from borrowed name/value pairs.
+pub(crate) fn from_pairs_iter<'a, T: DeserializeOwned>(
+    pairs: impl IntoIterator<Item = (Cow<'a, str>, Cow<'a, str>)>,
+    lists: &'a [String],
+) -> Result<T, String> {
+    let mut entries = Entries::Empty;
+    for (name, value) in pairs {
+        push_pair(&mut entries, name, value);
+    }
+    T::deserialize(Pairs::new(entries, false, lists)).map_err(|error| error.to_string())
+}
+
+/// Decodes a query string into `T`, borrowing names and values that need no
+/// percent decoding.
+pub(crate) fn from_query_with<T: DeserializeOwned>(
+    query: &str,
+    lists: &[String],
+) -> Result<T, String> {
+    let entries = query_entries(query);
+    T::deserialize(Pairs::new(entries, false, lists)).map_err(|error| error.to_string())
 }
 
 /// Decodes the request's typed headers from `T`'s own definition.
@@ -86,8 +114,8 @@ pub(crate) fn from_headers_with_fields<T: DeserializeOwned>(
     fields: Option<&[String]>,
     lists: &[String],
 ) -> Result<T, String> {
-    T::deserialize(Pairs::new(combined_headers(headers, fields)?, true, lists))
-        .map_err(|error| error.to_string())
+    let entries = header_entries(headers, fields)?;
+    T::deserialize(Pairs::new(entries, true, lists)).map_err(|error| error.to_string())
 }
 
 /// The header names a typed headers struct declares, in serde's wire form.
@@ -111,11 +139,11 @@ pub(crate) fn header_fields(schema: Schema) -> Option<Vec<String>> {
 /// struct declares; every other header is skipped before its value is read,
 /// so a header that isn't valid UTF-8 only fails when the declaration reads
 /// it.
-fn combined_headers(
-    headers: &HeaderMap,
+fn header_entries<'a>(
+    headers: &'a HeaderMap,
     fields: Option<&[String]>,
-) -> Result<Vec<(String, String)>, String> {
-    let mut pairs: Vec<(String, String)> = Vec::new();
+) -> Result<Entries<'a>, String> {
+    let mut entries = Entries::Empty;
     for (name, value) in headers {
         if fields.is_some_and(|fields| !fields.iter().any(|field| field == name.as_str())) {
             continue;
@@ -123,18 +151,13 @@ fn combined_headers(
         let value = value
             .to_str()
             .map_err(|_| format!("the `{}` header value is not valid UTF-8", name.as_str()))?;
-        match pairs
-            .iter_mut()
-            .find(|(existing, _)| existing == name.as_str())
-        {
-            Some((_, combined)) => {
-                combined.push_str(", ");
-                combined.push_str(value);
-            }
-            None => pairs.push((name.as_str().to_owned(), value.to_owned())),
-        }
+        push_header(
+            &mut entries,
+            Cow::Borrowed(name.as_str()),
+            Cow::Borrowed(value),
+        );
     }
-    Ok(pairs)
+    Ok(entries)
 }
 
 /// The fields of a flat struct, or `None` when `data_type` isn't one.
@@ -176,9 +199,21 @@ pub(crate) fn parse_query(query: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Decodes percent escapes in a path segment.
-pub(crate) fn path_decode(segment: &str) -> String {
-    percent_decode(segment, false)
+fn query_entries(query: &str) -> Entries<'_> {
+    let mut entries = Entries::Empty;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        push_pair(&mut entries, form_decode_cow(name), form_decode_cow(value));
+    }
+    entries
+}
+
+/// Decodes percent escapes in a path segment, borrowing when there are none.
+pub(crate) fn path_decode_cow(segment: &str) -> Cow<'_, str> {
+    if !segment.as_bytes().contains(&b'%') {
+        return Cow::Borrowed(segment);
+    }
+    Cow::Owned(percent_decode(segment, false))
 }
 
 /// Decodes percent escapes in a cookie value.
@@ -188,6 +223,17 @@ pub(crate) fn cookie_decode(value: &str) -> String {
 
 fn form_decode(value: &str) -> String {
     percent_decode(value, true)
+}
+
+fn form_decode_cow(value: &str) -> Cow<'_, str> {
+    if !value
+        .as_bytes()
+        .iter()
+        .any(|&byte| byte == b'%' || byte == b'+')
+    {
+        return Cow::Borrowed(value);
+    }
+    Cow::Owned(percent_decode(value, true))
 }
 
 fn percent_decode(value: &str, plus_is_space: bool) -> String {
@@ -280,22 +326,35 @@ fn hex(byte: u8) -> Option<u8> {
 
 /// One field's values: a single value is kept inline, and only a repeated key
 /// allocates a list.
-enum Values {
-    One(String),
-    Many(Vec<String>),
+enum Values<'a> {
+    One(Cow<'a, str>),
+    Many(Vec<Cow<'a, str>>),
 }
 
-impl Values {
-    fn push(&mut self, value: String) {
+impl<'a> Values<'a> {
+    fn push(&mut self, value: Cow<'a, str>) {
         match self {
             Self::One(first) => {
-                *self = Self::Many(vec![std::mem::take(first), value]);
+                let first = std::mem::replace(first, Cow::Borrowed(""));
+                *self = Self::Many(vec![first, value]);
             }
             Self::Many(values) => values.push(value),
         }
     }
 
-    fn into_strings(self, split_commas: bool) -> Strings {
+    fn combine(&mut self, value: &str) {
+        let existing = match self {
+            Self::One(value) => value,
+            Self::Many(_) => unreachable!("combined headers have one value"),
+        };
+        let mut combined = String::with_capacity(existing.len() + 2 + value.len());
+        combined.push_str(existing);
+        combined.push_str(", ");
+        combined.push_str(value);
+        *existing = Cow::Owned(combined);
+    }
+
+    fn into_strings(self, split_commas: bool) -> Strings<'a> {
         Strings {
             values: ValueStrings::from_values(self),
             split_commas,
@@ -303,9 +362,78 @@ impl Values {
     }
 }
 
+/// Name/value entries, keeping the common empty and single-entry cases inline.
+enum Entries<'a> {
+    Empty,
+    One(Cow<'a, str>, Cow<'a, str>),
+    Many(Vec<(Cow<'a, str>, Values<'a>)>),
+}
+
+impl Entries<'_> {
+    fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::One(existing, _) => existing == name,
+            Self::Many(entries) => entries.iter().any(|(existing, _)| existing == name),
+        }
+    }
+}
+
+fn push_pair<'a>(entries: &mut Entries<'a>, name: Cow<'a, str>, value: Cow<'a, str>) {
+    match entries {
+        Entries::Empty => *entries = Entries::One(name, value),
+        Entries::One(first_name, first_value) => {
+            if *first_name == name {
+                let first_value = std::mem::replace(first_value, Cow::Borrowed(""));
+                *entries = Entries::Many(vec![(
+                    std::mem::replace(first_name, Cow::Borrowed("")),
+                    Values::Many(vec![first_value, value]),
+                )]);
+            } else {
+                let first_name = std::mem::replace(first_name, Cow::Borrowed(""));
+                let first_value = std::mem::replace(first_value, Cow::Borrowed(""));
+                *entries = Entries::Many(vec![
+                    (first_name, Values::One(first_value)),
+                    (name, Values::One(value)),
+                ]);
+            }
+        }
+        Entries::Many(list) => match list.iter_mut().find(|(existing, _)| *existing == name) {
+            Some((_, values)) => values.push(value),
+            None => list.push((name, Values::One(value))),
+        },
+    }
+}
+
+fn push_header<'a>(entries: &mut Entries<'a>, name: Cow<'a, str>, value: Cow<'a, str>) {
+    match entries {
+        Entries::Empty => *entries = Entries::One(name, value),
+        Entries::One(first_name, first_value) => {
+            if *first_name == name {
+                let mut combined = String::with_capacity(first_value.len() + 2 + value.len());
+                combined.push_str(first_value);
+                combined.push_str(", ");
+                combined.push_str(&value);
+                *first_value = Cow::Owned(combined);
+            } else {
+                let first_name = std::mem::replace(first_name, Cow::Borrowed(""));
+                let first_value = std::mem::replace(first_value, Cow::Borrowed(""));
+                *entries = Entries::Many(vec![
+                    (first_name, Values::One(first_value)),
+                    (name, Values::One(value)),
+                ]);
+            }
+        }
+        Entries::Many(list) => match list.iter_mut().find(|(existing, _)| *existing == name) {
+            Some((_, values)) => values.combine(&value),
+            None => list.push((name, Values::One(value))),
+        },
+    }
+}
+
 /// A map of string values with repeated keys grouped in order.
 struct Pairs<'a> {
-    entries: Vec<(String, Values)>,
+    entries: Entries<'a>,
     /// Whether a list value is split on commas, as typed headers are.
     split_commas: bool,
     /// The fields that decode as an empty list when absent.
@@ -313,14 +441,7 @@ struct Pairs<'a> {
 }
 
 impl<'a> Pairs<'a> {
-    fn new(pairs: Vec<(String, String)>, split_commas: bool, lists: &'a [String]) -> Self {
-        let mut entries: Vec<(String, Values)> = Vec::with_capacity(pairs.len());
-        for (name, value) in pairs {
-            match entries.iter_mut().find(|(existing, _)| *existing == name) {
-                Some((_, values)) => values.push(value),
-                None => entries.push((name, Values::One(value))),
-            }
-        }
+    fn new(entries: Entries<'a>, split_commas: bool, lists: &'a [String]) -> Self {
         Self {
             entries,
             split_commas,
@@ -390,37 +511,58 @@ impl<'de> Deserializer<'de> for Pairs<'_> {
 /// field with a serde default keeps it.
 fn absent_lists(
     lists: &[String],
-    entries: &[(String, Values)],
+    entries: &Entries<'_>,
     fields: &'static [&'static str],
-) -> Vec<String> {
+) -> Vec<&'static str> {
     if lists.is_empty() {
         return Vec::new();
     }
-    let missing = |name: &str| !entries.iter().any(|(existing, _)| existing == name);
+    let missing = |name: &str| !entries.contains(name);
     if fields.iter().all(|name| !missing(name)) {
         return Vec::new();
     }
     fields
         .iter()
         .filter(|name| missing(name) && lists.iter().any(|list| list == *name))
-        .map(|name| (*name).to_owned())
+        .copied()
         .collect()
 }
 
-struct PairsMap {
-    entries: std::vec::IntoIter<(String, Values)>,
+enum EntryIter<'a> {
+    Empty,
+    One(Option<(Cow<'a, str>, Cow<'a, str>)>),
+    Many(std::vec::IntoIter<(Cow<'a, str>, Values<'a>)>),
+}
+
+impl<'a> EntryIter<'a> {
+    fn next(&mut self) -> Option<(Cow<'a, str>, Values<'a>)> {
+        match self {
+            Self::Empty => None,
+            Self::One(entry) => entry.take().map(|(name, value)| (name, Values::One(value))),
+            Self::Many(entries) => entries.next(),
+        }
+    }
+}
+
+struct PairsMap<'a> {
+    entries: EntryIter<'a>,
     /// The absent list fields, after every entry.
-    absent: std::vec::IntoIter<String>,
-    current: Option<Values>,
+    absent: std::vec::IntoIter<&'static str>,
+    current: Option<Values<'a>>,
     /// Whether the key just yielded is one of `absent`.
     current_absent: bool,
     split_commas: bool,
 }
 
-impl PairsMap {
-    fn new(entries: Vec<(String, Values)>, absent: Vec<String>, split_commas: bool) -> Self {
+impl<'a> PairsMap<'a> {
+    fn new(entries: Entries<'a>, absent: Vec<&'static str>, split_commas: bool) -> Self {
+        let entries = match entries {
+            Entries::Empty => EntryIter::Empty,
+            Entries::One(name, value) => EntryIter::One(Some((name, value))),
+            Entries::Many(entries) => EntryIter::Many(entries.into_iter()),
+        };
         Self {
-            entries: entries.into_iter(),
+            entries,
             absent: absent.into_iter(),
             current: None,
             current_absent: false,
@@ -429,7 +571,7 @@ impl PairsMap {
     }
 }
 
-impl<'de> MapAccess<'de> for PairsMap {
+impl<'de> MapAccess<'de> for PairsMap<'_> {
     type Error = de::value::Error;
 
     fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
@@ -439,15 +581,13 @@ impl<'de> MapAccess<'de> for PairsMap {
         if let Some((name, values)) = self.entries.next() {
             self.current = Some(values);
             self.current_absent = false;
-            return seed
-                .deserialize(de::value::StringDeserializer::new(name))
-                .map(Some);
+            return seed.deserialize(CowStrDeserializer::new(name)).map(Some);
         }
         let Some(name) = self.absent.next() else {
             return Ok(None);
         };
         self.current_absent = true;
-        seed.deserialize(de::value::StringDeserializer::new(name))
+        seed.deserialize(CowStrDeserializer::new(Cow::Borrowed(name)))
             .map(Some)
     }
 
@@ -529,13 +669,13 @@ impl<'de> SeqAccess<'de> for AbsentSeq {
 }
 
 /// One field's values, keeping the single-value case inline.
-enum ValueStrings {
-    One(String),
-    Many(Vec<String>),
+enum ValueStrings<'a> {
+    One(Cow<'a, str>),
+    Many(Vec<Cow<'a, str>>),
 }
 
-impl ValueStrings {
-    fn from_values(values: Values) -> Self {
+impl<'a> ValueStrings<'a> {
+    fn from_values(values: Values<'a>) -> Self {
         match values {
             Values::One(value) => Self::One(value),
             Values::Many(values) => Self::Many(values),
@@ -543,33 +683,33 @@ impl ValueStrings {
     }
 
     #[cfg(feature = "multipart")]
-    fn from_vec(mut values: Vec<String>) -> Self {
+    fn from_vec(mut values: Vec<String>) -> ValueStrings<'static> {
         if values.len() == 1 {
-            Self::One(values.pop().expect("checked length"))
+            ValueStrings::One(Cow::Owned(values.pop().expect("checked length")))
         } else {
-            Self::Many(values)
+            ValueStrings::Many(values.into_iter().map(Cow::Owned).collect())
         }
     }
 }
 
 /// A field value: one string, or several for a repeated key.
-pub(crate) struct Strings {
-    values: ValueStrings,
+pub(crate) struct Strings<'a> {
+    values: ValueStrings<'a>,
     /// Whether the values are header lines to split on commas.
     split_commas: bool,
 }
 
-impl Strings {
+impl<'a> Strings<'a> {
     /// The values of one field.
     #[cfg(feature = "multipart")]
-    pub(crate) fn new(values: Vec<String>) -> Self {
-        Self {
+    pub(crate) fn new(values: Vec<String>) -> Strings<'static> {
+        Strings {
             values: ValueStrings::from_vec(values),
             split_commas: false,
         }
     }
 
-    fn single(self, expected: &str) -> Result<String, de::value::Error> {
+    fn single(self, expected: &str) -> Result<Cow<'a, str>, de::value::Error> {
         match self.values {
             ValueStrings::One(value) => Ok(value),
             ValueStrings::Many(values) => {
@@ -594,17 +734,21 @@ impl Strings {
     {
         let value = self.single(expected)?;
         value
+            .as_ref()
             .parse()
             .map_err(|_| de::Error::custom(format!("invalid {expected}: `{value}`")))
     }
 }
 
-impl<'de> Deserializer<'de> for Strings {
+impl<'a, 'de> Deserializer<'de> for Strings<'a> {
     type Error = de::value::Error;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         match self.values {
-            ValueStrings::One(value) => visitor.visit_string(value),
+            ValueStrings::One(value) => match value {
+                Cow::Borrowed(value) => visitor.visit_str(value),
+                Cow::Owned(value) => visitor.visit_string(value),
+            },
             ValueStrings::Many(values) => visitor.visit_seq(StringsSeq {
                 values: ValuesIter::Many(values.into_iter()),
             }),
@@ -675,11 +819,14 @@ impl<'de> Deserializer<'de> for Strings {
     }
 
     fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_string(self.single("string")?)
+        match self.single("string")? {
+            Cow::Borrowed(value) => visitor.visit_str(value),
+            Cow::Owned(value) => visitor.visit_string(value),
+        }
     }
 
     fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_string(self.single("string")?)
+        self.deserialize_str(visitor)
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
@@ -688,13 +835,13 @@ impl<'de> Deserializer<'de> for Strings {
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let values = if self.split_commas {
-            let split = |values: &[String]| -> Vec<String> {
+            let split = |values: &[Cow<'a, str>]| -> Vec<Cow<'a, str>> {
                 values
                     .iter()
                     .flat_map(|value| value.split(','))
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
-                    .map(str::to_owned)
+                    .map(|value| Cow::Owned(value.to_owned()))
                     .collect()
             };
             let values = match &self.values {
@@ -725,7 +872,7 @@ impl<'de> Deserializer<'de> for Strings {
         variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        de::value::StringDeserializer::new(self.single("enum variant")?)
+        CowStrDeserializer::new(self.single("enum variant")?)
             .deserialize_enum(name, variants, visitor)
     }
 
@@ -734,13 +881,13 @@ impl<'de> Deserializer<'de> for Strings {
     }
 }
 
-enum ValuesIter {
-    One(Option<String>),
-    Many(std::vec::IntoIter<String>),
+enum ValuesIter<'a> {
+    One(Option<Cow<'a, str>>),
+    Many(std::vec::IntoIter<Cow<'a, str>>),
 }
 
-impl ValuesIter {
-    fn next(&mut self) -> Option<String> {
+impl<'a> ValuesIter<'a> {
+    fn next(&mut self) -> Option<Cow<'a, str>> {
         match self {
             Self::One(value) => value.take(),
             Self::Many(values) => values.next(),
@@ -748,11 +895,11 @@ impl ValuesIter {
     }
 }
 
-struct StringsSeq {
-    values: ValuesIter,
+struct StringsSeq<'a> {
+    values: ValuesIter<'a>,
 }
 
-impl<'de> SeqAccess<'de> for StringsSeq {
+impl<'de> SeqAccess<'de> for StringsSeq<'_> {
     type Error = de::value::Error;
 
     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>

@@ -133,6 +133,8 @@ macro_rules! one_of {
         impl<$($alternative: Alternative),+> PayloadPart for OneOf<($($alternative,)+)> {
             type Value = $value<$($alternative::Value),+>;
 
+            const NEEDS_CONTENT_TYPE: bool = true;
+
             fn meta(options: PayloadOptions) -> Option<PayloadMeta> {
                 Some(PayloadMeta {
                     body: Self::BODIES[0],

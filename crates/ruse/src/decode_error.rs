@@ -179,12 +179,12 @@ where
 }
 
 /// The replacement that applies while decoding one request.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct DecodeErrors(Option<DecodeErrorResponse>);
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DecodeErrors(Option<std::sync::Arc<DecodeErrorResponse>>);
 
 impl DecodeErrors {
     /// No replacement, or the one that applies.
-    pub(crate) const fn new(replacement: Option<DecodeErrorResponse>) -> Self {
+    pub(crate) fn new(replacement: Option<std::sync::Arc<DecodeErrorResponse>>) -> Self {
         Self(replacement)
     }
 

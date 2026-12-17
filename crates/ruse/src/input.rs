@@ -1,6 +1,5 @@
 use std::{future::Future, marker::PhantomData};
 
-use bytes::Bytes;
 use http::HeaderValue;
 use serde::de::DeserializeOwned;
 use specta::Type;
@@ -165,11 +164,6 @@ impl From<CollectError> for PayloadError {
     }
 }
 
-/// Reads a buffered payload within its limit.
-pub(crate) async fn buffer(body: Body, limits: Limits) -> Result<Bytes, PayloadError> {
-    Ok(body.collect_limited(Some(limits.buffered())).await?)
-}
-
 /// The payload metadata for `body` with the declaration's options applied.
 pub(crate) const fn payload_meta(body: BodyMeta, options: &PayloadOptions) -> PayloadMeta {
     PayloadMeta {
@@ -193,6 +187,28 @@ pub trait PayloadPart: Sized + 'static {
     /// A raw payload never checks the request's `Content-Type` and never
     /// answers `413` or `415`, because it reads the body itself.
     const RAW: bool = false;
+
+    /// Whether the endpoint takes no payload at all.
+    const NO_PAYLOAD: bool = false;
+
+    /// Whether decoding needs the request's `Content-Type` header.
+    const NEEDS_CONTENT_TYPE: bool = false;
+
+    /// Whether a buffered body can be decoded without an await.
+    const BUFFERED: bool = false;
+
+    /// The payload value when `NO_PAYLOAD` is true.
+    fn no_payload() -> Option<Self::Value> {
+        None
+    }
+
+    /// Decodes a buffered body synchronously, when supported.
+    fn decode_buffered(
+        _body: &mut Body,
+        _cx: DecodeCx,
+    ) -> Option<Result<Self::Value, PayloadError>> {
+        None
+    }
 
     /// The payload's metadata, or `None` for [`NoPayload`].
     fn meta(options: PayloadOptions) -> Option<PayloadMeta>;
@@ -225,6 +241,12 @@ pub trait Alternative: PayloadPart {
 impl PayloadPart for NoPayload {
     type Value = Self;
 
+    const NO_PAYLOAD: bool = true;
+
+    fn no_payload() -> Option<Self> {
+        Some(Self)
+    }
+
     fn meta(_: PayloadOptions) -> Option<PayloadMeta> {
         None
     }
@@ -241,12 +263,27 @@ where
 {
     type Value = T;
 
+    const BUFFERED: bool = true;
+
     fn meta(options: PayloadOptions) -> Option<PayloadMeta> {
         Some(payload_meta(Self::BODY, &options))
     }
 
+    fn decode_buffered(body: &mut Body, cx: DecodeCx) -> Option<Result<T, PayloadError>> {
+        let bytes = body.take_full()?;
+        if bytes.len() as u64 > cx.limits.buffered() {
+            return Some(Err(PayloadError::TooLarge));
+        }
+        Some(<codec::Json as Decoder<T>>::decode(bytes).map_err(PayloadError::Decode))
+    }
+
     async fn decode(body: Body, cx: DecodeCx) -> Result<T, PayloadError> {
-        let bytes = buffer(body, cx.limits).await?;
+        let limit = cx.limits.buffered();
+        let bytes = match body.try_into_full() {
+            Ok(bytes) if bytes.len() as u64 > limit => return Err(PayloadError::TooLarge),
+            Ok(bytes) => bytes,
+            Err(body) => Box::pin(body.collect_limited(Some(limit))).await?,
+        };
         <codec::Json as Decoder<T>>::decode(bytes).map_err(PayloadError::Decode)
     }
 }
@@ -269,12 +306,27 @@ where
 {
     type Value = T;
 
+    const BUFFERED: bool = true;
+
     fn meta(options: PayloadOptions) -> Option<PayloadMeta> {
         Some(payload_meta(Self::BODY, &options))
     }
 
+    fn decode_buffered(body: &mut Body, cx: DecodeCx) -> Option<Result<T, PayloadError>> {
+        let bytes = body.take_full()?;
+        if bytes.len() as u64 > cx.limits.buffered() {
+            return Some(Err(PayloadError::TooLarge));
+        }
+        Some(C::decode(cx.index, bytes).map_err(PayloadError::Decode))
+    }
+
     async fn decode(body: Body, cx: DecodeCx) -> Result<T, PayloadError> {
-        let bytes = buffer(body, cx.limits).await?;
+        let limit = cx.limits.buffered();
+        let bytes = match body.try_into_full() {
+            Ok(bytes) if bytes.len() as u64 > limit => return Err(PayloadError::TooLarge),
+            Ok(bytes) => bytes,
+            Err(body) => Box::pin(body.collect_limited(Some(limit))).await?,
+        };
         C::decode(cx.index, bytes).map_err(PayloadError::Decode)
     }
 }
@@ -401,18 +453,36 @@ pub(crate) fn match_media(
         !body.is_overridden()
             && (matches!(body.kind(), BodyKind::Stream)
                 || body
-                    .media()
-                    .next()
+                    .first_media()
                     .is_some_and(|media| media.format() == Format::Binary))
     };
     let content_type = content_type.and_then(|value| value.to_str().ok());
     if let Some(content_type) = content_type {
-        for (alternative, body) in payload.bodies().enumerate() {
-            if let Some(index) = body
-                .media()
-                .position(|media| codec::media_matches(media.content_type(), content_type))
-            {
-                return Some((alternative, index));
+        if let Some((alternative, body)) =
+            payload.alternatives.is_empty().then_some((0, payload.body))
+        {
+            let declared = body.declared_media();
+            if body.is_overridden() {
+                if let Some(media) = body.first_media()
+                    && codec::media_matches(media.content_type(), content_type)
+                {
+                    return Some((alternative, 0));
+                }
+            } else {
+                for (index, media) in declared.iter().enumerate() {
+                    if codec::media_matches(media.content_type(), content_type) {
+                        return Some((alternative, index));
+                    }
+                }
+            }
+        } else {
+            for (alternative, body) in payload.bodies().enumerate() {
+                if let Some(index) = body
+                    .media()
+                    .position(|media| codec::media_matches(media.content_type(), content_type))
+                {
+                    return Some((alternative, index));
+                }
             }
         }
     }

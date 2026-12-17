@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use http::{HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
+use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
 
 use crate::{
     annotation::{Annotation, Annotations},
@@ -220,6 +220,7 @@ pub struct ErasedEndpoint {
     decode_error: Option<DecodeErrorResponse>,
     uninterruptible: bool,
     raw: bool,
+    has_payload: bool,
     layers: Vec<Arc<dyn ServerLayer>>,
     middleware: Vec<Slot>,
 }
@@ -255,6 +256,7 @@ impl ErasedEndpoint {
         decode_error: Option<DecodeErrorResponse>,
         uninterruptible: bool,
         raw: bool,
+        has_payload: bool,
         middleware: Vec<Slot>,
     ) -> Self {
         Self {
@@ -270,6 +272,7 @@ impl ErasedEndpoint {
             decode_error,
             uninterruptible,
             raw,
+            has_payload,
             layers: Vec::new(),
             middleware,
         }
@@ -432,6 +435,16 @@ impl ErasedEndpoint {
     /// content type or body size, so it never answers `415` or `413` itself.
     pub const fn is_raw(&self) -> bool {
         self.raw
+    }
+
+    /// Whether the endpoint declares a payload at all.
+    pub(crate) const fn has_payload(&self) -> bool {
+        self.has_payload
+    }
+
+    /// Whether the endpoint has typed middleware around its handler.
+    pub(crate) fn has_middleware(&self) -> bool {
+        !self.middleware.is_empty()
     }
 
     /// The decode error replacement most specific to this endpoint: its own,
@@ -607,11 +620,134 @@ impl fmt::Debug for ErasedEndpoint {
     }
 }
 
+/// Byte ranges of matched path parameters within the request path.
+///
+/// The common cases fit inline, so routing a parameterised route allocates
+/// nothing until the handler's path type asks for an owned string.
+#[derive(Clone, Debug)]
+pub(crate) enum ParamRanges {
+    Inline { len: u8, ranges: [(u32, u32); 4] },
+    Heap(Vec<(usize, usize)>),
+}
+
+impl ParamRanges {
+    pub(crate) fn new() -> Self {
+        Self::Inline {
+            len: 0,
+            ranges: [(0, 0); 4],
+        }
+    }
+
+    pub(crate) fn push(&mut self, start: usize, len: usize) {
+        match self {
+            Self::Inline { len: count, ranges } => {
+                if let (Ok(start), Ok(length), Some(slot)) = (
+                    u32::try_from(start),
+                    u32::try_from(len),
+                    (usize::from(*count) < ranges.len()).then_some(usize::from(*count)),
+                ) {
+                    ranges[slot] = (start, length);
+                    *count += 1;
+                    return;
+                }
+                let mut heap = Vec::with_capacity(ranges.len() + 1);
+                heap.extend(
+                    ranges[..usize::from(*count)]
+                        .iter()
+                        .map(|&(start, len)| (start as usize, len as usize)),
+                );
+                heap.push((start, len));
+                *self = Self::Heap(heap);
+            }
+            Self::Heap(ranges) => ranges.push((start, len)),
+        }
+    }
+
+    pub(crate) fn pop(&mut self) {
+        match self {
+            Self::Inline { len, .. } => *len = len.saturating_sub(1),
+            Self::Heap(ranges) => {
+                ranges.pop();
+            }
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let (inline, heap) = match self {
+            Self::Inline { len, ranges } => (Some(&ranges[..usize::from(*len)]), None),
+            Self::Heap(ranges) => (None, Some(ranges.as_slice())),
+        };
+        inline
+            .into_iter()
+            .flatten()
+            .map(|&(start, len)| (start as usize, len as usize))
+            .chain(heap.into_iter().flatten().copied())
+    }
+}
+
+/// The matched route's path parameters: their names and where their raw
+/// values are in the request path.
+#[derive(Debug)]
+pub(crate) enum PathParams {
+    None,
+    Matched {
+        names: Arc<[Box<str>]>,
+        ranges: ParamRanges,
+    },
+    /// Decoded values kept for endpoints with middleware, which may rewrite
+    /// the request URI before the handler decodes its parts.
+    Owned {
+        names: Arc<[Box<str>]>,
+        values: Vec<String>,
+    },
+}
+
+impl PathParams {
+    /// A decoded value kept for a middleware-wrapped endpoint.
+    pub(crate) fn owned_param(&self, name: &str) -> Option<&str> {
+        let Self::Owned { names, values } = self else {
+            return None;
+        };
+        let index = names.iter().position(|param| param.as_ref() == name)?;
+        values.get(index).map(String::as_str)
+    }
+
+    /// The raw, still percent-encoded value of parameter `name`.
+    pub(crate) fn raw_param<'a>(&self, path: &'a str, name: &str) -> Option<&'a str> {
+        let Self::Matched { names, ranges } = self else {
+            return None;
+        };
+        let index = names.iter().position(|param| param.as_ref() == name)?;
+        let (start, len) = ranges.iter().nth(index)?;
+        Some(&path[start..start + len])
+    }
+
+    /// Every parameter value, percent-decoded, in route order.
+    pub(crate) fn decoded(&self, path: &str) -> Vec<String> {
+        match self {
+            Self::Matched { ranges, .. } => ranges
+                .iter()
+                .map(|(start, len)| codec::path_decode_cow(&path[start..start + len]).into_owned())
+                .collect(),
+            Self::Owned { values, .. } => values.clone(),
+            Self::None => Vec::new(),
+        }
+    }
+
+    /// The index of parameter `name` in route order.
+    pub(crate) fn index_of(&self, name: &str) -> Option<usize> {
+        let (Self::Matched { names, .. } | Self::Owned { names, .. }) = self else {
+            return None;
+        };
+        names.iter().position(|param| param.as_ref() == name)
+    }
+}
+
 /// A request whose parts have not been decoded yet.
 #[derive(Debug)]
 pub(crate) struct Incoming {
-    /// The matched path parameters, already percent-decoded.
-    pub(crate) path_params: Vec<(String, String)>,
+    /// The matched path parameters, still encoded as slices of the request path.
+    pub(crate) path_params: PathParams,
     /// The request's method, URI, version, headers and extensions.
     pub(crate) parts: http::request::Parts,
     /// The request body, as it arrived.
@@ -673,21 +809,48 @@ impl DecodePlan {
 fn decode_parts<In: InputType>(
     input: &InputMeta,
     plan: &DecodePlan,
-    path_params: Vec<(String, String)>,
+    path_params: &PathParams,
     parts: &http::request::Parts,
 ) -> Result<DecodedParts<In>, DecodeError> {
-    let path = decode_part(
-        codec::from_pairs_with::<In::Path>(path_params, &plan.path_lists),
-        DecodeLocation::Path,
-    )?;
-    let query_pairs = match (input.query(), parts.uri.query()) {
-        (Some(_), Some(query)) => codec::parse_query(query),
-        _ => Vec::new(),
+    let path = match path_params {
+        PathParams::None => decode_part(
+            codec::from_pairs_iter::<In::Path>(std::iter::empty(), &plan.path_lists),
+            DecodeLocation::Path,
+        )?,
+        PathParams::Matched { names, ranges } => {
+            let path = parts.uri.path();
+            let pairs = names.iter().zip(ranges.iter()).map(|(name, (start, len))| {
+                (
+                    Cow::Borrowed(name.as_ref()),
+                    codec::path_decode_cow(&path[start..start + len]),
+                )
+            });
+            decode_part(
+                codec::from_pairs_iter::<In::Path>(pairs, &plan.path_lists),
+                DecodeLocation::Path,
+            )?
+        }
+        PathParams::Owned { names, values } => {
+            let pairs = names
+                .iter()
+                .zip(values.iter())
+                .map(|(name, value)| (Cow::Borrowed(name.as_ref()), Cow::Borrowed(value.as_str())));
+            decode_part(
+                codec::from_pairs_iter::<In::Path>(pairs, &plan.path_lists),
+                DecodeLocation::Path,
+            )?
+        }
     };
-    let query = decode_part(
-        codec::from_pairs_with::<In::Query>(query_pairs, &plan.query_lists),
-        DecodeLocation::Query,
-    )?;
+    let query = match (input.query(), parts.uri.query()) {
+        (Some(_), Some(query)) => decode_part(
+            codec::from_query_with::<In::Query>(query, &plan.query_lists),
+            DecodeLocation::Query,
+        )?,
+        _ => decode_part(
+            codec::from_pairs_iter::<In::Query>(std::iter::empty(), &plan.query_lists),
+            DecodeLocation::Query,
+        )?,
+    };
     let typed_headers = if input.headers().is_some() {
         decode_part(
             codec::from_headers_with_fields::<In::Headers>(
@@ -699,7 +862,7 @@ fn decode_parts<In: InputType>(
         )?
     } else {
         decode_part(
-            codec::from_pairs_with::<In::Headers>(Vec::new(), &[]),
+            codec::from_pairs_iter::<In::Headers>(std::iter::empty(), &[]),
             DecodeLocation::Headers,
         )?
     };
@@ -732,14 +895,16 @@ async fn decode_request<In: InputType>(
         Some(_) | None => (0, 0),
     };
 
-    let (path, query, headers) = decode_parts::<In>(input, plan, path_params, &parts)
+    let (path, query, headers) = decode_parts::<In>(input, plan, &path_params, &parts)
         .map_err(|error| decode_errors.response(&error))?;
 
     let cx = DecodeCx {
         alternative,
         index,
         limits: input.payload().map(PayloadMeta::limits).unwrap_or_default(),
-        content_type: parts.headers.get(header::CONTENT_TYPE).cloned(),
+        content_type: In::Payload::NEEDS_CONTENT_TYPE
+            .then(|| parts.headers.get(header::CONTENT_TYPE).cloned())
+            .flatten(),
     };
     let payload = match In::Payload::decode(body, cx).await {
         Ok(payload) => payload,
@@ -754,6 +919,87 @@ async fn decode_request<In: InputType>(
         }
     };
 
+    Ok(Request {
+        path,
+        query,
+        headers,
+        payload,
+        provided: Provided::new(Nil),
+        cookies: OnceCell::new(),
+        raw: parts,
+    })
+}
+
+/// Decodes a request whose payload body is already buffered, without awaiting.
+fn decode_request_buffered<In: InputType>(
+    input: &InputMeta,
+    plan: &DecodePlan,
+    incoming: Incoming,
+    decode_errors: &DecodeErrors,
+) -> Result<Request<In>, HttpResponse<Body>> {
+    let Incoming {
+        path_params,
+        parts,
+        mut body,
+    } = incoming;
+    let (alternative, index) = match input.payload() {
+        Some(payload) if !input.raw() => {
+            match_media(&payload, parts.headers.get(header::CONTENT_TYPE))
+                .ok_or_else(|| status_response(StatusCode::UNSUPPORTED_MEDIA_TYPE))?
+        }
+        Some(_) | None => (0, 0),
+    };
+    let (path, query, headers) = decode_parts::<In>(input, plan, &path_params, &parts)
+        .map_err(|error| decode_errors.response(&error))?;
+    let cx = DecodeCx {
+        alternative,
+        index,
+        limits: input.payload().map(PayloadMeta::limits).unwrap_or_default(),
+        content_type: In::Payload::NEEDS_CONTENT_TYPE
+            .then(|| parts.headers.get(header::CONTENT_TYPE).cloned())
+            .flatten(),
+    };
+    let payload = match In::Payload::decode_buffered(&mut body, cx) {
+        Some(Ok(payload)) => payload,
+        Some(Err(PayloadError::TooLarge)) => {
+            return Err(status_response(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        Some(Err(PayloadError::Decode(message))) => {
+            return Err(decode_errors.response(&DecodeError::new(DecodeLocation::Body, message)));
+        }
+        Some(Err(PayloadError::Read(error))) => {
+            return Err(
+                decode_errors.response(&DecodeError::new(DecodeLocation::Body, error.to_string()))
+            );
+        }
+        None => unreachable!("the buffered decode path is only used for buffered payloads"),
+    };
+    Ok(Request {
+        path,
+        query,
+        headers,
+        payload,
+        provided: Provided::new(Nil),
+        cookies: OnceCell::new(),
+        raw: parts,
+    })
+}
+
+/// Decodes the request for an endpoint with no payload, without awaiting.
+fn decode_request_without_payload<In: InputType>(
+    input: &InputMeta,
+    plan: &DecodePlan,
+    incoming: Incoming,
+    decode_errors: &DecodeErrors,
+) -> Result<Request<In>, HttpResponse<Body>> {
+    let Incoming {
+        path_params,
+        parts,
+        body: _,
+    } = incoming;
+    let (path, query, headers) = decode_parts::<In>(input, plan, &path_params, &parts)
+        .map_err(|error| decode_errors.response(&error))?;
+    let payload = In::Payload::no_payload().expect("a no-payload input has a payload value");
     Ok(Request {
         path,
         query,
@@ -862,8 +1108,18 @@ fn build_response(meta: &ResponseMeta, encoding: Encoding) -> HttpResponse<Body>
         body,
         upgrade,
     } = encoding;
-    let mut response = HttpResponse::new(if meta.has_body() { body } else { Body::empty() });
+    let has_body = meta.has_body();
+    let content_type = has_body.then_some(content_type).flatten().filter(|_| {
+        !headers
+            .iter()
+            .any(|(name, _)| *name == header::CONTENT_TYPE)
+    });
+    let capacity = meta.static_headers.len() + headers.len() + usize::from(content_type.is_some());
+    let mut response = HttpResponse::new(if has_body { body } else { Body::empty() });
     *response.status_mut() = meta.status;
+    if capacity > 0 {
+        *response.headers_mut() = HeaderMap::with_capacity(capacity);
+    }
     let map = response.headers_mut();
     for (name, value) in meta.static_headers.iter() {
         if let (Ok(name), Ok(value)) = (
@@ -876,8 +1132,7 @@ fn build_response(meta: &ResponseMeta, encoding: Encoding) -> HttpResponse<Body>
     for (name, value) in headers {
         map.append(name, value);
     }
-    if meta.has_body()
-        && let Some(content_type) = content_type
+    if let Some(content_type) = content_type
         && !map.contains_key(header::CONTENT_TYPE)
     {
         map.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -944,6 +1199,73 @@ where
         decode_errors: DecodeErrors,
         mut cx: Context,
     ) -> BoxFuture<HttpResponse<Body>> {
+        if In::Payload::NO_PAYLOAD {
+            return Box::pin(async move {
+                let negotiation = Negotiation::of(&request);
+                let Some(provided) = P::take(&mut cx) else {
+                    return status_response(StatusCode::INTERNAL_SERVER_ERROR);
+                };
+                drop(cx);
+                let request = match decode_request_without_payload::<In>(
+                    &self.input,
+                    &self.decode,
+                    request,
+                    &decode_errors,
+                ) {
+                    Ok(request) => provide(request, provided),
+                    Err(response) => return response,
+                };
+
+                match (self.handler)(request).await {
+                    Ok(responses) => encode_selected(
+                        &self.responses,
+                        responses.into_parts(),
+                        &negotiation,
+                        StatusCode::NO_CONTENT,
+                    ),
+                    Err(errors) => encode_selected(
+                        &self.errors,
+                        errors.into_parts(),
+                        &negotiation,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                    ),
+                }
+            });
+        }
+        if In::Payload::BUFFERED && request.body.is_full() {
+            let negotiation = Negotiation::of(&request);
+            let Some(provided) = P::take(&mut cx) else {
+                return Box::pin(std::future::ready(status_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                )));
+            };
+            drop(cx);
+            let request = match decode_request_buffered::<In>(
+                &self.input,
+                &self.decode,
+                request,
+                &decode_errors,
+            ) {
+                Ok(request) => provide(request, provided),
+                Err(response) => return Box::pin(std::future::ready(response)),
+            };
+            return Box::pin(async move {
+                match (self.handler)(request).await {
+                    Ok(responses) => encode_selected(
+                        &self.responses,
+                        responses.into_parts(),
+                        &negotiation,
+                        StatusCode::NO_CONTENT,
+                    ),
+                    Err(errors) => encode_selected(
+                        &self.errors,
+                        errors.into_parts(),
+                        &negotiation,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                    ),
+                }
+            });
+        }
         Box::pin(async move {
             let negotiation = Negotiation::of(&request);
             // The endpoint's stack provides every value `P` names: `handle`
@@ -952,6 +1274,7 @@ where
             let Some(provided) = P::take(&mut cx) else {
                 return status_response(StatusCode::INTERNAL_SERVER_ERROR);
             };
+            drop(cx);
             let request =
                 match decode_request::<In>(&self.input, &self.decode, request, decode_errors).await
                 {

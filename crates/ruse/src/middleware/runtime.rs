@@ -2,6 +2,7 @@
 
 use std::{
     any::{Any, TypeId},
+    cell::OnceCell,
     fmt,
     future::Future,
     marker::PhantomData,
@@ -160,38 +161,48 @@ impl<H: Send + Sync + 'static, T: TakeValues> TakeValues for Cons<H, T> {
 ///     }
 /// }
 /// ```
-pub struct LayerRequest(Incoming);
+pub struct LayerRequest {
+    request: Incoming,
+    decoded_params: OnceCell<Vec<String>>,
+}
 
 impl LayerRequest {
+    fn new(request: Incoming) -> Self {
+        Self {
+            request,
+            decoded_params: OnceCell::new(),
+        }
+    }
+
     /// The request's method.
     pub fn method(&self) -> &Method {
-        &self.0.parts.method
+        &self.request.parts.method
     }
 
     /// The request's URI.
     pub fn uri(&self) -> &Uri {
-        &self.0.parts.uri
+        &self.request.parts.uri
     }
 
     /// The request's headers.
     pub fn headers(&self) -> &HeaderMap {
-        &self.0.parts.headers
+        &self.request.parts.headers
     }
 
     /// The request's headers, mutably.
     pub fn headers_mut(&mut self) -> &mut HeaderMap {
-        &mut self.0.parts.headers
+        &mut self.request.parts.headers
     }
 
     /// The request's [`http::request::Parts`], including its extensions.
     pub fn parts(&self) -> &http::request::Parts {
-        &self.0.parts
+        &self.request.parts
     }
 
     /// The request's [`http::request::Parts`], mutably: use it to insert an
     /// extension or rewrite the URI for the rest of the stack.
     pub fn parts_mut(&mut self) -> &mut http::request::Parts {
-        &mut self.0.parts
+        &mut self.request.parts
     }
 
     /// The matched path parameter `name`, percent-decoded, or `None` if the
@@ -201,11 +212,19 @@ impl LayerRequest {
     /// `path_param("id")` is `Some("42")`. The value is the raw text; the
     /// endpoint's [`Path`](crate::Path) part is decoded after middleware runs.
     pub fn path_param(&self, name: &str) -> Option<&str> {
-        self.0
-            .path_params
-            .iter()
-            .find(|(param, _)| param == name)
-            .map(|(_, value)| value.as_str())
+        if let Some(value) = self.request.path_params.owned_param(name) {
+            return Some(value);
+        }
+        let path = self.request.parts.uri.path();
+        let raw = self.request.path_params.raw_param(path, name)?;
+        if !raw.as_bytes().contains(&b'%') {
+            return Some(raw);
+        }
+        let index = self.request.path_params.index_of(name)?;
+        let decoded = self
+            .decoded_params
+            .get_or_init(|| self.request.path_params.decoded(path));
+        decoded.get(index).map(String::as_str)
     }
 
     /// The value of the request's `name` cookie, if it sent one.
@@ -213,7 +232,7 @@ impl LayerRequest {
     /// When the request sends the cookie more than once, the first value is
     /// returned.
     pub fn cookie(&self, name: &str) -> Option<String> {
-        let values = cookie::values(&self.0.parts.headers);
+        let values = cookie::values(&self.request.parts.headers);
         cookie::find(&values, name).map(str::to_owned)
     }
 
@@ -224,7 +243,7 @@ impl LayerRequest {
     /// `*request.body_mut() = Body::from(bytes)`. Payload size limits are
     /// applied when the handler decodes it, not here.
     pub fn body_mut(&mut self) -> &mut Body {
-        &mut self.0.body
+        &mut self.request.body
     }
 }
 
@@ -438,7 +457,7 @@ impl<M: Middleware> Next<M> {
     {
         let mut cx = self.cx;
         provided.into_list().provide(&mut cx);
-        self.rest.run(request.0, cx)
+        self.rest.run(request.request, cx)
     }
 }
 
@@ -477,7 +496,7 @@ impl<L: Layer> ErasedLayer for LayerAdapter<L> {
                 rest,
                 _marker: PhantomData,
             };
-            match self.layer.call(LayerRequest(request), next).await {
+            match self.layer.call(LayerRequest::new(request), next).await {
                 Ok(response) => response,
                 Err(errors) => encode_selected(
                     &self.errors,

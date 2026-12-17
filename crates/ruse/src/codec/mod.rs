@@ -34,7 +34,7 @@ mod pairs;
 
 use std::fmt;
 
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::Bytes;
 use http::HeaderValue;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use specta::Type;
@@ -47,8 +47,8 @@ use crate::{
 #[cfg(feature = "multipart")]
 pub(crate) use pairs::Strings;
 pub(crate) use pairs::{
-    cookie_decode, from_headers, from_headers_with_fields, from_pairs, from_pairs_with,
-    header_fields, header_pairs, parse_query, path_decode, try_header_pairs,
+    cookie_decode, from_headers, from_headers_with_fields, from_pairs, from_pairs_iter,
+    from_query_with, header_fields, header_pairs, parse_query, path_decode_cow, try_header_pairs,
 };
 
 /// Where a request part failed to decode.
@@ -352,10 +352,31 @@ impl<T: DeserializeOwned> Decoder<T> for Json {
 }
 
 /// Serializes `value` as JSON into a single buffer.
+///
+/// The scratch buffer is reused per thread, and the response gets an
+/// exact-sized `Bytes` copy. A re-entrant call (from a `Serialize` impl that
+/// somehow encodes another response) falls back to its own buffer.
 pub(crate) fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<Bytes, BoxError> {
-    let mut writer = BytesMut::with_capacity(128).writer();
-    serde_json::to_writer(&mut writer, value)?;
-    Ok(writer.into_inner().freeze())
+    const MAX_RETAINED: usize = 16 * 1024;
+    std::thread_local! {
+        static BUFFER: std::cell::RefCell<Vec<u8>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    BUFFER.with(|cell| {
+        let Ok(mut buffer) = cell.try_borrow_mut() else {
+            let mut buffer = Vec::with_capacity(128);
+            serde_json::to_writer(&mut buffer, value)?;
+            return Ok(Bytes::copy_from_slice(&buffer));
+        };
+        buffer.clear();
+        serde_json::to_writer(&mut *buffer, value)?;
+        let bytes = Bytes::copy_from_slice(&buffer);
+        if buffer.capacity() > MAX_RETAINED {
+            buffer.clear();
+            buffer.shrink_to_fit();
+        }
+        Ok(bytes)
+    })
 }
 
 /// `application/x-www-form-urlencoded`.
@@ -563,7 +584,14 @@ impl<T: DeserializeOwned> Decoder<T> for Xml {
 
 /// The part of a content type before its parameters, trimmed.
 pub(crate) fn essence(content_type: &str) -> &str {
-    content_type.split(';').next().unwrap_or_default().trim()
+    match content_type
+        .as_bytes()
+        .iter()
+        .position(|&byte| byte == b';')
+    {
+        Some(index) => content_type[..index].trim(),
+        None => content_type.trim(),
+    }
 }
 
 /// Whether a request's content type matches a declared one.

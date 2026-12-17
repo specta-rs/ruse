@@ -5,7 +5,13 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
+use hyper::{
+    Request, Response, Uri,
+    body::{Bytes, Incoming},
+    header::HeaderValue,
+    server::conn::http1,
+    service::service_fn,
+};
 use hyper_util::rt::TokioIo;
 use ruse::{Router, Spawner, Timer, ValidationError};
 use tokio::net::{TcpListener, TcpStream};
@@ -156,7 +162,8 @@ fn is_connection_error(error: &io::Error) -> bool {
 }
 
 async fn serve_connection(stream: TcpStream, router: Arc<Router>) -> Result<(), hyper::Error> {
-    let service = service_fn(move |request| {
+    let service = service_fn(move |mut request| {
+        detach_request(&mut request);
         let router = Arc::clone(&router);
         async move { Ok::<_, std::convert::Infallible>(handle(&router, request).await) }
     });
@@ -164,6 +171,65 @@ async fn serve_connection(stream: TcpStream, router: Arc<Router>) -> Result<(), 
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades()
         .await
+}
+
+/// Copies the URI and header values off Hyper's read buffer.
+///
+/// Hyper parses them as slices of the connection's read buffer. Holding those
+/// slices across the response prevents Hyper from reusing that buffer for the
+/// next request, so it allocates a fresh one for every request. Detaching them
+/// synchronously before the async handler keeps the read buffer reusable.
+fn detach_request(request: &mut Request<Incoming>) {
+    let (has_origin_path, path_len) = {
+        let uri = request.uri();
+        match (
+            uri.scheme().is_none() && uri.authority().is_none(),
+            uri.path_and_query(),
+        ) {
+            (true, Some(path)) => (true, path.as_str().len()),
+            _ => (false, 0),
+        }
+    };
+    let absolute_uri = (!has_origin_path).then(|| request.uri().to_string());
+    let header_bytes: usize = request
+        .headers()
+        .values()
+        .map(|value| value.as_bytes().len())
+        .sum();
+    let total = path_len + header_bytes;
+    let mut buffer = Vec::with_capacity(total);
+    if has_origin_path && let Some(path) = request.uri().path_and_query() {
+        buffer.extend_from_slice(path.as_str().as_bytes());
+    }
+    for value in request.headers().values() {
+        buffer.extend_from_slice(value.as_bytes());
+    }
+    let buffer = Bytes::from(buffer);
+    let mut cursor = 0;
+    if has_origin_path {
+        let path = buffer.slice_ref(&buffer[..path_len]);
+        if let Ok(uri) = Uri::from_maybe_shared(path) {
+            *request.uri_mut() = uri;
+        }
+        cursor += path_len;
+    }
+    for value in request.headers_mut().values_mut() {
+        let len = value.as_bytes().len();
+        let bytes = buffer.slice_ref(&buffer[cursor..cursor + len]);
+        cursor += len;
+        let sensitive = value.is_sensitive();
+        if let Ok(mut owned) = HeaderValue::from_maybe_shared(bytes) {
+            if sensitive {
+                owned.set_sensitive(true);
+            }
+            *value = owned;
+        }
+    }
+    if let Some(uri) = absolute_uri
+        && let Ok(uri) = uri.parse::<Uri>()
+    {
+        *request.uri_mut() = uri;
+    }
 }
 
 /// Routes one request.
