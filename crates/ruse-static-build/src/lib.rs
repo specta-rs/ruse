@@ -89,10 +89,10 @@ pub fn bundle(name: &str, directory: impl AsRef<Path>) -> Result<(), Error> {
     } else {
         PathBuf::from(manifest_dir).join(directory)
     };
-    let debug_assertions = env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
-    let generated = generate(&directory, debug_assertions)?;
+    let debug_build = env::var("PROFILE").is_ok_and(|value| value == "debug");
+    let generated = generate(&directory, debug_build)?;
 
-    if debug_assertions {
+    if debug_build {
         // Emit an explicit unrelated watcher so Cargo does not fall back to
         // scanning the whole package, which would make debug builds depend on
         // the frontend output directory changing.

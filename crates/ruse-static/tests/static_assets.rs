@@ -210,12 +210,14 @@ async fn does_not_swallow_protocol_404s() {
         assert!(body(response).await.is_empty(), "{path}");
     }
 
-    let response = call(
-        site.assets().exclude_prefix("/oauth"),
-        request(Method::GET, "/oauth/missing", &[]),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    for prefix in ["/oauth", "oauth", "/oauth/"] {
+        let response = call(
+            site.assets().exclude_prefix(prefix),
+            request(Method::GET, "/oauth/missing", &[]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{prefix}");
+    }
 
     for path in ["/%61pi/missing", "/api%2Fmissing", "//api/missing"] {
         let response = call(site.assets(), request(Method::GET, path, &[])).await;
@@ -244,6 +246,49 @@ async fn does_not_swallow_protocol_404s() {
     let response = call(site.assets(), request(Method::POST, "/login", &[])).await;
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(header(&response, "allow").as_deref(), Some("GET, HEAD"));
+}
+
+#[tokio::test]
+async fn other_methods_return_404_when_the_path_is_not_servable() {
+    let without_index = TempSite::new(&[("favicon.ico", "icon")]);
+
+    let response = call(
+        without_index.assets(),
+        request(Method::POST, "/missing", &[]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = call(
+        without_index.assets(),
+        request(Method::POST, "/favicon.ico", &[]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    let site = TempSite::new(&[("index.html", "<html>root</html>"), ("favicon.ico", "icon")]);
+    let assets = site.assets().without_spa_fallback();
+
+    let response = call(assets.clone(), request(Method::GET, "/missing", &[])).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = call(assets, request(Method::POST, "/missing", &[])).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let long_segment = "a".repeat(300);
+    let response = call(
+        site.assets().without_spa_fallback(),
+        request(Method::GET, &format!("/{long_segment}"), &[]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = call(
+        without_index.assets(),
+        request(Method::GET, "/favicon.ico/", &[]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -309,6 +354,14 @@ async fn serves_embedded_files() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+    let response = call(
+        StaticAssets::embedded(FILES).spa_index("/index.html"),
+        request(Method::GET, "/settings", &[]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, b"<html>embedded</html>");
 }
 
 #[tokio::test]

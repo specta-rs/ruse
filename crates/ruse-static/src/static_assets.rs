@@ -59,7 +59,7 @@ struct Resource {
 pub struct StaticAssets {
     source: Source,
     spa_index: Option<&'static str>,
-    excluded_prefixes: Vec<&'static str>,
+    excluded_prefixes: Vec<String>,
 }
 
 impl StaticAssets {
@@ -67,7 +67,7 @@ impl StaticAssets {
         Self {
             source,
             spa_index: Some("index.html"),
-            excluded_prefixes: vec!["/api", "/.well-known"],
+            excluded_prefixes: vec!["/api".to_owned(), "/.well-known".to_owned()],
         }
     }
 
@@ -98,6 +98,7 @@ impl StaticAssets {
     /// The default is `index.html`.
     #[must_use]
     pub fn spa_index(mut self, index: &'static str) -> Self {
+        let index = index.trim_start_matches('/');
         self.spa_index = (!index.is_empty()).then_some(index);
         self
     }
@@ -112,13 +113,13 @@ impl StaticAssets {
     /// Excludes `prefix` and paths beneath it from the client-side route
     /// fallback, so protocol endpoints keep their own `404` responses.
     ///
-    /// A nested site matches `prefix` relative to its own root, not the
-    /// enclosing router's path.
+    /// Leading and trailing slashes are normalized. A nested site matches
+    /// `prefix` relative to its own root, not the enclosing router's path.
     #[must_use]
     pub fn exclude_prefix(mut self, prefix: &'static str) -> Self {
-        let prefix = prefix.trim_end_matches('/');
+        let prefix = prefix.trim_matches('/');
         if !prefix.is_empty() {
-            self.excluded_prefixes.push(prefix);
+            self.excluded_prefixes.push(format!("/{prefix}"));
         }
         self
     }
@@ -156,32 +157,45 @@ impl StaticAssets {
         };
         let excluded = self.is_excluded(&normalized_path(&segments));
 
+        let resolved = match self.resolve(&segments, trailing_slash) {
+            Ok(resolved) => resolved,
+            Err(_) => return server_error(),
+        };
+
         let method = request.method();
         if method != http::Method::GET && method != http::Method::HEAD {
-            if !excluded || self.resolve(&segments, trailing_slash).is_some() {
+            let spa_available = if resolved.is_none() && !excluded {
+                match self.spa_index.map(|index| self.read(index)) {
+                    Some(Ok(Some(_))) => true,
+                    Some(Ok(None)) | None => false,
+                    Some(Err(_)) => return server_error(),
+                }
+            } else {
+                false
+            };
+            if resolved.is_some() || spa_available {
                 return empty_response(StatusCode::METHOD_NOT_ALLOWED)
                     .header(ALLOW, HeaderValue::from_static("GET, HEAD"))
                     .body(Body::empty())
-                    .unwrap_or_else(|_| {
-                        empty_response(StatusCode::INTERNAL_SERVER_ERROR)
-                            .body(Body::empty())
-                            .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
-                    });
+                    .unwrap_or_else(|_| server_error());
             }
             return empty_response(StatusCode::NOT_FOUND)
                 .body(Body::empty())
                 .unwrap_or_else(|_| HttpResponse::new(Body::empty()));
         }
 
-        if let Some((relative, resource)) = self.resolve(&segments, trailing_slash) {
+        if let Some((relative, resource)) = resolved {
             return respond(request, &relative, resource);
         }
 
         if let Some(index) = self.spa_index
             && !excluded
-            && let Some(resource) = self.read(index)
         {
-            return respond(request, index, resource);
+            match self.read(index) {
+                Ok(Some(resource)) => return respond(request, index, resource),
+                Ok(None) => {}
+                Err(_) => return server_error(),
+            }
         }
 
         empty_response(StatusCode::NOT_FOUND)
@@ -191,18 +205,23 @@ impl StaticAssets {
 
     fn is_excluded(&self, path: &str) -> bool {
         self.excluded_prefixes.iter().any(|prefix| {
-            path == *prefix
+            let prefix = prefix.as_str();
+            path == prefix
                 || path
                     .strip_prefix(prefix)
                     .is_some_and(|rest| rest.starts_with('/'))
         })
     }
 
-    fn resolve(&self, segments: &[String], trailing_slash: bool) -> Option<(String, Resource)> {
+    fn resolve(
+        &self,
+        segments: &[String],
+        trailing_slash: bool,
+    ) -> std::io::Result<Option<(String, Resource)>> {
         if segments.is_empty() {
-            return self
-                .read("index.html")
-                .map(|resource| ("index.html".to_owned(), resource));
+            return Ok(self
+                .read("index.html")?
+                .map(|resource| ("index.html".to_owned(), resource)));
         }
 
         let base = segments.join("/");
@@ -212,32 +231,47 @@ impl StaticAssets {
             base.clone()
         };
 
-        if let Some(resource) = self.read(&candidate) {
-            return Some((candidate, resource));
+        if let Some(resource) = self.read(&candidate)? {
+            return Ok(Some((candidate, resource)));
         }
 
         if !trailing_slash {
             let index = format!("{base}/index.html");
-            if let Some(resource) = self.read(&index) {
-                return Some((index, resource));
+            if let Some(resource) = self.read(&index)? {
+                return Ok(Some((index, resource)));
             }
         }
 
-        None
+        Ok(None)
     }
 
-    fn read(&self, relative: &str) -> Option<Resource> {
+    fn read(&self, relative: &str) -> std::io::Result<Option<Resource>> {
         match &self.source {
-            Source::Disk(root) => disk_path(root, relative)
-                .and_then(|path| std::fs::read(path).ok())
-                .map(|bytes| Resource {
-                    bytes: Cow::Owned(bytes),
-                    etag: None,
-                }),
-            Source::Embedded(site) => site.files.get(relative).map(|file| Resource {
+            Source::Disk(root) => {
+                let Some(path) = disk_path(root, relative) else {
+                    return Ok(None);
+                };
+                let metadata = match std::fs::metadata(&path) {
+                    Ok(metadata) => metadata,
+                    Err(error) if is_missing_file(&error) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                if !metadata.is_file() {
+                    return Ok(None);
+                }
+                match std::fs::read(&path) {
+                    Ok(bytes) => Ok(Some(Resource {
+                        bytes: Cow::Owned(bytes),
+                        etag: None,
+                    })),
+                    Err(error) if is_missing_file(&error) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            }
+            Source::Embedded(site) => Ok(site.files.get(relative).map(|file| Resource {
                 bytes: Cow::Borrowed(file.bytes),
                 etag: Some(file.etag.clone()),
-            }),
+            })),
         }
     }
 }
@@ -319,6 +353,22 @@ fn disk_path(root: &Path, relative: &str) -> Option<PathBuf> {
 
 fn empty_response(status: StatusCode) -> http::response::Builder {
     HttpResponse::builder().status(status)
+}
+
+fn server_error() -> HttpResponse<Body> {
+    empty_response(StatusCode::INTERNAL_SERVER_ERROR)
+        .body(Body::empty())
+        .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
+}
+
+fn is_missing_file(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::NotADirectory
+            | std::io::ErrorKind::IsADirectory
+            | std::io::ErrorKind::InvalidFilename
+    )
 }
 
 fn cache_control(relative: &str) -> &'static str {

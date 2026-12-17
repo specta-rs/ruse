@@ -533,15 +533,12 @@ fn path_under(path: &str, prefix: &str) -> bool {
 ///
 /// The prefix has already matched the path through [`path_under`].
 fn relative_uri(uri: &http::Uri, prefix: &str) -> http::Uri {
-    let depth = prefix
-        .trim_start_matches('/')
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .count();
-    if depth == 0 {
+    let prefix = prefix.trim_start_matches('/');
+    if prefix.is_empty() {
         return uri.clone();
     }
 
+    let depth = prefix.split('/').count();
     let rest = uri
         .path()
         .trim_start_matches('/')

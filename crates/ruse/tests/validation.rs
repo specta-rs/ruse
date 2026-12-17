@@ -53,6 +53,41 @@ struct EnumQuery {
 }
 
 #[derive(Deserialize, Type)]
+#[serde(untagged)]
+enum UntaggedMode {
+    Count(u32),
+}
+
+#[derive(Deserialize, Type)]
+struct UntaggedQuery {
+    mode: Option<UntaggedMode>,
+}
+
+#[derive(Deserialize, Type)]
+#[serde(untagged)]
+enum UntaggedFilter {
+    Mode(DeviceMode),
+    Custom(Option<String>),
+}
+
+#[derive(Deserialize, Type)]
+struct UntaggedFilterQuery {
+    filter: Option<UntaggedFilter>,
+}
+
+#[derive(Deserialize, Type)]
+#[serde(untagged)]
+enum RecursiveFilter {
+    Text(String),
+    Not(Box<RecursiveFilter>),
+}
+
+#[derive(Deserialize, Type)]
+struct RecursiveQuery {
+    filter: Option<RecursiveFilter>,
+}
+
+#[derive(Deserialize, Type)]
 struct CreateUser {
     name: String,
 }
@@ -86,6 +121,20 @@ async fn query_handler(_req: Request<Query<PlainQuery>>) -> Result<Responses<()>
 }
 
 async fn enum_query_handler(_req: Request<Query<EnumQuery>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+async fn untagged_query_handler(_req: Request<Query<UntaggedQuery>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+async fn untagged_filter_handler(
+    _req: Request<Query<UntaggedFilterQuery>>,
+) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+async fn recursive_query_handler(_req: Request<Query<RecursiveQuery>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -304,6 +353,35 @@ fn a_query_with_a_renamed_enum_is_valid() {
         Endpoint::<Query<EnumQuery>>::get("listByMode", "/devices").handle(enum_query_handler),
     );
     router.validate().unwrap();
+}
+
+#[test]
+fn a_query_with_an_untagged_non_string_enum_is_rejected() {
+    let router = Router::new().with(
+        Endpoint::<Query<UntaggedQuery>>::get("listByMode", "/devices")
+            .handle(untagged_query_handler),
+    );
+    let error = router.validate().unwrap_err();
+    assert_eq!(error.kind(), ValidationErrorKind::PartShape);
+}
+
+#[test]
+fn a_query_with_an_untagged_string_decodable_enum_is_valid() {
+    let router = Router::new().with(
+        Endpoint::<Query<UntaggedFilterQuery>>::get("listByFilter", "/devices")
+            .handle(untagged_filter_handler),
+    );
+    router.validate().unwrap();
+}
+
+#[test]
+fn a_recursive_query_enum_does_not_overflow_the_stack() {
+    let router = Router::new().with(
+        Endpoint::<Query<RecursiveQuery>>::get("listByFilter", "/devices")
+            .handle(recursive_query_handler),
+    );
+    let error = router.validate().unwrap_err();
+    assert_eq!(error.kind(), ValidationErrorKind::PartShape);
 }
 
 #[allow(dead_code)]

@@ -6,12 +6,12 @@
 //! path pattern and its type, whether a type is a flat struct, the method's
 //! compatibility with a payload, and duplicates across the router.
 
-use std::{any::TypeId, fmt};
+use std::{any::TypeId, collections::HashSet, fmt};
 
 use http::{HeaderName, HeaderValue, StatusCode};
 use specta::{
     Types,
-    datatype::{DataType, Field, Fields, NamedReferenceType, Reference},
+    datatype::{DataType, Field, Fields, NamedReferenceType, Primitive, Reference},
 };
 
 use crate::{
@@ -564,6 +564,78 @@ pub(crate) fn list_fields(schema: Schema) -> Vec<String> {
     })
 }
 
+/// Whether a field value can be decoded from the single string serde's
+/// untagged-enum `Content` deserializer sees.
+///
+/// `specta_serde` rewrites an enum's unit variants into a single unnamed field
+/// wrapping a generated string literal so the exported shape keeps serde's
+/// renaming. Unwrap those when checking whether an enum or an untagged
+/// variant's payload is a string value.
+fn is_content_string_decodable(
+    data_type: &DataType,
+    types: &Types,
+    visited: &mut HashSet<Reference>,
+) -> bool {
+    match data_type {
+        DataType::Reference(reference) => {
+            if !visited.insert(reference.clone()) {
+                return false;
+            }
+            let decodable = match reference {
+                Reference::Named(reference) => match &reference.inner {
+                    NamedReferenceType::Inline { dt, .. } => {
+                        is_content_string_decodable(dt, types, visited)
+                    }
+                    _ => types
+                        .get(reference)
+                        .and_then(|named| named.ty.as_ref())
+                        .is_some_and(|data_type| {
+                            is_content_string_decodable(data_type, types, visited)
+                        }),
+                },
+                Reference::Opaque(_) => false,
+            };
+            visited.remove(reference);
+            decodable
+        }
+        DataType::Primitive(Primitive::str | Primitive::char) => true,
+        DataType::Nullable(inner) => is_content_string_decodable(inner, types, visited),
+        DataType::Struct(data) => match &data.fields {
+            Fields::Unnamed(fields) if fields.fields.len() == 1 => fields
+                .fields
+                .first()
+                .and_then(|field| field.ty.as_ref())
+                .is_some_and(|ty| is_content_string_decodable(ty, types, visited)),
+            _ => false,
+        },
+        DataType::Enum(data) => {
+            let rewritten = data
+                .attributes
+                .contains_key("specta_serde:enum_repr_rewritten");
+            data.variants
+                .iter()
+                .all(|(_, variant)| match &variant.fields {
+                    Fields::Unit => true,
+                    Fields::Unnamed(fields)
+                        if rewritten
+                            && fields.fields.len() == 1
+                            && !variant
+                                .attributes
+                                .contains_key("specta_serde:hidden_external_payload") =>
+                    {
+                        fields
+                            .fields
+                            .first()
+                            .and_then(|field| field.ty.as_ref())
+                            .is_some_and(|ty| is_content_string_decodable(ty, types, visited))
+                    }
+                    Fields::Named(_) | Fields::Unnamed(_) => false,
+                })
+        }
+        _ => false,
+    }
+}
+
 /// Follows named references to the type they describe.
 ///
 /// `specta` wraps standard types such as `Option<T>` and `Vec<T>` in an
@@ -712,37 +784,40 @@ fn struct_fields(data_type: &DataType, types: &Types) -> Option<Vec<(String, Fie
 }
 
 fn is_string_decodable(data_type: &DataType, types: &Types) -> bool {
+    is_string_decodable_inner(data_type, types, &mut HashSet::new())
+}
+
+fn is_string_decodable_inner(
+    data_type: &DataType,
+    types: &Types,
+    visited: &mut HashSet<Reference>,
+) -> bool {
     match data_type {
         DataType::Primitive(_) => true,
-        DataType::Nullable(inner) => is_string_decodable(inner, types),
-        DataType::List(list) => is_string_decodable(&list.ty, types),
-        DataType::Enum(data) => {
-            // `specta_serde` rewrites an enum's unit variants into a single
-            // unnamed field wrapping the original enum variant so the exported
-            // shape keeps serde's renaming. Unwrap those when checking whether
-            // the enum is a string value.
-            let rewritten = data
-                .attributes
-                .contains_key("specta_serde:enum_repr_rewritten");
-            data.variants
-                .iter()
-                .all(|(_, variant)| match &variant.fields {
-                    Fields::Unit => true,
-                    Fields::Unnamed(fields) if rewritten && fields.fields.len() == 1 => fields
-                        .fields
-                        .first()
-                        .and_then(|field| field.ty.as_ref())
-                        .is_some_and(|ty| is_string_decodable(ty, types)),
-                    Fields::Named(_) | Fields::Unnamed(_) => false,
-                })
+        DataType::Nullable(inner) => is_string_decodable_inner(inner, types, visited),
+        DataType::List(list) => is_string_decodable_inner(&list.ty, types, visited),
+        DataType::Enum(_) => is_content_string_decodable(data_type, types, visited),
+        DataType::Reference(reference) => {
+            if !visited.insert(reference.clone()) {
+                return false;
+            }
+            let decodable = match reference {
+                Reference::Named(reference) => match &reference.inner {
+                    NamedReferenceType::Inline { dt, .. } => {
+                        is_string_decodable_inner(dt, types, visited)
+                    }
+                    _ => types
+                        .get(reference)
+                        .and_then(|named| named.ty.as_ref())
+                        .is_some_and(|data_type| {
+                            is_string_decodable_inner(data_type, types, visited)
+                        }),
+                },
+                Reference::Opaque(_) => false,
+            };
+            visited.remove(reference);
+            decodable
         }
-        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-            NamedReferenceType::Inline { dt, .. } => is_string_decodable(dt, types),
-            _ => types
-                .get(reference)
-                .and_then(|named| named.ty.as_ref())
-                .is_some_and(|data_type| is_string_decodable(data_type, types)),
-        },
         _ => false,
     }
 }
