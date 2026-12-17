@@ -47,8 +47,8 @@ use crate::{
 #[cfg(feature = "multipart")]
 pub(crate) use pairs::Strings;
 pub(crate) use pairs::{
-    cookie_decode, from_headers, from_headers_with, from_pairs, header_pairs, parse_query,
-    path_decode, try_header_pairs,
+    cookie_decode, from_headers, from_headers_with_fields, from_pairs, from_pairs_with,
+    header_fields, header_pairs, parse_query, path_decode, try_header_pairs,
 };
 
 /// Where a request part failed to decode.

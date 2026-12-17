@@ -1,4 +1,8 @@
-use std::{fmt, future::Future, sync::Arc};
+use std::{
+    fmt,
+    future::Future,
+    sync::{Arc, OnceLock},
+};
 
 use bytes::Bytes;
 use http::{
@@ -151,6 +155,7 @@ pub struct Router {
     fallbacks: Vec<FallbackEntry>,
     invalid_prefixes: Vec<&'static str>,
     layers: Vec<Arc<dyn ServerLayer>>,
+    routes: OnceLock<RouteTable>,
 }
 
 impl Default for Router {
@@ -162,6 +167,7 @@ impl Default for Router {
             fallbacks: Vec::new(),
             invalid_prefixes: Vec::new(),
             layers: Vec::new(),
+            routes: OnceLock::new(),
         }
     }
 }
@@ -198,6 +204,7 @@ impl Router {
     pub fn with(mut self, mut endpoint: ErasedEndpoint) -> Self {
         self.wrap_endpoint(&mut endpoint);
         self.endpoints.push(endpoint);
+        self.routes = OnceLock::new();
         self
     }
 
@@ -257,6 +264,7 @@ impl Router {
             self.wrap_endpoint(&mut endpoint);
             self.endpoints.push(endpoint);
         }
+        self.routes = OnceLock::new();
         self
     }
 
@@ -739,57 +747,36 @@ impl Router {
         let path = parts.uri.path();
         let spawner = parts.extensions.get::<Spawner>().cloned();
 
-        // When several patterns match, the most specific one wins: a static
-        // segment beats a parameter, compared segment by segment from the
-        // left, so `/users/me` wins over `/users/:id` whatever the order the
-        // endpoints were added in.
-        let mut matched: Option<Match<'_>> = None;
-        // A `HEAD` request with no explicit `HEAD` endpoint is served by the
-        // matching `GET` one, as RFC 9110 §9.3.2 allows. An explicit `HEAD`
-        // endpoint always wins.
-        let mut implicit_head: Option<Match<'_>> = None;
-        let mut allowed = Vec::new();
-        for endpoint in &self.endpoints {
-            let Some(params) = match_path(endpoint.path(), path) else {
-                continue;
-            };
-            if Some(endpoint.method()) == method {
-                Match::keep_most_specific(&mut matched, endpoint, params);
-                continue;
-            }
-            if method == Some(Method::Head) && endpoint.method() == Method::Get {
-                Match::keep_most_specific(&mut implicit_head, endpoint, params);
-            } else if !allowed.contains(&endpoint.method()) {
-                allowed.push(endpoint.method());
-            }
-            // `HEAD` is allowed wherever `GET` is, implicitly or explicitly.
-            if endpoint.method() == Method::Get && !allowed.contains(&Method::Head) {
-                allowed.push(Method::Head);
-            }
-        }
+        let routes = self.routes.get_or_init(|| RouteTable::new(&self.endpoints));
+        let outcome = routes.match_route(&self.endpoints, method, path);
 
-        if let Some(Match {
-            endpoint, params, ..
-        }) = matched.or(implicit_head)
-        {
-            // Only a layered request pays for the metadata copy.
-            let metadata = (!endpoint.layers().is_empty()).then(|| ServerRequest::new(&parts));
-            let raw = Incoming {
-                path_params: params,
-                parts,
-                body: Body::new(body),
-            };
-            let decode_errors = DecodeErrors::new(self.on_decode_error_for(endpoint));
-            let response = endpoint.call(raw, decode_errors);
-            let response = match &metadata {
-                Some(metadata) => {
-                    layer::wrap(endpoint.layers(), Some(endpoint), metadata, response)
-                }
-                None => response,
-            };
-            let response = detach(response, endpoint.is_uninterruptible(), spawner).await;
-            return for_head(response, method);
-        }
+        let allowed = match outcome {
+            RouteOutcome::Matched {
+                endpoint: index,
+                params,
+            } => {
+                let endpoint = &self.endpoints[index];
+                // Only a layered request pays for the metadata copy.
+                let metadata = (!endpoint.layers().is_empty()).then(|| ServerRequest::new(&parts));
+                let raw = Incoming {
+                    path_params: params,
+                    parts,
+                    body: Body::new(body),
+                };
+                let decode_errors = DecodeErrors::new(self.on_decode_error_for(endpoint));
+                let response = endpoint.call(raw, decode_errors);
+                let response = match &metadata {
+                    Some(metadata) => {
+                        layer::wrap(endpoint.layers(), Some(endpoint), metadata, response)
+                    }
+                    None => response,
+                };
+                let response = detach(response, endpoint.is_uninterruptible(), spawner).await;
+                return for_head(response, method);
+            }
+            RouteOutcome::MethodNotAllowed(allowed) => allowed,
+            RouteOutcome::NotFound => Vec::new(),
+        };
 
         let metadata = (!self.layers.is_empty()).then(|| ServerRequest::new(&parts));
         let response: ServerFuture = if allowed.is_empty() {
@@ -838,6 +825,7 @@ impl Router {
             fallbacks,
             invalid_prefixes,
             layers: _,
+            routes: _,
         } = other;
         let scope = Arc::new(EndpointScope {
             annotations,
@@ -858,6 +846,7 @@ impl Router {
             self.fallbacks.push(fallback);
         }
         self.invalid_prefixes.extend(invalid_prefixes);
+        self.routes = OnceLock::new();
         self
     }
 
@@ -879,6 +868,7 @@ impl fmt::Debug for Router {
             .field("fallbacks", &self.fallbacks)
             .field("invalid_prefixes", &self.invalid_prefixes)
             .field("layers", &self.layers.len())
+            .field("routes", &self.routes.get().is_some())
             .finish()
     }
 }
@@ -986,72 +976,280 @@ fn relative_uri(uri: &http::Uri, prefix: &str) -> http::Uri {
     http::Uri::from_parts(parts).unwrap_or_else(|_| uri.clone())
 }
 
-/// An endpoint whose pattern matched the request path.
-struct Match<'a> {
-    endpoint: &'a ErasedEndpoint,
-    params: Vec<(String, String)>,
-    specificity: Vec<bool>,
+/// The compiled routing trie, built once per router from its endpoints.
+///
+/// Every node represents one path segment. Static segments are sorted so a
+/// lookup is a binary search, and at most one `:param` child exists per
+/// node. Walking the trie allocates nothing until an endpoint is chosen, and
+/// visiting static children before the parameter child preserves the
+/// "static beats parameter" specificity order.
+struct RouteTable {
+    nodes: Vec<RouteNode>,
 }
 
-impl<'a> Match<'a> {
-    /// Replaces `best` with this endpoint if its pattern is more specific.
-    ///
-    /// Two matching patterns have the same number of segments, so comparing
-    /// their "is static" flags lexicographically ranks the one whose first
-    /// differing segment is static higher. Equal patterns are duplicate
-    /// routes, which validation rejects; the first one added is kept.
-    fn keep_most_specific(
-        best: &mut Option<Self>,
-        endpoint: &'a ErasedEndpoint,
+#[derive(Default)]
+struct RouteNode {
+    /// Sorted by segment, so lookup is a binary search.
+    static_children: Vec<(Box<str>, usize)>,
+    param_child: Option<usize>,
+    /// Endpoint indices whose pattern ends at this node, in router order.
+    routes: Vec<usize>,
+}
+
+/// What routing a request path and method resolved to.
+enum RouteOutcome {
+    Matched {
+        endpoint: usize,
         params: Vec<(String, String)>,
-    ) {
-        let specificity = specificity(endpoint.path());
-        if best
-            .as_ref()
-            .is_none_or(|best| specificity > best.specificity)
-        {
-            *best = Some(Self {
-                endpoint,
-                params,
-                specificity,
-            });
-        }
-    }
+    },
+    MethodNotAllowed(Vec<Method>),
+    NotFound,
 }
 
-/// Whether each segment of a pattern is static rather than a `:param`.
-fn specificity(pattern: &str) -> Vec<bool> {
-    pattern
-        .trim_start_matches('/')
-        .split('/')
-        .map(|segment| !segment.starts_with(':'))
-        .collect()
-}
-
-fn match_path(pattern: &str, path: &str) -> Option<Vec<(String, String)>> {
-    let pattern_segments = pattern
-        .trim_start_matches('/')
-        .split('/')
-        .collect::<Vec<_>>();
-    let path_segments = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
-    if pattern_segments.len() != path_segments.len() {
-        return None;
-    }
-
-    let mut params = Vec::new();
-    for (pattern_segment, path_segment) in pattern_segments.iter().zip(path_segments) {
-        if let Some(name) = pattern_segment.strip_prefix(':') {
-            // A path parameter is one non-empty segment: `/users/` doesn't
-            // match `/users/:slug` and `/` doesn't match `/:slug`.
-            if path_segment.is_empty() {
-                return None;
+impl RouteTable {
+    fn new(endpoints: &[ErasedEndpoint]) -> Self {
+        let mut nodes = vec![RouteNode::default()];
+        for (index, endpoint) in endpoints.iter().enumerate() {
+            let mut node = 0usize;
+            for segment in endpoint.path().trim_start_matches('/').split('/') {
+                if segment.starts_with(':') {
+                    let child = if let Some(child) = nodes[node].param_child {
+                        child
+                    } else {
+                        let child = nodes.len();
+                        nodes.push(RouteNode::default());
+                        nodes[node].param_child = Some(child);
+                        child
+                    };
+                    node = child;
+                } else {
+                    let existing = nodes[node]
+                        .static_children
+                        .iter()
+                        .find(|(name, _)| name.as_ref() == segment)
+                        .map(|(_, child)| *child);
+                    let child = if let Some(child) = existing {
+                        child
+                    } else {
+                        let child = nodes.len();
+                        nodes.push(RouteNode::default());
+                        nodes[node]
+                            .static_children
+                            .push((Box::from(segment), child));
+                        child
+                    };
+                    node = child;
+                }
             }
-            params.push((name.to_owned(), codec::path_decode(path_segment)));
-        } else if *pattern_segment != path_segment {
-            return None;
+            nodes[node].routes.push(index);
+        }
+        for node in &mut nodes {
+            node.static_children.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        }
+        Self { nodes }
+    }
+
+    fn match_route(
+        &self,
+        endpoints: &[ErasedEndpoint],
+        method: Option<Method>,
+        path: &str,
+    ) -> RouteOutcome {
+        if method == Some(Method::Head) {
+            let mut raw = Vec::new();
+            let mut implicit = None;
+            let mut path_matched = false;
+            let mut segments = path.trim_start_matches('/').split('/');
+            if let Some((endpoint, params)) = self.walk_head(
+                0,
+                &mut segments,
+                &mut raw,
+                endpoints,
+                &mut implicit,
+                &mut path_matched,
+            ) {
+                return RouteOutcome::Matched { endpoint, params };
+            }
+            if let Some((endpoint, params)) = implicit {
+                return RouteOutcome::Matched { endpoint, params };
+            }
+            if path_matched {
+                return RouteOutcome::MethodNotAllowed(self.allowed(endpoints, method, path));
+            }
+            return RouteOutcome::NotFound;
+        }
+
+        if method.is_some() {
+            let mut raw = Vec::new();
+            let mut segments = path.trim_start_matches('/').split('/');
+            if let Some((endpoint, params)) =
+                self.walk_find(0, &mut segments, &mut raw, endpoints, method)
+            {
+                return RouteOutcome::Matched { endpoint, params };
+            }
+        }
+        let allowed = self.allowed(endpoints, method, path);
+        if allowed.is_empty() {
+            RouteOutcome::NotFound
+        } else {
+            RouteOutcome::MethodNotAllowed(allowed)
         }
     }
-    Some(params)
+
+    fn static_child(&self, node: usize, segment: &str) -> Option<usize> {
+        let children = &self.nodes[node].static_children;
+        children
+            .binary_search_by(|(name, _)| name.as_ref().cmp(segment))
+            .ok()
+            .map(|index| children[index].1)
+    }
+
+    /// Finds the first endpoint accepting `method` in specificity order.
+    fn walk_find<'a>(
+        &self,
+        node: usize,
+        segments: &mut std::str::Split<'a, char>,
+        raw: &mut Vec<&'a str>,
+        endpoints: &[ErasedEndpoint],
+        method: Option<Method>,
+    ) -> Option<(usize, Vec<(String, String)>)> {
+        let Some(segment) = segments.next() else {
+            return self.nodes[node].routes.iter().copied().find_map(|index| {
+                (Some(endpoints[index].method()) == method)
+                    .then(|| (index, decode_params(endpoints[index].path(), raw)))
+            });
+        };
+        if let Some(child) = self.static_child(node, segment) {
+            let mut rest = segments.clone();
+            if let Some(found) = self.walk_find(child, &mut rest, raw, endpoints, method) {
+                return Some(found);
+            }
+        }
+        if !segment.is_empty()
+            && let Some(child) = self.nodes[node].param_child
+        {
+            raw.push(segment);
+            let found = self.walk_find(child, segments, raw, endpoints, method);
+            raw.pop();
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    /// Finds an explicit `HEAD` endpoint, or the most specific `GET` one.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_head<'a>(
+        &self,
+        node: usize,
+        segments: &mut std::str::Split<'a, char>,
+        raw: &mut Vec<&'a str>,
+        endpoints: &[ErasedEndpoint],
+        implicit: &mut Option<(usize, Vec<(String, String)>)>,
+        path_matched: &mut bool,
+    ) -> Option<(usize, Vec<(String, String)>)> {
+        let Some(segment) = segments.next() else {
+            for &index in &self.nodes[node].routes {
+                *path_matched = true;
+                match endpoints[index].method() {
+                    Method::Head => {
+                        let params = decode_params(endpoints[index].path(), raw);
+                        return Some((index, params));
+                    }
+                    Method::Get if implicit.is_none() => {
+                        *implicit = Some((index, decode_params(endpoints[index].path(), raw)));
+                    }
+                    _ => {}
+                }
+            }
+            return None;
+        };
+        if let Some(child) = self.static_child(node, segment) {
+            let mut rest = segments.clone();
+            if let Some(found) =
+                self.walk_head(child, &mut rest, raw, endpoints, implicit, path_matched)
+            {
+                return Some(found);
+            }
+        }
+        if !segment.is_empty()
+            && let Some(child) = self.nodes[node].param_child
+        {
+            raw.push(segment);
+            let found = self.walk_head(child, segments, raw, endpoints, implicit, path_matched);
+            raw.pop();
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    /// The methods of every endpoint whose pattern matches `path`, in router
+    /// order, with the same deduplication and implicit `HEAD` rules as the
+    /// router has always used.
+    fn allowed(
+        &self,
+        endpoints: &[ErasedEndpoint],
+        method: Option<Method>,
+        path: &str,
+    ) -> Vec<Method> {
+        let mut matched = Vec::new();
+        let mut segments = path.trim_start_matches('/').split('/');
+        self.collect_matched(0, &mut segments, &mut matched);
+        matched.sort_unstable();
+        let mut allowed = Vec::new();
+        for index in matched {
+            let endpoint_method = endpoints[index].method();
+            if Some(endpoint_method) == method {
+                continue;
+            }
+            if method == Some(Method::Head) && endpoint_method == Method::Get {
+                // A HEAD request would have matched the implicit GET already.
+            } else if !allowed.contains(&endpoint_method) {
+                allowed.push(endpoint_method);
+            }
+            if endpoint_method == Method::Get && !allowed.contains(&Method::Head) {
+                allowed.push(Method::Head);
+            }
+        }
+        allowed
+    }
+
+    fn collect_matched(
+        &self,
+        node: usize,
+        segments: &mut std::str::Split<'_, char>,
+        matched: &mut Vec<usize>,
+    ) {
+        let Some(segment) = segments.next() else {
+            matched.extend_from_slice(&self.nodes[node].routes);
+            return;
+        };
+        if let Some(child) = self.static_child(node, segment) {
+            let mut rest = segments.clone();
+            self.collect_matched(child, &mut rest, matched);
+        }
+        if !segment.is_empty()
+            && let Some(child) = self.nodes[node].param_child
+        {
+            self.collect_matched(child, segments, matched);
+        }
+    }
+}
+
+/// Decodes the raw parameter segments of `pattern` into name/value pairs.
+fn decode_params(pattern: &str, raw: &[&str]) -> Vec<(String, String)> {
+    let names = pattern
+        .trim_start_matches('/')
+        .split('/')
+        .filter_map(|segment| segment.strip_prefix(':'));
+    let mut params = Vec::with_capacity(raw.len());
+    for (name, value) in names.zip(raw) {
+        params.push((name.to_owned(), codec::path_decode(value)));
+    }
+    params
 }
 
 /// Runs an uninterruptible endpoint's response future through the spawner.

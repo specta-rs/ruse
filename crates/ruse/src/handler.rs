@@ -1,4 +1,7 @@
-use std::{any::Any, borrow::Cow, fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
+use std::{
+    any::Any, borrow::Cow, cell::OnceCell, fmt, future::Future, marker::PhantomData, pin::Pin,
+    sync::Arc,
+};
 
 use http::{HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
 
@@ -105,7 +108,7 @@ pub struct Request<In: InputType, P = Nil> {
     /// endpoint's middleware don't provide fails to compile.
     pub provided: Provided<P>,
     raw: http::request::Parts,
-    cookies: Vec<(String, String)>,
+    cookies: OnceCell<Vec<(String, String)>>,
 }
 
 impl<In: InputType, P> Request<In, P> {
@@ -152,7 +155,10 @@ impl<In: InputType, P> Request<In, P> {
     /// # }
     /// ```
     pub fn cookie(&self, name: &str) -> Option<&str> {
-        cookie::find(&self.cookies, name)
+        let cookies = self
+            .cookies
+            .get_or_init(|| cookie::values(&self.raw.headers));
+        cookie::find(cookies, name)
     }
 }
 
@@ -632,16 +638,46 @@ type DecodedParts<In> = (
     <In as InputType>::Headers,
 );
 
+/// Decode metadata derived from an endpoint's schemas once, when the handler
+/// is attached, so requests don't rebuild `specta` type definitions.
+pub(crate) struct DecodePlan {
+    path_lists: Vec<String>,
+    query_lists: Vec<String>,
+    header_lists: Vec<String>,
+    header_fields: Option<Vec<String>>,
+}
+
+impl DecodePlan {
+    pub(crate) fn new(input: &InputMeta) -> Self {
+        Self {
+            path_lists: input
+                .path()
+                .map(crate::validate::list_fields)
+                .unwrap_or_default(),
+            query_lists: input
+                .query()
+                .map(crate::validate::list_fields)
+                .unwrap_or_default(),
+            header_lists: input
+                .headers()
+                .map(crate::validate::list_fields)
+                .unwrap_or_default(),
+            header_fields: input.headers().and_then(codec::header_fields),
+        }
+    }
+}
+
 /// Decodes the path, query and headers into the handler's values.
 ///
 /// Parts the endpoint doesn't declare are never looked at.
 fn decode_parts<In: InputType>(
     input: &InputMeta,
+    plan: &DecodePlan,
     path_params: Vec<(String, String)>,
     parts: &http::request::Parts,
 ) -> Result<DecodedParts<In>, DecodeError> {
     let path = decode_part(
-        codec::from_pairs::<In::Path>(path_params, input.path()),
+        codec::from_pairs_with::<In::Path>(path_params, &plan.path_lists),
         DecodeLocation::Path,
     )?;
     let query_pairs = match (input.query(), parts.uri.query()) {
@@ -649,17 +685,21 @@ fn decode_parts<In: InputType>(
         _ => Vec::new(),
     };
     let query = decode_part(
-        codec::from_pairs::<In::Query>(query_pairs, input.query()),
+        codec::from_pairs_with::<In::Query>(query_pairs, &plan.query_lists),
         DecodeLocation::Query,
     )?;
     let typed_headers = if input.headers().is_some() {
         decode_part(
-            codec::from_headers_with::<In::Headers>(&parts.headers, input.headers()),
+            codec::from_headers_with_fields::<In::Headers>(
+                &parts.headers,
+                plan.header_fields.as_deref(),
+                &plan.header_lists,
+            ),
             DecodeLocation::Headers,
         )?
     } else {
         decode_part(
-            codec::from_pairs::<In::Headers>(Vec::new(), None),
+            codec::from_pairs_with::<In::Headers>(Vec::new(), &[]),
             DecodeLocation::Headers,
         )?
     };
@@ -672,6 +712,7 @@ fn decode_parts<In: InputType>(
 /// decoded last so a bad path or query fails before the body is read.
 async fn decode_request<In: InputType>(
     input: &InputMeta,
+    plan: &DecodePlan,
     incoming: Incoming,
     decode_errors: DecodeErrors,
 ) -> Result<Request<In>, HttpResponse<Body>> {
@@ -691,7 +732,7 @@ async fn decode_request<In: InputType>(
         Some(_) | None => (0, 0),
     };
 
-    let (path, query, headers) = decode_parts::<In>(input, path_params, &parts)
+    let (path, query, headers) = decode_parts::<In>(input, plan, path_params, &parts)
         .map_err(|error| decode_errors.response(&error))?;
 
     let cx = DecodeCx {
@@ -719,7 +760,7 @@ async fn decode_request<In: InputType>(
         headers,
         payload,
         provided: Provided::new(Nil),
-        cookies: cookie::values(&parts.headers),
+        cookies: OnceCell::new(),
         raw: parts,
     })
 }
@@ -869,6 +910,7 @@ pub(crate) trait ErasedHandler: Send + Sync + 'static {
 pub(crate) struct HandlerAdapter<F, In, P, Out, Err> {
     pub(crate) handler: F,
     pub(crate) input: InputMeta,
+    pub(crate) decode: DecodePlan,
     pub(crate) responses: Vec<ResponseMeta>,
     pub(crate) errors: Vec<ResponseMeta>,
     #[allow(clippy::type_complexity)]
@@ -910,10 +952,12 @@ where
             let Some(provided) = P::take(&mut cx) else {
                 return status_response(StatusCode::INTERNAL_SERVER_ERROR);
             };
-            let request = match decode_request::<In>(&self.input, request, decode_errors).await {
-                Ok(request) => provide(request, provided),
-                Err(response) => return response,
-            };
+            let request =
+                match decode_request::<In>(&self.input, &self.decode, request, decode_errors).await
+                {
+                    Ok(request) => provide(request, provided),
+                    Err(response) => return response,
+                };
 
             match (self.handler)(request).await {
                 Ok(responses) => encode_selected(

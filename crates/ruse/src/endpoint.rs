@@ -6,7 +6,7 @@ use crate::{
     Reply,
     annotation::{Annotation, Annotations},
     decode_error::DecodeErrorResponse,
-    handler::{ErasedEndpoint, ErasedHandler, HandlerAdapter, Request},
+    handler::{DecodePlan, ErasedEndpoint, ErasedHandler, HandlerAdapter, Request},
     input::{DeclaredPayload, InputType},
     meta::ResponseMeta,
     method::Method,
@@ -812,12 +812,14 @@ where
         Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
     {
         let input = HIn::metadata(self.payload);
+        let decode = DecodePlan::new(&input);
         let raw = input.raw();
         self.erase(
             |responses, errors| {
                 Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr> {
                     handler,
                     input,
+                    decode,
                     responses,
                     errors,
                     _marker: PhantomData,
@@ -897,12 +899,14 @@ where
         let mut supplied = Vec::new();
         layers.into_list().erase(&mut supplied);
         let input = HIn::metadata(self.payload);
+        let decode = DecodePlan::new(&input);
         let raw = input.raw();
         self.erase(
             |responses, errors| {
                 Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr> {
                     handler,
                     input,
+                    decode,
                     responses,
                     errors,
                     _marker: PhantomData,

@@ -25,7 +25,16 @@ pub(crate) fn from_pairs<T: DeserializeOwned>(
     pairs: Vec<(String, String)>,
     schema: Option<Schema>,
 ) -> Result<T, String> {
-    T::deserialize(Pairs::new(pairs, false, schema)).map_err(|error| error.to_string())
+    let lists = schema.map(crate::validate::list_fields).unwrap_or_default();
+    from_pairs_with(pairs, &lists)
+}
+
+/// Decodes a request part from name/value pairs using precomputed list fields.
+pub(crate) fn from_pairs_with<T: DeserializeOwned>(
+    pairs: Vec<(String, String)>,
+    lists: &[String],
+) -> Result<T, String> {
+    T::deserialize(Pairs::new(pairs, false, lists)).map_err(|error| error.to_string())
 }
 
 /// Decodes the request's typed headers from `T`'s own definition.
@@ -67,12 +76,18 @@ pub(crate) fn from_headers_with<T: DeserializeOwned>(
     // exactly as a body's decoder ignores the parts of the request it doesn't
     // model.
     let fields = schema.and_then(header_fields);
-    T::deserialize(Pairs::new(
-        combined_headers(headers, fields.as_deref())?,
-        true,
-        schema,
-    ))
-    .map_err(|error| error.to_string())
+    let lists = schema.map(crate::validate::list_fields).unwrap_or_default();
+    from_headers_with_fields::<T>(headers, fields.as_deref(), &lists)
+}
+
+/// Decodes typed headers using precomputed field and list metadata.
+pub(crate) fn from_headers_with_fields<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    fields: Option<&[String]>,
+    lists: &[String],
+) -> Result<T, String> {
+    T::deserialize(Pairs::new(combined_headers(headers, fields)?, true, lists))
+        .map_err(|error| error.to_string())
 }
 
 /// The header names a typed headers struct declares, in serde's wire form.
@@ -81,7 +96,7 @@ pub(crate) fn from_headers_with<T: DeserializeOwned>(
 /// for it. The names are matched against the lower-case names `http` stores,
 /// so a declaration's field names have to be lowercase (validation checks
 /// that).
-fn header_fields(schema: Schema) -> Option<Vec<String>> {
+pub(crate) fn header_fields(schema: Schema) -> Option<Vec<String>> {
     let mut types = Types::default();
     let data_type = schema.data_type(&mut types);
     let types = types.format(&specta_serde::Format).ok()?;
@@ -263,33 +278,58 @@ fn hex(byte: u8) -> Option<u8> {
     }
 }
 
-/// A map of string values with repeated keys grouped in order.
-struct Pairs {
-    entries: Vec<(String, Vec<String>)>,
-    /// Whether a list value is split on commas, as typed headers are.
-    split_commas: bool,
-    /// The decoded type's definition, for naming its list fields.
-    schema: Option<Schema>,
+/// One field's values: a single value is kept inline, and only a repeated key
+/// allocates a list.
+enum Values {
+    One(String),
+    Many(Vec<String>),
 }
 
-impl Pairs {
-    fn new(pairs: Vec<(String, String)>, split_commas: bool, schema: Option<Schema>) -> Self {
-        let mut entries: Vec<(String, Vec<String>)> = Vec::new();
+impl Values {
+    fn push(&mut self, value: String) {
+        match self {
+            Self::One(first) => {
+                *self = Self::Many(vec![std::mem::take(first), value]);
+            }
+            Self::Many(values) => values.push(value),
+        }
+    }
+
+    fn into_strings(self, split_commas: bool) -> Strings {
+        Strings {
+            values: ValueStrings::from_values(self),
+            split_commas,
+        }
+    }
+}
+
+/// A map of string values with repeated keys grouped in order.
+struct Pairs<'a> {
+    entries: Vec<(String, Values)>,
+    /// Whether a list value is split on commas, as typed headers are.
+    split_commas: bool,
+    /// The fields that decode as an empty list when absent.
+    lists: &'a [String],
+}
+
+impl<'a> Pairs<'a> {
+    fn new(pairs: Vec<(String, String)>, split_commas: bool, lists: &'a [String]) -> Self {
+        let mut entries: Vec<(String, Values)> = Vec::with_capacity(pairs.len());
         for (name, value) in pairs {
             match entries.iter_mut().find(|(existing, _)| *existing == name) {
                 Some((_, values)) => values.push(value),
-                None => entries.push((name, vec![value])),
+                None => entries.push((name, Values::One(value))),
             }
         }
         Self {
             entries,
             split_commas,
-            schema,
+            lists,
         }
     }
 }
 
-impl<'de> Deserializer<'de> for Pairs {
+impl<'de> Deserializer<'de> for Pairs<'_> {
     type Error = de::value::Error;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
@@ -310,7 +350,7 @@ impl<'de> Deserializer<'de> for Pairs {
         fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        let absent = absent_lists(self.schema, &self.entries, fields);
+        let absent = absent_lists(self.lists, &self.entries, fields);
         visitor.visit_map(PairsMap::new(self.entries, absent, self.split_commas))
     }
 
@@ -347,21 +387,19 @@ impl<'de> Deserializer<'de> for Pairs {
 /// The list fields `fields` declares that `entries` leaves out.
 ///
 /// Only a variable-length list is filled in: an `Option` stays `None` and a
-/// field with a serde default keeps it. The `specta` definition is only read
-/// when a field is missing, so a complete request never pays for it.
+/// field with a serde default keeps it.
 fn absent_lists(
-    schema: Option<Schema>,
-    entries: &[(String, Vec<String>)],
+    lists: &[String],
+    entries: &[(String, Values)],
     fields: &'static [&'static str],
 ) -> Vec<String> {
+    if lists.is_empty() {
+        return Vec::new();
+    }
     let missing = |name: &str| !entries.iter().any(|(existing, _)| existing == name);
     if fields.iter().all(|name| !missing(name)) {
         return Vec::new();
     }
-    let Some(schema) = schema else {
-        return Vec::new();
-    };
-    let lists = crate::validate::list_fields(schema);
     fields
         .iter()
         .filter(|name| missing(name) && lists.iter().any(|list| list == *name))
@@ -370,17 +408,17 @@ fn absent_lists(
 }
 
 struct PairsMap {
-    entries: std::vec::IntoIter<(String, Vec<String>)>,
+    entries: std::vec::IntoIter<(String, Values)>,
     /// The absent list fields, after every entry.
     absent: std::vec::IntoIter<String>,
-    current: Option<Vec<String>>,
+    current: Option<Values>,
     /// Whether the key just yielded is one of `absent`.
     current_absent: bool,
     split_commas: bool,
 }
 
 impl PairsMap {
-    fn new(entries: Vec<(String, Vec<String>)>, absent: Vec<String>, split_commas: bool) -> Self {
+    fn new(entries: Vec<(String, Values)>, absent: Vec<String>, split_commas: bool) -> Self {
         Self {
             entries: entries.into_iter(),
             absent: absent.into_iter(),
@@ -425,10 +463,7 @@ impl<'de> MapAccess<'de> for PairsMap {
             .current
             .take()
             .ok_or_else(|| de::Error::custom("value without a key"))?;
-        seed.deserialize(Strings {
-            values,
-            split_commas: self.split_commas,
-        })
+        seed.deserialize(values.into_strings(self.split_commas))
     }
 }
 
@@ -493,9 +528,33 @@ impl<'de> SeqAccess<'de> for AbsentSeq {
     }
 }
 
+/// One field's values, keeping the single-value case inline.
+enum ValueStrings {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl ValueStrings {
+    fn from_values(values: Values) -> Self {
+        match values {
+            Values::One(value) => Self::One(value),
+            Values::Many(values) => Self::Many(values),
+        }
+    }
+
+    #[cfg(feature = "multipart")]
+    fn from_vec(mut values: Vec<String>) -> Self {
+        if values.len() == 1 {
+            Self::One(values.pop().expect("checked length"))
+        } else {
+            Self::Many(values)
+        }
+    }
+}
+
 /// A field value: one string, or several for a repeated key.
 pub(crate) struct Strings {
-    values: Vec<String>,
+    values: ValueStrings,
     /// Whether the values are header lines to split on commas.
     split_commas: bool,
 }
@@ -505,19 +564,27 @@ impl Strings {
     #[cfg(feature = "multipart")]
     pub(crate) fn new(values: Vec<String>) -> Self {
         Self {
-            values,
+            values: ValueStrings::from_vec(values),
             split_commas: false,
         }
     }
 
     fn single(self, expected: &str) -> Result<String, de::value::Error> {
-        let found = self.values.len();
-        let mut values = self.values.into_iter();
-        match values.next() {
-            Some(value) if values.next().is_none() => Ok(value),
-            _ => Err(de::Error::custom(format!(
-                "expected a single {expected} value, found {found}"
-            ))),
+        match self.values {
+            ValueStrings::One(value) => Ok(value),
+            ValueStrings::Many(values) => {
+                let found = values.len();
+                if found == 1 {
+                    Ok(values
+                        .into_iter()
+                        .next()
+                        .expect("checked there is one value"))
+                } else {
+                    Err(de::Error::custom(format!(
+                        "expected a single {expected} value, found {found}"
+                    )))
+                }
+            }
         }
     }
 
@@ -536,10 +603,11 @@ impl<'de> Deserializer<'de> for Strings {
     type Error = de::value::Error;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        if self.values.len() == 1 {
-            visitor.visit_string(self.values.into_iter().next().expect("checked length"))
-        } else {
-            self.deserialize_seq(visitor)
+        match self.values {
+            ValueStrings::One(value) => visitor.visit_string(value),
+            ValueStrings::Many(values) => visitor.visit_seq(StringsSeq {
+                values: ValuesIter::Many(values.into_iter()),
+            }),
         }
     }
 
@@ -620,19 +688,27 @@ impl<'de> Deserializer<'de> for Strings {
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let values = if self.split_commas {
-            self.values
-                .iter()
-                .flat_map(|value| value.split(','))
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-                .collect()
+            let split = |values: &[String]| -> Vec<String> {
+                values
+                    .iter()
+                    .flat_map(|value| value.split(','))
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let values = match &self.values {
+                ValueStrings::One(value) => split(std::slice::from_ref(value)),
+                ValueStrings::Many(values) => split(values),
+            };
+            ValuesIter::Many(values.into_iter())
         } else {
-            self.values
+            match self.values {
+                ValueStrings::One(value) => ValuesIter::One(Some(value)),
+                ValueStrings::Many(values) => ValuesIter::Many(values.into_iter()),
+            }
         };
-        visitor.visit_seq(StringsSeq {
-            values: values.into_iter(),
-        })
+        visitor.visit_seq(StringsSeq { values })
     }
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
@@ -658,8 +734,22 @@ impl<'de> Deserializer<'de> for Strings {
     }
 }
 
+enum ValuesIter {
+    One(Option<String>),
+    Many(std::vec::IntoIter<String>),
+}
+
+impl ValuesIter {
+    fn next(&mut self) -> Option<String> {
+        match self {
+            Self::One(value) => value.take(),
+            Self::Many(values) => values.next(),
+        }
+    }
+}
+
 struct StringsSeq {
-    values: std::vec::IntoIter<String>,
+    values: ValuesIter,
 }
 
 impl<'de> SeqAccess<'de> for StringsSeq {
@@ -673,7 +763,7 @@ impl<'de> SeqAccess<'de> for StringsSeq {
             return Ok(None);
         };
         seed.deserialize(Strings {
-            values: vec![value],
+            values: ValueStrings::One(value),
             split_commas: false,
         })
         .map(Some)
