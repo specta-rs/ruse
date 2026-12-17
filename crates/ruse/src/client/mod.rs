@@ -105,7 +105,7 @@ mod error;
 mod routes;
 mod url;
 
-pub use args::{Args, ClientPayload};
+pub use args::{Args, ClientInput, ClientPayload};
 pub use error::ClientError;
 pub use routes::Routes;
 

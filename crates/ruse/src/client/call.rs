@@ -9,24 +9,19 @@ use crate::{
         Args, Client, ClientError, Transport, args::ClientPayload, decode, decode::DecodeBodyless,
         error::RequestError, url,
     },
-    input::InputType,
     method::Method,
     middleware::{Authenticated, ErrorsWith, SecuredOf, Stack},
     union::{DecodeResponses, Errors, ResponseSet, Responses},
 };
 
 use std::{future::Future, pin::Pin};
-use serde::Serialize;
 
 impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
 where
-    In: InputType,
+    In: crate::client::ClientInput,
+    In::Payload: ClientPayload,
     Err: ResponseSet,
     G: Stack,
-    In::Path: Serialize,
-    In::Query: Serialize,
-    In::Headers: Serialize,
-    In::Payload: ClientPayload,
 {
     /// Calls the endpoint, decodes a declared response, and returns it.
     ///
@@ -278,8 +273,8 @@ where
     ) -> Result<http::Request<Body>, RequestError> {
         let endpoint_path = self.resolved_path().0;
         let full_path = client.route(self.method(), self.id(), &endpoint_path)?;
-        let path_pairs = url::path_pairs(&args.path)?;
-        let query_pairs = url::query_pairs(&args.query)?;
+        let path_pairs = In::path_pairs(&args.path)?;
+        let query_pairs = In::query_pairs(&args.query)?;
         let relative = url::join(&full_path, &path_pairs, &query_pairs);
         let uri = url::absolute_url(client.base_url_str(), &relative);
         let uri = http::Uri::try_from(&uri)
@@ -288,7 +283,7 @@ where
         let mut builder = http::Request::builder()
             .method(http_method(self.method()))
             .uri(uri);
-        for (name, value) in url::header_pairs(&args.headers)? {
+        for (name, value) in In::header_pairs(&args.headers)? {
             let name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|error| RequestError::Encode(format!("invalid header name: {error}")))?;
             let value = HeaderValue::from_str(&value)
@@ -297,7 +292,7 @@ where
         }
 
         let (body, content_type) =
-            In::Payload::encode(args.payload, self.payload_options().content_type)?;
+            <In::Payload as ClientPayload>::encode(args.payload, self.payload_options().content_type)?;
         let mut request = builder
             .body(body)
             .map_err(|error| RequestError::Encode(error.to_string()))?;

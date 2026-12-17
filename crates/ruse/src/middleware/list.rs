@@ -218,13 +218,343 @@ impl<T, Rest> Has<T, Here> for Cons<T, Rest> {
 }
 
 #[diagnostic::do_not_recommend]
-impl<T, H, Rest: Has<T, I>, I> Has<T, There<I>> for Cons<H, Rest> {
+impl<T, H0, Rest> Has<T, There<Here>> for Cons<H0, Cons<T, Rest>> {
     fn get(&self) -> &T {
-        self.1.get()
+        &self.1.0
     }
 
     fn get_mut(&mut self) -> &mut T {
-        self.1.get_mut()
+        &mut self.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, Rest> Has<T, There<There<Here>>> for Cons<H0, Cons<H1, Cons<T, Rest>>> {
+    fn get(&self) -> &T {
+        &self.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, Rest> Has<T, There<There<There<Here>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<T, Rest>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, Rest> Has<T, There<There<There<There<Here>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<T, Rest>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, Rest> Has<T, There<There<There<There<There<Here>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<T, Rest>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, Rest> Has<T, There<There<There<There<There<There<Here>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<T, Rest>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, Rest> Has<T, There<There<There<There<There<There<There<Here>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<T, Rest>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, Rest> Has<T, There<There<There<There<There<There<There<There<Here>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<T, Rest>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, Rest> Has<T, There<There<There<There<There<There<There<There<There<Here>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<T, Rest>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<T, Rest>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<T, Rest>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<T, Rest>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<T, Rest>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<T, Rest>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<T, Rest>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<T, Rest>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<T, Rest>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<T, Rest>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<T, Rest>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, H26, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, H26, H27, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, H26, H27, H28, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, H26, H27, H28, H29, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Cons<H29, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, H26, H27, H28, H29, H30, Rest> Has<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Cons<H29, Cons<H30, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    fn get(&self) -> &T {
+        &self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        &mut self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0
     }
 }
 
@@ -256,12 +586,281 @@ impl<T, Rest> Remove<T, Here> for Cons<T, Rest> {
 }
 
 #[diagnostic::do_not_recommend]
-impl<T, H, Rest: Remove<T, I>, I> Remove<T, There<I>> for Cons<H, Rest> {
-    type Rest = Cons<H, Rest::Rest>;
+impl<T, H0, Rest> Remove<T, There<Here>> for Cons<H0, Cons<T, Rest>> {
+    type Rest = Cons<H0, Rest>;
 
-    fn remove(self) -> (T, Self::Rest) {
-        let (value, rest) = self.1.remove();
-        (value, Cons(self.0, rest))
+    fn remove(self) -> (T, Cons<H0, Rest>) {
+        (self.1.0, Cons(self.0, self.1.1))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, Rest> Remove<T, There<There<Here>>> for Cons<H0, Cons<H1, Cons<T, Rest>>> {
+    type Rest = Cons<H0, Cons<H1, Rest>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Rest>>) {
+        (self.1.1.0, Cons(self.0, Cons(self.1.0, self.1.1.1)))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, Rest> Remove<T, There<There<There<Here>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<T, Rest>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Rest>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Rest>>>) {
+        (self.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, self.1.1.1.1))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, Rest> Remove<T, There<There<There<There<Here>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<T, Rest>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Rest>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Rest>>>>) {
+        (self.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, self.1.1.1.1.1)))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, Rest> Remove<T, There<There<There<There<There<Here>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<T, Rest>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Rest>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Rest>>>>>) {
+        (self.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, self.1.1.1.1.1.1))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, Rest> Remove<T, There<There<There<There<There<There<Here>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<T, Rest>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Rest>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Rest>>>>>>) {
+        (self.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, self.1.1.1.1.1.1.1)))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, Rest> Remove<T, There<There<There<There<There<There<There<Here>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<T, Rest>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Rest>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Rest>>>>>>>) {
+        (self.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, Rest> Remove<T, There<There<There<There<There<There<There<There<Here>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<T, Rest>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Rest>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Rest>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1)))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, Rest> Remove<T, There<There<There<There<There<There<There<There<There<Here>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<T, Rest>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Rest>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Rest>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<T, Rest>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Rest>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Rest>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1)))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<T, Rest>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Rest>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Rest>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<T, Rest>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Rest>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Rest>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1)))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<T, Rest>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Rest>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Rest>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<T, Rest>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Rest>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Rest>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1)))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<T, Rest>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Rest>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Rest>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<T, Rest>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Rest>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Rest>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1)))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<T, Rest>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Rest>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Rest>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<T, Rest>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Rest>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Rest>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1)))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<T, Rest>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Rest>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Rest>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Rest>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Rest>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1)))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Rest>>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Rest>>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1))))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Rest>>>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Rest>>>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1)))))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Rest>>>>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Rest>>>>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1))))))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Rest>>>>>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Rest>>>>>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1)))))))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Rest>>>>>>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Rest>>>>>>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1))))))))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1)))))))))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, H26, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1))))))))))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, H26, H27, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1)))))))))))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, H26, H27, H28, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1))))))))))))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, H26, H27, H28, H29, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Cons<H29, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Cons<H29, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Cons<H29, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1)))))))))))))))))))))))))))))))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<T, H0, H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, H14, H15, H16, H17, H18, H19, H20, H21, H22, H23, H24, H25, H26, H27, H28, H29, H30, Rest> Remove<T, There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<There<Here>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> for Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Cons<H29, Cons<H30, Cons<T, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> {
+    type Rest = Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Cons<H29, Cons<H30, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>;
+
+    fn remove(self) -> (T, Cons<H0, Cons<H1, Cons<H2, Cons<H3, Cons<H4, Cons<H5, Cons<H6, Cons<H7, Cons<H8, Cons<H9, Cons<H10, Cons<H11, Cons<H12, Cons<H13, Cons<H14, Cons<H15, Cons<H16, Cons<H17, Cons<H18, Cons<H19, Cons<H20, Cons<H21, Cons<H22, Cons<H23, Cons<H24, Cons<H25, Cons<H26, Cons<H27, Cons<H28, Cons<H29, Cons<H30, Rest>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>) {
+        (self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.0, Cons(self.1.0, Cons(self.1.1.0, Cons(self.1.1.1.0, Cons(self.1.1.1.1.0, Cons(self.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, Cons(self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, self.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1))))))))))))))))))))))))))))))))
     }
 }
 
