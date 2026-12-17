@@ -243,8 +243,8 @@ impl<B> Payload<B> {
     /// with `413` when they exceed it. A streamed payload has no limit unless
     /// one is set here, and fails mid-stream when it's exceeded: the next
     /// [`Body::chunk`](crate::Body::chunk) or
-    /// [`Part::chunk`](crate::multipart::Part::chunk) returns an error. A
-    /// [`Raw`](crate::Raw) payload ignores it.
+    /// [`Part::chunk`](crate::multipart::Part::chunk) returns an error. A [`Raw`](crate::Raw) payload is limited the same
+    /// way.
     #[must_use]
     pub const fn max_size(mut self, bytes: u64) -> Self {
         self.options.limits.max_size = Some(bytes);

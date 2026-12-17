@@ -313,11 +313,11 @@ impl Alternative for Body {
 /// `Raw<P>` documents the payload as `P` — its schema, media type and
 /// annotations still reach `OpenAPI` and the clients — but hands the body to
 /// the handler undecoded, as a streamable [`Body`] in
-/// [`Request::payload`](crate::Request). The `Content-Type` is never checked
-/// and no size limit is applied, even one set with
-/// [`Payload::max_size`](crate::Payload::max_size), so the server never
-/// answers `415` or `413` for it. Enforce a limit while reading if you need
-/// one.
+/// [`Request::payload`](crate::Request). The `Content-Type` is never checked,
+/// so the server never answers `415` for it. As with a streamed [`Body`],
+/// there is no default size limit; one set with
+/// [`Payload::max_size`](crate::Payload::max_size) makes reading past it
+/// fail with an error the handler sees, rather than a `413`.
 ///
 /// Use it for a webhook whose body is verified from its signature, a proxy, or
 /// a body in a format Ruse doesn't know. Path, query and headers are decoded
@@ -375,11 +375,16 @@ impl<P: PayloadPart> PayloadPart for Raw<P> {
         P::meta(options)
     }
 
+    /// Like a streamed [`Body`], only an explicit
+    /// [`Payload::max_size`](crate::Payload::max_size) limits the body.
     fn decode(
         body: Body,
-        _: DecodeCx,
+        cx: DecodeCx,
     ) -> impl Future<Output = Result<Self::Value, PayloadError>> + Send {
-        std::future::ready(Ok(body))
+        std::future::ready(Ok(match cx.limits.max_size() {
+            Some(limit) => body.limited(limit),
+            None => body,
+        }))
     }
 }
 

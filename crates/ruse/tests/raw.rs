@@ -271,3 +271,20 @@ fn a_raw_payload_with_state_is_also_marked_raw() {
 
     assert!(router.endpoints()[0].is_raw());
 }
+
+#[tokio::test]
+async fn an_explicit_max_size_limits_a_raw_payload() {
+    const LIMITED: Endpoint<Raw<Json<Payload>>, response::Ok<Text>> =
+        Endpoint::post("limitedRaw", "/limited").payload(ruse::Payload::new().max_size(4));
+    let router = Router::new().with(LIMITED.handle(|req| async move {
+        Ok(Responses::new(match req.payload.collect().await {
+            Ok(body) => format!("{} bytes", body.len()),
+            Err(_) => "too large".to_owned(),
+        }))
+    }));
+
+    let reply = send(&router, "POST", "/limited", &[], b"1234").await;
+    assert_eq!(reply.text(), "4 bytes");
+    let reply = send(&router, "POST", "/limited", &[], b"12345").await;
+    assert_eq!(reply.text(), "too large");
+}
