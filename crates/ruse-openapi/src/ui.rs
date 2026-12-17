@@ -3,7 +3,7 @@
 use ruse::{Endpoint, ErasedEndpoint, Headers, Response, Responses, WithHeaders, response};
 use specta::{Type, Types, datatype::DataType};
 
-use crate::conditional::{self, ConditionalHeaders, EntityHeaders};
+use ruse_static::conditional::{self, ConditionalHeaders, EntityHeaders};
 
 /// The content type of a generated HTML page.
 pub(crate) const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";

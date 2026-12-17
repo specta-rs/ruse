@@ -46,7 +46,6 @@
 #![forbid(unsafe_code)]
 
 mod annotations;
-mod conditional;
 mod endpoint;
 mod error;
 mod generate;

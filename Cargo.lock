@@ -1573,12 +1573,25 @@ dependencies = [
  "insta",
  "jsonschema",
  "ruse",
+ "ruse-static",
  "serde",
  "serde_json",
  "sha2",
  "specta",
  "specta-jsonschema",
  "specta-serde",
+ "tokio",
+]
+
+[[package]]
+name = "ruse-static"
+version = "0.2.1"
+dependencies = [
+ "http",
+ "ruse",
+ "serde",
+ "sha2",
+ "specta",
  "tokio",
 ]
 

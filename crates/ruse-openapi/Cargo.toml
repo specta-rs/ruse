@@ -26,6 +26,7 @@ swagger-cdn = []
 
 [dependencies]
 ruse.workspace = true
+ruse-static.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

@@ -5,10 +5,9 @@ use std::sync::Arc;
 use ruse::{Endpoint, ErasedEndpoint, Headers, Response, Responses, WithHeaders, response};
 use serde_json::Value;
 
-use crate::{
-    OpenAPI, Spec,
-    conditional::{self, ConditionalHeaders, EntityHeaders},
-};
+use ruse_static::conditional::{self, ConditionalHeaders, EntityHeaders};
+
+use crate::{OpenAPI, Spec};
 
 type JsonEndpointApi = Endpoint<
     Headers<ConditionalHeaders>,

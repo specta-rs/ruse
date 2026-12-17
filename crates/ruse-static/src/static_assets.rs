@@ -1,0 +1,331 @@
+use std::path::{Path, PathBuf};
+
+use http::{
+    HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode,
+    header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, ETAG},
+};
+use ruse::{Body, Router};
+
+use crate::conditional::{EntityHeaders, etag};
+
+const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
+const HTML_CACHE: &str = "no-cache";
+const PUBLIC_CACHE: &str = "public, max-age=3600";
+
+/// One file compiled into the binary.
+#[derive(Clone, Copy, Debug)]
+pub struct EmbeddedFile {
+    /// The file's path relative to the site root, using forward slashes.
+    pub path: &'static str,
+    /// The file's contents.
+    pub bytes: &'static [u8],
+}
+
+#[derive(Clone, Debug)]
+enum Source {
+    Disk(PathBuf),
+    Embedded(&'static [EmbeddedFile]),
+}
+
+/// A static site served by a Ruse router fallback.
+///
+/// A debug-style disk source reads files per request; an embedded source serves
+/// bytes compiled into the binary. The site supports `GET` and `HEAD`, resolves
+/// index files, sends strong `ETag`s with conditional `304` responses, and
+/// serves `index.html` for unknown non-protocol routes so a client-side router
+/// can handle them.
+#[derive(Clone, Debug)]
+pub struct StaticAssets {
+    source: Source,
+    spa_index: Option<&'static str>,
+    excluded_prefixes: Vec<&'static str>,
+}
+
+impl StaticAssets {
+    fn new(source: Source) -> Self {
+        Self {
+            source,
+            spa_index: Some("index.html"),
+            excluded_prefixes: vec!["/api", "/.well-known"],
+        }
+    }
+
+    /// Serves files from `root` on disk, reading each file when requested.
+    ///
+    /// This is intended for development builds where the frontend is rebuilt
+    /// while the server is running.
+    pub fn disk(root: impl Into<PathBuf>) -> Self {
+        Self::new(Source::Disk(root.into()))
+    }
+
+    /// Serves files embedded in the binary.
+    pub fn embedded(files: &'static [EmbeddedFile]) -> Self {
+        Self::new(Source::Embedded(files))
+    }
+
+    /// Sets the file served for unknown client-side routes.
+    ///
+    /// The default is `index.html`.
+    #[must_use]
+    pub fn spa_index(mut self, index: &'static str) -> Self {
+        self.spa_index = (!index.is_empty()).then_some(index);
+        self
+    }
+
+    /// Disables the client-side route fallback, so unknown paths return `404`.
+    #[must_use]
+    pub fn without_spa_fallback(mut self) -> Self {
+        self.spa_index = None;
+        self
+    }
+
+    /// Excludes `prefix` and paths beneath it from the client-side route
+    /// fallback, so protocol endpoints keep their own `404` responses.
+    #[must_use]
+    pub fn exclude_prefix(mut self, prefix: &'static str) -> Self {
+        let prefix = prefix.trim_end_matches('/');
+        if !prefix.is_empty() {
+            self.excluded_prefixes.push(prefix);
+        }
+        self
+    }
+
+    /// Adds the static site as the router's fallback.
+    pub fn attach(self, router: Router) -> Router {
+        router.fallback(move |request| {
+            let response = self.serve(&request);
+            async move { response }
+        })
+    }
+
+    /// Handles one request against the static site.
+    ///
+    /// Returns `403` for traversal attempts, `405` for methods other than
+    /// `GET` and `HEAD`, and `404` when no file matches.
+    pub fn serve(&self, request: &HttpRequest<Body>) -> HttpResponse<Body> {
+        let method = request.method();
+        if method != http::Method::GET && method != http::Method::HEAD {
+            return empty_response(StatusCode::METHOD_NOT_ALLOWED)
+                .header(ALLOW, HeaderValue::from_static("GET, HEAD"))
+                .body(Body::empty())
+                .unwrap_or_else(|_| {
+                    empty_response(StatusCode::INTERNAL_SERVER_ERROR)
+                        .body(Body::empty())
+                        .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
+                });
+        }
+
+        let path = request.uri().path();
+        let Some((segments, trailing_slash)) = decode_segments(path) else {
+            return empty_response(StatusCode::FORBIDDEN)
+                .body(Body::empty())
+                .unwrap_or_else(|_| HttpResponse::new(Body::empty()));
+        };
+
+        if let Some((relative, bytes)) = self.resolve(&segments, trailing_slash) {
+            return respond(request, &relative, bytes);
+        }
+
+        if let Some(index) = self.spa_index
+            && !self.is_excluded(path)
+            && let Some(bytes) = self.read(index)
+        {
+            return respond(request, index, bytes);
+        }
+
+        empty_response(StatusCode::NOT_FOUND)
+            .body(Body::empty())
+            .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
+    }
+
+    fn is_excluded(&self, path: &str) -> bool {
+        self.excluded_prefixes.iter().any(|prefix| {
+            path == *prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+
+    fn resolve(&self, segments: &[String], trailing_slash: bool) -> Option<(String, Vec<u8>)> {
+        if segments.is_empty() {
+            return self
+                .read("index.html")
+                .map(|bytes| ("index.html".to_owned(), bytes));
+        }
+
+        let base = segments.join("/");
+        let candidate = if trailing_slash {
+            format!("{base}/index.html")
+        } else {
+            base.clone()
+        };
+
+        if let Some(bytes) = self.read(&candidate) {
+            return Some((candidate, bytes));
+        }
+
+        if !trailing_slash {
+            let index = format!("{base}/index.html");
+            if let Some(bytes) = self.read(&index) {
+                return Some((index, bytes));
+            }
+        }
+
+        None
+    }
+
+    fn read(&self, relative: &str) -> Option<Vec<u8>> {
+        match &self.source {
+            Source::Disk(root) => std::fs::read(disk_path(root, relative)).ok(),
+            Source::Embedded(files) => files
+                .iter()
+                .find(|file| file.path.trim_start_matches('/') == relative)
+                .map(|file| file.bytes.to_vec()),
+        }
+    }
+}
+
+fn respond(request: &HttpRequest<Body>, relative: &str, bytes: Vec<u8>) -> HttpResponse<Body> {
+    let etag = etag(&bytes);
+    let headers = EntityHeaders::new(etag);
+    let cache_control = cache_control(relative);
+
+    if headers.matches_headers(request.headers()) {
+        return empty_response(StatusCode::NOT_MODIFIED)
+            .header(
+                ETAG,
+                HeaderValue::from_str(&headers.etag).unwrap_or(HeaderValue::from_static("")),
+            )
+            .header(CACHE_CONTROL, HeaderValue::from_static(cache_control))
+            .body(Body::empty())
+            .unwrap_or_else(|_| HttpResponse::new(Body::empty()));
+    }
+
+    empty_response(StatusCode::OK)
+        .header(
+            CONTENT_TYPE,
+            HeaderValue::from_static(content_type(relative)),
+        )
+        .header(CACHE_CONTROL, HeaderValue::from_static(cache_control))
+        .header(
+            ETAG,
+            HeaderValue::from_str(&headers.etag).unwrap_or(HeaderValue::from_static("")),
+        )
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
+}
+
+fn disk_path(root: &Path, relative: &str) -> PathBuf {
+    let mut path = root.to_path_buf();
+    for segment in relative.split('/') {
+        path.push(segment);
+    }
+    path
+}
+
+fn empty_response(status: StatusCode) -> http::response::Builder {
+    HttpResponse::builder().status(status)
+}
+
+fn cache_control(relative: &str) -> &'static str {
+    if relative.starts_with("assets/") {
+        IMMUTABLE_CACHE
+    } else if extension(relative).is_some_and(|extension| extension == "html" || extension == "htm")
+    {
+        HTML_CACHE
+    } else {
+        PUBLIC_CACHE
+    }
+}
+
+fn extension(relative: &str) -> Option<String> {
+    relative
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+}
+
+fn content_type(relative: &str) -> &'static str {
+    let extension = extension(relative);
+
+    match extension.as_deref() {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("json" | "map") => "application/json; charset=utf-8",
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("xml") => "application/xml; charset=utf-8",
+        Some("svg") => "image/svg+xml; charset=utf-8",
+        Some("ico") => "image/x-icon",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("avif") => "image/avif",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        Some("wasm") => "application/wasm",
+        Some("pdf") => "application/pdf",
+        Some("webmanifest") => "application/manifest+json; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn decode_segments(path: &str) -> Option<(Vec<String>, bool)> {
+    if !path.starts_with('/') {
+        return None;
+    }
+
+    let decoded = percent_decode(path)?;
+    if decoded.contains('\0') || decoded.contains('\\') {
+        return None;
+    }
+
+    let trailing_slash = decoded.ends_with('/');
+    let mut segments = Vec::new();
+    for segment in decoded.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        if segment == "." || segment == ".." {
+            return None;
+        }
+        segments.push(segment.to_owned());
+    }
+
+    Some((segments, trailing_slash))
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let high = hex_value(bytes[index + 1])?;
+            let low = hex_value(bytes[index + 2])?;
+            out.push((high << 4) | low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
