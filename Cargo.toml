@@ -12,7 +12,7 @@ keywords = ["web", "framework", "typesafe"]
 categories = ["web-programming"]
 
 [workspace.dependencies]
-ruse = { version = "0.2.6", path = "crates/ruse" }
+ruse = { version = "0.2.6", path = "crates/ruse", default-features = false }
 ruse-client = { version = "0.2.6", path = "crates/ruse-client" }
 specta = "2.0.0-rc.29"
 http = "1"
@@ -45,8 +45,8 @@ specta-serde = "0.0.16"
 specta-jsonschema = "0.0.7"
 insta = { version = "1", features = ["json"] }
 jsonschema = { version = "0.65", default-features = false }
-base64 = "0.22"
-sha2 = "0.10"
+base64 = "0.23"
+sha2 = "0.11"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 

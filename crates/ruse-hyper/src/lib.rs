@@ -109,7 +109,7 @@
 //!   handler and encode work runs in its own task and finishes even when the
 //!   client disconnects. Other endpoints are cancelled at their next `await`
 //!   when Hyper drops the response future on disconnect.
-//! - **`WebSocket`s.** When a
+//! - **`WebSocket`s.** Enabled by the default `websocket` feature. When a
 //!   [`WebSocket`](ruse::WebSocket) endpoint accepts a handshake, the adapter
 //!   adds the `Sec-WebSocket-Accept` header to the router's `101` response and,
 //!   once Hyper hands over the upgraded connection, runs the endpoint's socket
@@ -145,6 +145,7 @@
 
 mod into_listener;
 mod serve;
+#[cfg(feature = "websocket")]
 mod ws;
 
 pub use into_listener::IntoListener;

@@ -9,6 +9,10 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = ["websocket"]
+websocket = ["dep:tokio-tungstenite"]
+
 [dependencies]
 ruse.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "time"] }
@@ -16,7 +20,7 @@ hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util.workspace = true
 futures-core.workspace = true
 futures-sink.workspace = true
-tokio-tungstenite.workspace = true
+tokio-tungstenite = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures-util = { workspace = true, features = ["sink"] }

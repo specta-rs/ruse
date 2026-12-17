@@ -16,7 +16,9 @@ use hyper_util::rt::TokioIo;
 use ruse::{Router, Spawner, Timer, ValidationError};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::{IntoListener, ws};
+use crate::IntoListener;
+#[cfg(feature = "websocket")]
+use crate::ws;
 
 /// A failure from [`serve`].
 ///
@@ -253,8 +255,12 @@ async fn handle(router: &Router, mut request: Request<Incoming>) -> Response<rus
             .get_or_init(|| Spawner::new(|future| drop(tokio::spawn(future))))
             .clone(),
     );
+    #[cfg(feature = "websocket")]
     let pending = ws::prepare(&mut request);
-    let mut response = router.handle(request).await;
+    let response = router.handle(request).await;
+    #[cfg(feature = "websocket")]
+    let mut response = response;
+    #[cfg(feature = "websocket")]
     ws::finish(&mut response, pending);
     response
 }
