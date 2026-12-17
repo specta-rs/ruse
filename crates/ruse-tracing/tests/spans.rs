@@ -218,7 +218,7 @@ async fn records_an_unmatched_request() {
     assert_eq!(field(span, "url.path"), Some("/missing"));
     assert_eq!(field(span, "http.route"), None);
     assert_eq!(field(span, "ruse.operation_id"), None);
-    assert_eq!(field(span, "otel.name"), Some("GET /missing"));
+    assert_eq!(field(span, "otel.name"), Some("GET"));
     assert_eq!(field(span, "http.response.status_code"), Some("404"));
     assert!(state.events.is_empty());
 }

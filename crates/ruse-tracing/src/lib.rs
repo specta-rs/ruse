@@ -63,7 +63,7 @@
 //! | --- | --- |
 //! | `http.request.method` | the request method, such as `GET` |
 //! | `url.path` | the request path, without the query string |
-//! | `otel.name` | `"{METHOD} {route}"`, such as `"GET /users/:id"`, or `"{METHOD} {path}"` when no endpoint matched |
+//! | `otel.name` | `"{METHOD} {route}"`, such as `"GET /users/:id"`, or `"{METHOD}"` alone when no endpoint matched, following the [OpenTelemetry HTTP span conventions](https://opentelemetry.io/docs/specs/semconv/http/http-spans/#name) |
 //! | `http.route` | the endpoint's full route pattern with every prefix, such as `/users/:id`; empty when no endpoint matched |
 //! | `ruse.operation_id` | the endpoint's [operation id](ruse::ErasedEndpoint::operation_id), such as `getUser` or `users.get`; empty when no endpoint matched |
 //! | `ruse.group` | the endpoint's [group id](ruse::GroupInfo::id); empty outside a group |
@@ -73,9 +73,9 @@
 //! | `http.response.headers` | the response headers, redacted; only with [`Tracing::headers`] |
 //!
 //! Fields with no value are declared on the span but left empty, so
-//! subscribers that skip empty fields omit them. Path parameters appear in
-//! `url.path` but not in `http.route` or `otel.name` for a matched endpoint,
-//! which keeps those suitable for grouping. The status code is recorded when
+//! subscribers that skip empty fields omit them. Path parameters and unmatched
+//! paths appear in `url.path` but never in `http.route` or `otel.name`,
+//! which keeps those low-cardinality and suitable for grouping. The status code is recorded when
 //! the response head is ready, before a streamed body has been sent.
 //!
 //! `otel.name` sets the span's name when it is exported through
@@ -194,7 +194,10 @@ impl Tracing {
         let route = endpoint.map(ErasedEndpoint::path);
         let name = match route {
             Some(route) => format!("{method} {route}"),
-            None => format!("{method} {path}"),
+            // The raw path would make one span name per URL; the
+            // OpenTelemetry HTTP conventions name a routeless span after its
+            // method alone.
+            None => method.to_owned(),
         };
 
         // `tracing` builds a static callsite per macro invocation, so the
