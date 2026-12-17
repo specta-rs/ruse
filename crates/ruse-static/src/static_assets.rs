@@ -1,4 +1,9 @@
-use std::path::{Component, Path, PathBuf};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
 use http::{
     HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode,
@@ -21,10 +26,26 @@ pub struct EmbeddedFile {
     pub bytes: &'static [u8],
 }
 
+#[derive(Debug)]
+struct EmbeddedSite {
+    files: HashMap<&'static str, EmbeddedEntry>,
+}
+
+#[derive(Debug)]
+struct EmbeddedEntry {
+    bytes: &'static [u8],
+    etag: String,
+}
+
 #[derive(Clone, Debug)]
 enum Source {
     Disk(PathBuf),
-    Embedded(&'static [EmbeddedFile]),
+    Embedded(Arc<EmbeddedSite>),
+}
+
+struct Resource {
+    bytes: Cow<'static, [u8]>,
+    etag: Option<String>,
 }
 
 /// A static site served by a Ruse router fallback.
@@ -60,7 +81,16 @@ impl StaticAssets {
 
     /// Serves files embedded in the binary.
     pub fn embedded(files: &'static [EmbeddedFile]) -> Self {
-        Self::new(Source::Embedded(files))
+        let mut entries: HashMap<&'static str, EmbeddedEntry> = HashMap::with_capacity(files.len());
+        for file in files {
+            entries
+                .entry(file.path.trim_start_matches('/'))
+                .or_insert_with(|| EmbeddedEntry {
+                    bytes: file.bytes,
+                    etag: etag(file.bytes),
+                });
+        }
+        Self::new(Source::Embedded(Arc::new(EmbeddedSite { files: entries })))
     }
 
     /// Sets the file served for unknown client-side routes.
@@ -81,6 +111,9 @@ impl StaticAssets {
 
     /// Excludes `prefix` and paths beneath it from the client-side route
     /// fallback, so protocol endpoints keep their own `404` responses.
+    ///
+    /// A nested site matches `prefix` relative to its own root, not the
+    /// enclosing router's path.
     #[must_use]
     pub fn exclude_prefix(mut self, prefix: &'static str) -> Self {
         let prefix = prefix.trim_end_matches('/');
@@ -112,36 +145,43 @@ impl StaticAssets {
     /// Handles one request against the static site.
     ///
     /// Returns `403` for traversal attempts, `405` for methods other than
-    /// `GET` and `HEAD`, and `404` when no file matches.
+    /// `GET` and `HEAD` that the site would otherwise serve, and `404` when
+    /// no file matches or the path is excluded.
     pub fn serve(&self, request: &HttpRequest<Body>) -> HttpResponse<Body> {
-        let method = request.method();
-        if method != http::Method::GET && method != http::Method::HEAD {
-            return empty_response(StatusCode::METHOD_NOT_ALLOWED)
-                .header(ALLOW, HeaderValue::from_static("GET, HEAD"))
-                .body(Body::empty())
-                .unwrap_or_else(|_| {
-                    empty_response(StatusCode::INTERNAL_SERVER_ERROR)
-                        .body(Body::empty())
-                        .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
-                });
-        }
-
         let path = request.uri().path();
         let Some((segments, trailing_slash)) = decode_segments(path) else {
             return empty_response(StatusCode::FORBIDDEN)
                 .body(Body::empty())
                 .unwrap_or_else(|_| HttpResponse::new(Body::empty()));
         };
+        let excluded = self.is_excluded(&normalized_path(&segments));
 
-        if let Some((relative, bytes)) = self.resolve(&segments, trailing_slash) {
-            return respond(request, &relative, bytes);
+        let method = request.method();
+        if method != http::Method::GET && method != http::Method::HEAD {
+            if !excluded || self.resolve(&segments, trailing_slash).is_some() {
+                return empty_response(StatusCode::METHOD_NOT_ALLOWED)
+                    .header(ALLOW, HeaderValue::from_static("GET, HEAD"))
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| {
+                        empty_response(StatusCode::INTERNAL_SERVER_ERROR)
+                            .body(Body::empty())
+                            .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
+                    });
+            }
+            return empty_response(StatusCode::NOT_FOUND)
+                .body(Body::empty())
+                .unwrap_or_else(|_| HttpResponse::new(Body::empty()));
+        }
+
+        if let Some((relative, resource)) = self.resolve(&segments, trailing_slash) {
+            return respond(request, &relative, resource);
         }
 
         if let Some(index) = self.spa_index
-            && !self.is_excluded(&normalized_path(&segments))
-            && let Some(bytes) = self.read(index)
+            && !excluded
+            && let Some(resource) = self.read(index)
         {
-            return respond(request, index, bytes);
+            return respond(request, index, resource);
         }
 
         empty_response(StatusCode::NOT_FOUND)
@@ -158,11 +198,11 @@ impl StaticAssets {
         })
     }
 
-    fn resolve(&self, segments: &[String], trailing_slash: bool) -> Option<(String, Vec<u8>)> {
+    fn resolve(&self, segments: &[String], trailing_slash: bool) -> Option<(String, Resource)> {
         if segments.is_empty() {
             return self
                 .read("index.html")
-                .map(|bytes| ("index.html".to_owned(), bytes));
+                .map(|resource| ("index.html".to_owned(), resource));
         }
 
         let base = segments.join("/");
@@ -172,41 +212,51 @@ impl StaticAssets {
             base.clone()
         };
 
-        if let Some(bytes) = self.read(&candidate) {
-            return Some((candidate, bytes));
+        if let Some(resource) = self.read(&candidate) {
+            return Some((candidate, resource));
         }
 
         if !trailing_slash {
             let index = format!("{base}/index.html");
-            if let Some(bytes) = self.read(&index) {
-                return Some((index, bytes));
+            if let Some(resource) = self.read(&index) {
+                return Some((index, resource));
             }
         }
 
         None
     }
 
-    fn read(&self, relative: &str) -> Option<Vec<u8>> {
+    fn read(&self, relative: &str) -> Option<Resource> {
         match &self.source {
-            Source::Disk(root) => {
-                disk_path(root, relative).and_then(|path| std::fs::read(path).ok())
-            }
-            Source::Embedded(files) => files
-                .iter()
-                .find(|file| file.path.trim_start_matches('/') == relative)
-                .map(|file| file.bytes.to_vec()),
+            Source::Disk(root) => disk_path(root, relative)
+                .and_then(|path| std::fs::read(path).ok())
+                .map(|bytes| Resource {
+                    bytes: Cow::Owned(bytes),
+                    etag: None,
+                }),
+            Source::Embedded(site) => site.files.get(relative).map(|file| Resource {
+                bytes: Cow::Borrowed(file.bytes),
+                etag: Some(file.etag.clone()),
+            }),
         }
     }
 }
 
-fn respond(request: &HttpRequest<Body>, relative: &str, bytes: Vec<u8>) -> HttpResponse<Body> {
-    let etag = etag(&bytes);
+fn respond(request: &HttpRequest<Body>, relative: &str, resource: Resource) -> HttpResponse<Body> {
+    let Resource {
+        bytes,
+        etag: cached_etag,
+    } = resource;
+    let etag = cached_etag.unwrap_or_else(|| etag(bytes.as_ref()));
     let headers = EntityHeaders::new(etag);
     let cache_control = cache_control(relative);
     let body = if request.method() == http::Method::HEAD {
         Body::empty()
     } else {
-        Body::from(bytes)
+        match bytes {
+            Cow::Borrowed(slice) => Body::from(slice),
+            Cow::Owned(vec) => Body::from(vec),
+        }
     };
 
     if headers.matches_headers(request.headers()) {

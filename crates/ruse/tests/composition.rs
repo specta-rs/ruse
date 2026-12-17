@@ -602,6 +602,33 @@ async fn a_nested_fallback_under_a_parametrised_prefix_is_reached() {
 }
 
 #[tokio::test]
+async fn a_nested_fallback_receives_a_path_relative_to_its_prefix() {
+    let inner = Router::new().fallback(|request: HttpRequest<Body>| async move {
+        let mut target = request.uri().path().to_owned();
+        if let Some(query) = request.uri().query() {
+            target.push('?');
+            target.push_str(query);
+        }
+        HttpResponse::new(Body::from(target))
+    });
+    let router = Router::new().nest("/docs", inner);
+
+    assert_eq!(
+        send(&router, "GET", "/docs/assets/app.js?v=1", &[], b"")
+            .await
+            .text(),
+        "/assets/app.js?v=1"
+    );
+    assert_eq!(
+        send(&router, "GET", "/docs?tab=home", &[], b"")
+            .await
+            .text(),
+        "/?tab=home"
+    );
+    assert_eq!(send(&router, "GET", "/docs", &[], b"").await.text(), "/");
+}
+
+#[tokio::test]
 async fn a_nested_fallback_is_scoped_to_its_prefix() {
     let inner = Router::new()
         .with(Endpoint::<()>::get("inner", "/inner").handle(unit))

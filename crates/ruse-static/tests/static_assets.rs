@@ -230,6 +230,17 @@ async fn does_not_swallow_protocol_404s() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
+    let response = call(site.assets(), request(Method::POST, "/api/missing", &[])).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(body(response).await.is_empty());
+
+    let response = call(
+        site.assets().exclude_prefix("/oauth"),
+        request(Method::POST, "/oauth/missing", &[]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
     let response = call(site.assets(), request(Method::POST, "/login", &[])).await;
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(header(&response, "allow").as_deref(), Some("GET, HEAD"));
@@ -306,10 +317,16 @@ async fn mounts_multiple_asset_sets_under_prefixes() {
         path: "index.html",
         bytes: b"<html>web</html>",
     }];
-    static DOCS: &[EmbeddedFile] = &[EmbeddedFile {
-        path: "index.html",
-        bytes: b"<html>docs</html>",
-    }];
+    static DOCS: &[EmbeddedFile] = &[
+        EmbeddedFile {
+            path: "index.html",
+            bytes: b"<html>docs</html>",
+        },
+        EmbeddedFile {
+            path: "assets/app.js",
+            bytes: b"console.log('docs')",
+        },
+    ];
 
     let docs = StaticAssets::embedded(DOCS);
     let router =
@@ -320,6 +337,26 @@ async fn mounts_multiple_asset_sets_under_prefixes() {
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body(response).await, b"<html>docs</html>");
+
+    let response = router
+        .handle(request(Method::GET, "/docs/assets/app.js", &[]))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header(&response, "content-type").as_deref(),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert_eq!(
+        header(&response, "cache-control").as_deref(),
+        Some("public, max-age=31536000, immutable")
+    );
+    assert_eq!(body(response).await, b"console.log('docs')");
+
+    let response = router
+        .handle(request(Method::GET, "/docs/api/missing", &[]))
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(body(response).await.is_empty());
 
     let response = router.handle(request(Method::GET, "/login", &[])).await;
     assert_eq!(response.status(), StatusCode::OK);

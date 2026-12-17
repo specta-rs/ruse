@@ -118,8 +118,10 @@ impl Router {
     /// Adds every endpoint from `other`, prefixed by `prefix`.
     ///
     /// Works like [`merge`](Self::merge), and also prefixes each endpoint's
-    /// path and each fallback's scope. The prefix must start with `/` and
-    /// must not end with `/`; an invalid one is reported by validation.
+    /// path and each fallback's scope. A fallback under the prefix receives
+    /// request paths relative to it, so `/v1/users` reaches it as `/users`.
+    /// The prefix must start with `/` and must not end with `/`; an invalid
+    /// one is reported by validation.
     ///
     /// ```ignore
     /// let api = Router::new().with(GET_USER.handle(get_user));
@@ -144,7 +146,9 @@ impl Router {
     /// A fallback added here applies at this router's root. When the router
     /// is [nested](Self::nest), its fallbacks move under the prefix; when it's
     /// [merged](Self::merge), they keep their scopes. The longest matching
-    /// prefix wins, and two fallbacks at the same prefix fail validation.
+    /// prefix wins, and two fallbacks at the same prefix fail validation. A
+    /// fallback receives the request path with its scope's prefix removed,
+    /// while the query string is preserved.
     #[must_use]
     pub fn fallback<F, Fut>(mut self, handler: F) -> Self
     where
@@ -367,7 +371,12 @@ impl Router {
         let response: ServerFuture = if allowed.is_empty() {
             if let Some(fallback) = self.fallback_for(path) {
                 let handler = Arc::clone(&fallback.handler);
+                let prefix = fallback.prefix.clone();
                 Box::pin(async move {
+                    let mut parts = parts;
+                    if !prefix.is_empty() {
+                        parts.uri = relative_uri(&parts.uri, &prefix);
+                    }
                     handler
                         .call(HttpRequest::from_parts(parts, Body::new(body)))
                         .await
@@ -518,6 +527,42 @@ fn path_under(path: &str, prefix: &str) -> bool {
         }
     }
     true
+}
+
+/// Removes the scope `prefix` from `uri`'s path, keeping its query string.
+///
+/// The prefix has already matched the path through [`path_under`].
+fn relative_uri(uri: &http::Uri, prefix: &str) -> http::Uri {
+    let depth = prefix
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .count();
+    if depth == 0 {
+        return uri.clone();
+    }
+
+    let rest = uri
+        .path()
+        .trim_start_matches('/')
+        .splitn(depth + 1, '/')
+        .nth(depth)
+        .unwrap_or("");
+    let path = if rest.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{rest}")
+    };
+    let path_and_query = match uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path,
+    };
+    let Ok(path_and_query) = path_and_query.parse::<http::uri::PathAndQuery>() else {
+        return uri.clone();
+    };
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = Some(path_and_query);
+    http::Uri::from_parts(parts).unwrap_or_else(|_| uri.clone())
 }
 
 fn match_path(pattern: &str, path: &str) -> Option<Vec<(String, String)>> {
