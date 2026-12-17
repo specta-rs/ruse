@@ -107,8 +107,8 @@ pub use layer::{ServerFuture, ServerLayer, ServerRequest};
 pub use meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, ResponseMeta, Schema};
 pub use method::Method;
 pub use middleware::{
-    ApiDef, GroupDef, Handled, Layer, LayerRequest, Middleware, Next, Provided, ProvidesOf, Stack,
-    With,
+    Admits, ApiDef, GroupDef, Handled, Layer, LayerRequest, Middleware, Next, Provided, ProvidesOf,
+    Stack, With,
 };
 #[cfg(feature = "multipart")]
 pub use multipart::{File, Multipart, MultipartStream};

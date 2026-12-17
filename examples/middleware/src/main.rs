@@ -128,6 +128,7 @@ impl Middleware for RateLimit {
 struct MyApi;
 impl ApiDef for MyApi {
     type Middleware = (RequestIds,);
+    type Policy = ();
 }
 
 struct Users;

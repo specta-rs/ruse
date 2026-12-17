@@ -101,6 +101,17 @@ pub trait Middleware: 'static {
     ///     Response::new().annotate(OpenAPI::Description("Missing or invalid session"));
     /// ```
     const ERRORS: Self::Errors = <Self::Errors as ResponseSet>::EMPTY;
+
+    /// The OAuth scopes required when this middleware's security scheme is
+    /// used, written into the `OpenAPI` security requirement.
+    ///
+    /// The default has none. Override it on security middleware whose
+    /// endpoint requires scopes, for example:
+    ///
+    /// ```ignore
+    /// const SCOPES: &'static [&'static str] = &["deployments:approve"];
+    /// ```
+    const SCOPES: &'static [&'static str] = &[];
 }
 
 /// A cons list of middleware declarations, outermost first.
@@ -172,6 +183,7 @@ where
             key: std::any::TypeId::of::<M>(),
             name: std::any::type_name::<M>(),
             security: <M::Security as SchemeList>::METAS,
+            scopes: M::SCOPES,
             layer: None,
         });
         T::slots(level, out);
@@ -195,11 +207,28 @@ impl<T: TypeList<List: Middlewares>> MiddlewareList for T {}
 pub trait ApiDef: 'static {
     /// The API-wide middleware, outermost first.
     type Middleware: MiddlewareList;
+    /// The policy every endpoint of the API must admit, checked when the
+    /// endpoint is handled.
+    ///
+    /// `()` admits every endpoint. An API with mandatory endpoint-level
+    /// middleware supplies its own policy type implementing
+    /// [`Admits`] for the endpoint's [`With`](crate::With) middleware list.
+    type Policy: 'static;
 }
 
 impl ApiDef for () {
     type Middleware = ();
+    type Policy = ();
 }
+
+/// A policy for an endpoint's own middleware, checked when a handler is
+/// attached.
+///
+/// Implement this for an API's [`ApiDef::Policy`] type. The default `()`
+/// implementation admits every endpoint.
+pub trait Admits<Own> {}
+
+impl<Own> Admits<Own> for () {}
 
 /// A group of endpoints: its identity, its API and its middleware.
 ///
@@ -333,6 +362,8 @@ where
 pub trait Membership: 'static {
     /// What [`Endpoint::handle`](crate::Endpoint::handle) returns.
     type Handled;
+    /// The API policy that admits the endpoint's own middleware.
+    type Policy: 'static;
 
     /// Tags a handled endpoint.
     #[doc(hidden)]
@@ -341,6 +372,7 @@ pub trait Membership: 'static {
 
 impl Membership for () {
     type Handled = crate::ErasedEndpoint;
+    type Policy = ();
 
     fn wrap(endpoint: crate::ErasedEndpoint) -> Self::Handled {
         endpoint
@@ -349,6 +381,7 @@ impl Membership for () {
 
 impl<G: GroupDef> Membership for G {
     type Handled = Handled<G>;
+    type Policy = <G::Api as ApiDef>::Policy;
 
     fn wrap(endpoint: crate::ErasedEndpoint) -> Self::Handled {
         Handled {
@@ -545,6 +578,7 @@ mod tests {
     struct MyApi;
     impl ApiDef for MyApi {
         type Middleware = (Ids,);
+        type Policy = ();
     }
 
     struct Users;

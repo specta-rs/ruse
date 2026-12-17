@@ -67,6 +67,7 @@ impl Middleware for TenantFromSession {
 struct MyApi;
 impl ApiDef for MyApi {
     type Middleware = (Ids,);
+    type Policy = ();
 }
 
 struct Users;
@@ -393,4 +394,59 @@ async fn streamed_responses_pass_through_middleware() {
         chunks.push(chunk.unwrap());
     }
     assert_eq!(chunks, ["chunk", "-", "chunk"], "chunks arrive one by one");
+}
+
+// API policies and scopes ----------------------------------------------------
+
+struct Access;
+impl Middleware for Access {
+    type Provides = ();
+    type Requires = ();
+    type Errors = ();
+    type Security = ();
+    const SCOPES: &'static [&'static str] = &["things:read"];
+}
+
+/// An API whose endpoints must declare exactly `Access` as their own
+/// middleware.
+struct GuardedApi;
+impl ApiDef for GuardedApi {
+    type Middleware = ();
+    type Policy = AccessOnly;
+}
+struct AccessOnly;
+impl<Rest> ruse::middleware::Admits<ruse::middleware::list::Cons<Access, Rest>> for AccessOnly {}
+
+struct Guarded;
+impl GroupDef for Guarded {
+    const ID: &'static str = "guarded";
+    type Api = GuardedApi;
+    type Middleware = ();
+}
+
+struct AccessLayer;
+impl Layer for AccessLayer {
+    type Middleware = Access;
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<Access>,
+    ) -> Result<HttpResponse<Body>, Errors<()>> {
+        Ok(next.run(request, ()).await)
+    }
+}
+
+#[test]
+fn endpoint_scopes_are_exposed() {
+    let endpoint =
+        Endpoint::<(), response::Ok<String>, (), With<Guarded, (Access,)>>::get("x", "/x")
+            .handle_with((AccessLayer,), |_| async {
+                Ok(Responses::new(String::new()))
+            });
+    let router = Api::<GuardedApi>::new().group(Group::<Guarded>::new().with(endpoint));
+    let router: Router = router.into_router();
+    assert_eq!(
+        router.endpoints()[0].scopes().collect::<Vec<_>>(),
+        vec!["things:read"]
+    );
 }

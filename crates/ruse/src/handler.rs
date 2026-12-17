@@ -406,6 +406,35 @@ impl ErasedEndpoint {
             .filter(|schemes| !schemes.is_empty())
     }
 
+    /// The OAuth scopes required by this endpoint's middleware, outermost
+    /// first.
+    pub fn scopes(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.middleware
+            .iter()
+            .flat_map(|slot| slot.scopes.iter().copied())
+    }
+
+    /// The endpoint's security requirements with the scopes each middleware
+    /// requires, outermost middleware first.
+    ///
+    /// Each item is one security middleware's schemes and its required
+    /// scopes. `OpenAPI` exporters turn this into the operation's `security`
+    /// list.
+    #[doc(hidden)]
+    pub fn security_with_scopes(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &'static [crate::security::SchemeMeta],
+            &'static [&'static str],
+        ),
+    > + '_ {
+        self.middleware
+            .iter()
+            .filter(|slot| !slot.security.is_empty())
+            .map(|slot| (slot.security, slot.scopes))
+    }
+
     /// The names of the endpoint's middleware, outermost first.
     pub fn middleware(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.middleware.iter().map(|slot| slot.name)

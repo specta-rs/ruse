@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use ruse::security::{SchemeKind, SchemeMeta};
+use ruse::security::{OAuthFlow, OAuthFlows, SchemeKind, SchemeMeta};
 use ruse::{
     Annotation, Annotations, BodyKind, BodyMeta, DecodeErrorResponse, ErasedEndpoint, Format,
     GroupInfo, Method, PayloadMeta, ResponseMeta, Router, Schema, StatusCode, sse::FAILURE_EVENT,
@@ -881,9 +881,59 @@ fn security_scheme_value(scheme: &SchemeMeta) -> Value {
             value.insert("name".into(), Value::String(key.into()));
             value.insert("in".into(), Value::String(location.as_str().into()));
         }
+        SchemeKind::OAuth2 { flows } => {
+            value.insert("type".into(), Value::String("oauth2".into()));
+            value.insert("flows".into(), oauth_flows_value(&flows));
+        }
+        SchemeKind::OpenIdConnect { url } => {
+            value.insert("type".into(), Value::String("openIdConnect".into()));
+            value.insert("openIdConnectUrl".into(), Value::String(url.into()));
+        }
     }
     if let Some(description) = scheme.description {
         value.insert("description".into(), Value::String(description.into()));
+    }
+    Value::Object(value)
+}
+
+fn oauth_flow_value(flow: &OAuthFlow) -> Value {
+    let mut value = Map::new();
+    if let Some(url) = flow.authorization_url {
+        value.insert("authorizationUrl".into(), Value::String(url.into()));
+    }
+    if let Some(url) = flow.token_url {
+        value.insert("tokenUrl".into(), Value::String(url.into()));
+    }
+    if let Some(url) = flow.refresh_url {
+        value.insert("refreshUrl".into(), Value::String(url.into()));
+    }
+    value.insert(
+        "scopes".into(),
+        Value::Object(
+            flow.scopes
+                .iter()
+                .map(|(name, description)| {
+                    ((*name).to_owned(), Value::String((*description).into()))
+                })
+                .collect(),
+        ),
+    );
+    Value::Object(value)
+}
+
+fn oauth_flows_value(flows: &OAuthFlows) -> Value {
+    let mut value = Map::new();
+    if let Some(flow) = &flows.implicit {
+        value.insert("implicit".into(), oauth_flow_value(flow));
+    }
+    if let Some(flow) = &flows.password {
+        value.insert("password".into(), oauth_flow_value(flow));
+    }
+    if let Some(flow) = &flows.client_credentials {
+        value.insert("clientCredentials".into(), oauth_flow_value(flow));
+    }
+    if let Some(flow) = &flows.authorization_code {
+        value.insert("authorizationCode".into(), oauth_flow_value(flow));
     }
     Value::Object(value)
 }
@@ -895,17 +945,23 @@ fn security_scheme_value(scheme: &SchemeMeta) -> Value {
 /// as the list and "all of" as the keys of one requirement object, so the
 /// list is every combination of one scheme per middleware.
 fn security_requirements(endpoint: &ErasedEndpoint) -> Vec<Value> {
-    let mut combinations: Vec<Vec<&'static str>> = vec![Vec::new()];
+    let mut combinations: Vec<Vec<(&'static str, &'static [&'static str])>> = vec![Vec::new()];
     let mut any = false;
-    for schemes in endpoint.security() {
+    for (schemes, scopes) in endpoint.security_with_scopes() {
         any = true;
         combinations = combinations
             .into_iter()
             .flat_map(|combination| {
                 schemes.iter().map(move |scheme| {
                     let mut next = combination.clone();
-                    if !next.contains(&scheme.name) {
-                        next.push(scheme.name);
+                    if let Some((_, existing)) =
+                        next.iter_mut().find(|(name, _)| *name == scheme.name)
+                    {
+                        if !scopes.is_empty() {
+                            *existing = scopes;
+                        }
+                    } else {
+                        next.push((scheme.name, scopes));
                     }
                     next
                 })
@@ -917,11 +973,21 @@ fn security_requirements(endpoint: &ErasedEndpoint) -> Vec<Value> {
     }
     combinations
         .into_iter()
-        .map(|names| {
+        .map(|entries| {
             Value::Object(
-                names
+                entries
                     .into_iter()
-                    .map(|name| (name.to_owned(), Value::Array(Vec::new())))
+                    .map(|(name, scopes)| {
+                        (
+                            name.to_owned(),
+                            Value::Array(
+                                scopes
+                                    .iter()
+                                    .map(|scope| Value::String((*scope).into()))
+                                    .collect(),
+                            ),
+                        )
+                    })
                     .collect(),
             )
         })

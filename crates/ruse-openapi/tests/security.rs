@@ -179,3 +179,128 @@ fn the_document_is_valid_openapi() {
         .collect();
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
+
+// OAuth 2.0 schemes and per-middleware scopes ------------------------------
+
+struct OAuth;
+impl Name for OAuth {
+    const NAME: &'static str = "oauth";
+    const DESCRIPTION: Option<&'static str> = Some("Mattrax OAuth");
+}
+impl ruse::security::OAuth2Name for OAuth {
+    const FLOWS: ruse::security::OAuthFlows = ruse::security::OAuthFlows::authorization_code(
+        ruse::security::OAuthFlow::authorization_code("/oauth/authorize", "/oauth/token")
+            .refresh_url("/oauth/token")
+            .scopes(&[("deployments:read", "Read deployments")]),
+    );
+}
+
+struct Oidc;
+impl Name for Oidc {
+    const NAME: &'static str = "oidc";
+}
+impl ruse::security::OpenIdConnectName for Oidc {
+    const URL: &'static str = "https://idp.example/.well-known/openid-configuration";
+}
+
+struct ReadScope;
+impl Middleware for ReadScope {
+    type Provides = ();
+    type Requires = ();
+    type Errors = ();
+    type Security = (ruse::security::OAuth2<OAuth>,);
+    const SCOPES: &'static [&'static str] = &["deployments:read"];
+}
+
+struct OidcAuth;
+impl Middleware for OidcAuth {
+    type Provides = ();
+    type Requires = ();
+    type Errors = ();
+    type Security = (ruse::security::OpenIdConnect<Oidc>,);
+    const SCOPES: &'static [&'static str] = &["openid"];
+}
+
+struct ScopedLayer;
+impl SecurityLayer for ScopedLayer {
+    type Middleware = ReadScope;
+    async fn authenticate(
+        &self,
+        _credential: CredentialOf<ReadScope>,
+        request: LayerRequest,
+        next: Next<ReadScope>,
+    ) -> Result<HttpResponse<Body>, Errors<()>> {
+        Ok(next.run(request, ()).await)
+    }
+}
+
+struct OidcLayer;
+impl SecurityLayer for OidcLayer {
+    type Middleware = OidcAuth;
+    async fn authenticate(
+        &self,
+        _credential: CredentialOf<OidcAuth>,
+        request: LayerRequest,
+        next: Next<OidcAuth>,
+    ) -> Result<HttpResponse<Body>, Errors<()>> {
+        Ok(next.run(request, ()).await)
+    }
+}
+
+#[test]
+fn oauth2_and_openid_schemes_and_scopes_are_documented() {
+    let router = Router::new()
+        .with(
+            Endpoint::<(), response::Ok<String>, (), With<(), (ReadScope,)>>::get(
+                "deployments",
+                "/deployments",
+            )
+            .handle_with((ScopedLayer,), |_| async {
+                Ok(Responses::new(String::new()))
+            }),
+        )
+        .with(
+            Endpoint::<(), response::Ok<String>, (), With<(), (OidcAuth,)>>::get("oidc", "/oidc")
+                .handle_with((OidcLayer,), |_| async {
+                    Ok(Responses::new(String::new()))
+                }),
+        );
+    let spec = spec(&router);
+    assert_eq!(
+        spec["components"]["securitySchemes"]["oauth"],
+        json!({
+            "type": "oauth2",
+            "description": "Mattrax OAuth",
+            "flows": {
+                "authorizationCode": {
+                    "authorizationUrl": "/oauth/authorize",
+                    "tokenUrl": "/oauth/token",
+                    "refreshUrl": "/oauth/token",
+                    "scopes": {"deployments:read": "Read deployments"},
+                }
+            }
+        })
+    );
+    assert_eq!(
+        spec["components"]["securitySchemes"]["oidc"],
+        json!({
+            "type": "openIdConnect",
+            "openIdConnectUrl": "https://idp.example/.well-known/openid-configuration",
+        })
+    );
+    assert_eq!(
+        spec["paths"]["/deployments"]["get"]["security"],
+        json!([{"oauth": ["deployments:read"]}])
+    );
+    assert_eq!(
+        spec["paths"]["/oidc"]["get"]["security"],
+        json!([{"oidc": ["openid"]}])
+    );
+    let schema: Value = serde_json::from_str(include_str!("schemas/openapi-3.1.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&spec)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}

@@ -147,6 +147,72 @@ pub trait ApiKeyName: Name {
     const LOCATION: ApiKeyIn;
 }
 
+/// One OAuth 2.0 flow, for `OpenAPI`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OAuthFlow {
+    /// The authorization endpoint (`implicit` and `authorizationCode` flows).
+    pub authorization_url: Option<&'static str>,
+    /// The token endpoint (`password`, `clientCredentials` and
+    /// `authorizationCode` flows).
+    pub token_url: Option<&'static str>,
+    /// The refresh endpoint.
+    pub refresh_url: Option<&'static str>,
+    /// Every scope this flow accepts, with its description.
+    pub scopes: &'static [(&'static str, &'static str)],
+}
+
+impl OAuthFlow {
+    /// An `authorizationCode` flow.
+    pub const fn authorization_code(
+        authorization_url: &'static str,
+        token_url: &'static str,
+    ) -> Self {
+        Self {
+            authorization_url: Some(authorization_url),
+            token_url: Some(token_url),
+            refresh_url: None,
+            scopes: &[],
+        }
+    }
+
+    /// Sets the refresh endpoint.
+    pub const fn refresh_url(mut self, url: &'static str) -> Self {
+        self.refresh_url = Some(url);
+        self
+    }
+
+    /// Sets the flow's scopes and their descriptions.
+    pub const fn scopes(mut self, scopes: &'static [(&'static str, &'static str)]) -> Self {
+        self.scopes = scopes;
+        self
+    }
+}
+
+/// The OAuth 2.0 flows a scheme advertises, for `OpenAPI`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct OAuthFlows {
+    /// The `implicit` flow.
+    pub implicit: Option<OAuthFlow>,
+    /// The `password` flow.
+    pub password: Option<OAuthFlow>,
+    /// The `clientCredentials` flow.
+    pub client_credentials: Option<OAuthFlow>,
+    /// The `authorizationCode` flow.
+    pub authorization_code: Option<OAuthFlow>,
+}
+
+impl OAuthFlows {
+    /// Flows with only `authorizationCode` set.
+    pub const fn authorization_code(flow: OAuthFlow) -> Self {
+        Self {
+            implicit: None,
+            password: None,
+            client_credentials: None,
+            authorization_code: Some(flow),
+        }
+    }
+}
+
 /// How a scheme is sent, for `OpenAPI`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SchemeKind {
@@ -163,6 +229,16 @@ pub enum SchemeKind {
         key: &'static str,
         /// Where it's sent.
         location: ApiKeyIn,
+    },
+    /// OAuth 2.0 (`authorizationCode` and other flows).
+    OAuth2 {
+        /// The flows the authorization server supports.
+        flows: OAuthFlows,
+    },
+    /// OpenID Connect discovery.
+    OpenIdConnect {
+        /// The OpenID Connect discovery document URL.
+        url: &'static str,
     },
 }
 
@@ -214,6 +290,26 @@ pub struct Basic<N>(PhantomData<fn() -> N>);
 /// A key in a header, query parameter or cookie. The credential is the key.
 pub struct ApiKey<N>(PhantomData<fn() -> N>);
 
+/// Names an [`OAuth2`] security scheme and its flows.
+pub trait OAuth2Name: Name {
+    /// The OAuth 2.0 flows the scheme advertises.
+    const FLOWS: OAuthFlows;
+}
+
+/// Names an [`OpenIdConnect`] security scheme.
+pub trait OpenIdConnectName: Name {
+    /// The OpenID Connect discovery document URL.
+    const URL: &'static str;
+}
+
+/// An OAuth 2.0 bearer token scheme (RFC 6749). The credential is the token,
+/// extracted like [`Bearer`].
+pub struct OAuth2<N>(PhantomData<fn() -> N>);
+
+/// An OpenID Connect bearer token scheme. The credential is the token,
+/// extracted like [`Bearer`].
+pub struct OpenIdConnect<N>(PhantomData<fn() -> N>);
+
 macro_rules! debug_marker {
     ($($name:ident),+) => {$(
         impl<N> fmt::Debug for $name<N> {
@@ -224,7 +320,7 @@ macro_rules! debug_marker {
     )+};
 }
 
-debug_marker!(Bearer, Basic, ApiKey);
+debug_marker!(Bearer, Basic, ApiKey, OAuth2, OpenIdConnect);
 
 /// The parameters of an `Authorization` header with the auth scheme
 /// `scheme`, matched case-insensitively (RFC 9110 §11.1).
@@ -245,6 +341,56 @@ impl<N: Name> Scheme for Bearer<N> {
         name: N::NAME,
         description: N::DESCRIPTION,
         kind: SchemeKind::Bearer { format: N::FORMAT },
+    };
+    type Credential = Redacted<String>;
+
+    fn decode(request: &LayerRequest) -> Self::Credential {
+        Redacted(
+            authorization(request, "bearer")
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    }
+
+    fn present(credential: &Self::Credential) -> bool {
+        !credential.0.is_empty()
+    }
+
+    fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
+        set_authorization(request, "Bearer", &credential.0);
+    }
+}
+
+impl<N: OAuth2Name> Scheme for OAuth2<N> {
+    const META: SchemeMeta = SchemeMeta {
+        name: N::NAME,
+        description: N::DESCRIPTION,
+        kind: SchemeKind::OAuth2 { flows: N::FLOWS },
+    };
+    type Credential = Redacted<String>;
+
+    fn decode(request: &LayerRequest) -> Self::Credential {
+        Redacted(
+            authorization(request, "bearer")
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    }
+
+    fn present(credential: &Self::Credential) -> bool {
+        !credential.0.is_empty()
+    }
+
+    fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
+        set_authorization(request, "Bearer", &credential.0);
+    }
+}
+
+impl<N: OpenIdConnectName> Scheme for OpenIdConnect<N> {
+    const META: SchemeMeta = SchemeMeta {
+        name: N::NAME,
+        description: N::DESCRIPTION,
+        kind: SchemeKind::OpenIdConnect { url: N::URL },
     };
     type Credential = Redacted<String>;
 

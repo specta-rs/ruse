@@ -11,8 +11,8 @@ use crate::{
     meta::ResponseMeta,
     method::Method,
     middleware::{
-        Chain, ErrorsWith, Layers, Level, Membership, Middlewares, NoOwnMiddleware, ProvidesOf,
-        Stack, Supplied, TakeValues,
+        Admits, Chain, ErrorsWith, Layers, Level, Membership, Middlewares, NoOwnMiddleware,
+        ProvidesOf, Stack, Supplied, TakeValues,
         list::{Exactly, Nil, TypeList},
         supply,
     },
@@ -362,6 +362,7 @@ where
     ) -> <G::Group as Membership>::Handled
     where
         G::Own: NoOwnMiddleware,
+        <G::Group as Membership>::Policy: Admits<G::Own>,
         G::Middleware: Chain<Nil, Idx>,
         In: Specifies<HIn>,
         ProvidesOf<Self>: Specifies<HP>,
@@ -416,6 +417,7 @@ where
     where
         L: TypeList<List: Layers>,
         G::Own: Exactly<<L::List as Layers>::Middleware, LI>,
+        <G::Group as Membership>::Policy: Admits<G::Own>,
         G::Middleware: Chain<Nil, Idx>,
         In: Specifies<HIn>,
         ProvidesOf<Self>: Specifies<HP>,

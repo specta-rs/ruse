@@ -347,6 +347,7 @@ pub(crate) struct Slot {
     pub(crate) key: TypeId,
     pub(crate) name: &'static str,
     pub(crate) security: &'static [crate::security::SchemeMeta],
+    pub(crate) scopes: &'static [&'static str],
     pub(crate) layer: Option<Arc<dyn ErasedLayer>>,
 }
 
