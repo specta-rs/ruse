@@ -7,7 +7,7 @@ expression: spec
     "schemas": {
       "AuditEvent": {
         "additionalProperties": false,
-        "description": " A type no endpoint references, documented with `AdditionalSchemas`.",
+        "description": "A type no endpoint references, documented with `AdditionalSchemas`.",
         "properties": {
           "action": {
             "type": "string"

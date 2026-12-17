@@ -173,3 +173,49 @@ fn parameter_names_follow_serde_renames() {
     assert_eq!(parameters[0]["name"], "user-id");
     assert_eq!(parameters[0]["required"], true);
 }
+
+#[test]
+fn doc_comments_are_trimmed_in_descriptions() {
+    use ruse::Schema;
+    use serde::Serialize;
+    use specta::Type;
+
+    /// The signed-in account.
+    #[derive(Serialize, Type)]
+    struct Account {
+        /// The account's display name.
+        name: String,
+        /// True when the reported manifest matches the desired manifest and no
+        /// declaration is failed or unsupported.
+        manifest_matches: bool,
+    }
+
+    /// The first line.
+    ///
+    /// The second line.
+    #[derive(Serialize, Type)]
+    struct MultiLine {
+        value: u32,
+    }
+
+    const SCHEMAS: &[Schema] = &[Schema::of::<Account>(), Schema::of::<MultiLine>()];
+    let router = ruse::Router::new().annotate(ruse_openapi::OpenAPI::AdditionalSchemas(SCHEMAS));
+    let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0"))
+        .unwrap()
+        .into_value();
+
+    let schemas = &spec["components"]["schemas"];
+    assert_eq!(schemas["Account"]["description"], "The signed-in account.");
+    assert_eq!(
+        schemas["Account"]["properties"]["name"]["description"],
+        "The account's display name."
+    );
+    assert_eq!(
+        schemas["Account"]["properties"]["manifest_matches"]["description"],
+        "True when the reported manifest matches the desired manifest and no\ndeclaration is failed or unsupported."
+    );
+    assert_eq!(
+        schemas["MultiLine"]["description"],
+        "The first line.\n\nThe second line."
+    );
+}

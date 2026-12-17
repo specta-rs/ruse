@@ -107,7 +107,7 @@ pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     // the schema once they have been applied to the type graph. `PhasesFormat`
     // keeps the two wire directions apart, so a field that is only omitted
     // when serializing stays required when it is deserialized.
-    let types = schema::normalize_generic_arguments(types)
+    let types = schema::normalize_types(types)
         .format(&specta_serde::PhasesFormat)
         .map_err(Error::Format)?;
     check_duplicate_names(&types)?;
@@ -1065,8 +1065,8 @@ fn parameter(
     parameter.insert("name".into(), Value::String(name.into()));
     parameter.insert("in".into(), Value::String(location.into()));
     parameter.insert("required".into(), Value::Bool(required));
-    if !field.docs.is_empty() {
-        parameter.insert("description".into(), Value::String(field.docs.to_string()));
+    if let Some(description) = schema::doc_description(&field.docs) {
+        parameter.insert("description".into(), Value::String(description));
     }
     parameter.insert(
         "schema".into(),
@@ -1248,8 +1248,8 @@ fn response(meta: &ResponseMeta, types: &Types) -> Result<Value, Error> {
         for (name, field) in schema::struct_fields(&dt, types)? {
             let mut header = Map::new();
             header.insert("required".into(), Value::Bool(!schema::is_optional(&field)));
-            if !field.docs.is_empty() {
-                header.insert("description".into(), Value::String(field.docs.to_string()));
+            if let Some(description) = schema::doc_description(&field.docs) {
+                header.insert("description".into(), Value::String(description));
             }
             if let Some(dt) = field.ty.as_ref() {
                 header.insert(

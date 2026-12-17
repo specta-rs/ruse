@@ -65,8 +65,67 @@ pub(crate) fn select_phase(dt: &DataType, types: &Types, phase: Phase) -> DataTy
     select_phase_datatype(dt, types, phase)
 }
 
+/// Normalises Rust doc text the way rustdoc does.
+///
+/// Rust keeps doc comments as written, including the leading space from `///`
+/// and indentation shared by every line. This removes the common indentation,
+/// trims trailing whitespace, drops leading and trailing blank lines, and
+/// returns `None` when no text remains.
+pub(crate) fn doc_description(docs: &str) -> Option<String> {
+    let lines: Vec<&str> = docs.lines().map(str::trim_end).collect();
+    let first = lines.iter().position(|line| !line.is_empty())?;
+    let last = lines
+        .iter()
+        .rposition(|line| !line.is_empty())
+        .unwrap_or(first);
+    let lines = &lines[first..=last];
+
+    let mut indent: Option<String> = None;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let leading: String = line
+            .chars()
+            .take_while(|character| character.is_whitespace())
+            .collect();
+        indent = Some(match indent {
+            Some(current) => current
+                .chars()
+                .zip(leading.chars())
+                .take_while(|(left, right)| left == right)
+                .map(|(character, _)| character)
+                .collect(),
+            None => leading,
+        });
+    }
+    let indent = indent.unwrap_or_default();
+
+    let description = lines
+        .iter()
+        .map(|line| {
+            if line.is_empty() {
+                String::new()
+            } else {
+                line.strip_prefix(indent.as_str())
+                    .unwrap_or(line)
+                    .to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!description.is_empty()).then_some(description)
+}
+
+fn normalize_docs(docs: &mut Cow<'static, str>) {
+    *docs = match doc_description(docs) {
+        Some(description) => Cow::Owned(description),
+        None => Cow::Borrowed(""),
+    };
+}
+
 /// Rewrites every inline type used as a generic argument to the datatype it
-/// inlines.
+/// inlines, and normalises doc comments throughout the graph.
 ///
 /// A standard wrapper such as `Vec<Item>` used as a generic argument is a
 /// named reference whose payload is [`NamedReferenceType::Inline`]. Definition
@@ -74,13 +133,14 @@ pub(crate) fn select_phase(dt: &DataType, types: &Types, phase: Phase) -> DataTy
 /// `Env<Vec<String>>` would both key as `Env<Vec>` and collide. Unwrapping
 /// the argument makes the key name what it contains instead, matching
 /// [`datatype_key`].
-pub(crate) fn normalize_generic_arguments(types: Types) -> Types {
+pub(crate) fn normalize_types(types: Types) -> Types {
     types
         .map_roots(|mut dt| {
             normalize_datatype(&mut dt);
             dt
         })
         .map(|mut declaration| {
+            normalize_docs(&mut declaration.docs);
             if let Some(ty) = declaration.ty.as_mut() {
                 normalize_datatype(ty);
             }
@@ -93,8 +153,7 @@ pub(crate) fn normalize_generic_arguments(types: Types) -> Types {
         })
 }
 
-/// Applies [`normalize_generic_arguments`] to one datatype, everywhere it can
-/// appear.
+/// Applies [`normalize_types`] to one datatype, everywhere it can appear.
 fn normalize_datatype(dt: &mut DataType) {
     match dt {
         DataType::Primitive(_) | DataType::Generic(_) => {}
@@ -106,6 +165,7 @@ fn normalize_datatype(dt: &mut DataType) {
         DataType::Struct(strct) => normalize_fields(&mut strct.fields),
         DataType::Enum(enm) => {
             for (_, variant) in &mut enm.variants {
+                normalize_docs(&mut variant.docs);
                 normalize_fields(&mut variant.fields);
             }
         }
@@ -161,6 +221,7 @@ fn normalize_argument(dt: &mut DataType) {
         DataType::Struct(strct) => normalize_fields(&mut strct.fields),
         DataType::Enum(enm) => {
             for (_, variant) in &mut enm.variants {
+                normalize_docs(&mut variant.docs);
                 normalize_fields(&mut variant.fields);
             }
         }
@@ -196,6 +257,7 @@ fn normalize_fields(fields: &mut Fields) {
 }
 
 fn normalize_field(field: &mut Field) {
+    normalize_docs(&mut field.docs);
     if let Some(ty) = field.ty.as_mut() {
         normalize_datatype(ty);
     }
