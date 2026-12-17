@@ -1,7 +1,7 @@
 //! Build-script helper for embedding static assets with `ruse-static`.
 //!
 //! Declare each asset set with [`bundle!`] in `build.rs` and load only the
-//! sets your binary uses with [`ruse_static::bundled_assets!`]:
+//! sets your binary uses with [`ruse_static::bundled!`]:
 //!
 //! ```ignore
 //! // build.rs
@@ -13,7 +13,7 @@
 //!
 //! // src/main.rs
 //! fn assets() -> ruse_static::StaticAssets {
-//!     ruse_static::bundled_assets!(web)
+//!     ruse_static::bundled!(web)
 //! }
 //! ```
 //!
@@ -22,7 +22,7 @@
 //! contents at compile time; release builds fail clearly when it is missing
 //! and embed every file at compile time. Each named bundle is written to its
 //! own generated file, so a bundle that is not referenced by
-//! `bundled_assets!` never contributes bytes to the binary.
+//! `bundled!` never contributes bytes to the binary.
 #![forbid(unsafe_code)]
 
 use std::env;
@@ -66,7 +66,7 @@ macro_rules! bundle {
 }
 
 /// Bundles `directory` as the asset set named `name` for
-/// `ruse_static::bundled_assets!(name)`.
+/// `ruse_static::bundled!(name)`.
 ///
 /// Call this from a Cargo build script. Every file below the directory is
 /// embedded into release builds and tracked with `cargo:rerun-if-changed`.

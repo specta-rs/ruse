@@ -19,17 +19,17 @@ pub use static_assets::{EmbeddedFile, StaticAssets};
 ///
 /// Declare the bundle with `ruse_static_build::bundle!(web, "web/dist")` in
 /// `build.rs` first, then load only the bundles this binary uses with
-/// `ruse_static::bundled_assets!(web)`. Debug builds serve the directory from
+/// `ruse_static::bundled!(web)`. Debug builds serve the directory from
 /// disk at runtime; release builds serve the files embedded into the binary at
 /// compile time. Bundles that are not referenced are not compiled into the
 /// binary.
 ///
 /// ```ignore
-/// let assets = ruse_static::bundled_assets!(web)
+/// let assets = ruse_static::bundled!(web)
 ///     .exclude_prefix("/oauth");
 /// ```
 #[macro_export]
-macro_rules! bundled_assets {
+macro_rules! bundled {
     ($name:ident $(,)?) => {
         include!(concat!(
             env!("OUT_DIR"),
