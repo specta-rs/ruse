@@ -1596,6 +1596,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruse-static-build"
+version = "0.2.1"
+
+[[package]]
 name = "ruse-tracing"
 version = "0.2.1"
 dependencies = [
