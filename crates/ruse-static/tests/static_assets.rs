@@ -277,3 +277,29 @@ async fn serves_embedded_files() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
 }
+
+#[tokio::test]
+async fn mounts_multiple_asset_sets_under_prefixes() {
+    static WEB: &[EmbeddedFile] = &[EmbeddedFile {
+        path: "index.html",
+        bytes: b"<html>web</html>",
+    }];
+    static DOCS: &[EmbeddedFile] = &[EmbeddedFile {
+        path: "index.html",
+        bytes: b"<html>docs</html>",
+    }];
+
+    let docs = StaticAssets::embedded(DOCS);
+    let router =
+        StaticAssets::embedded(WEB).attach(Router::new().nest("/docs", docs.into_router()));
+
+    let response = router
+        .handle(request(Method::GET, "/docs/guide", &[]))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, b"<html>docs</html>");
+
+    let response = router.handle(request(Method::GET, "/login", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, b"<html>web</html>");
+}

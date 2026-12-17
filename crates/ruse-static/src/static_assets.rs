@@ -90,6 +90,17 @@ impl StaticAssets {
         self
     }
 
+    /// Wraps the static site in a router with this site as its fallback.
+    ///
+    /// Useful for mounting several asset sets at different prefixes with
+    /// [`Router::nest`].
+    pub fn into_router(self) -> Router {
+        Router::new().fallback(move |request| {
+            let response = self.serve(&request);
+            async move { response }
+        })
+    }
+
     /// Adds the static site as the router's fallback.
     pub fn attach(self, router: Router) -> Router {
         router.fallback(move |request| {
