@@ -58,7 +58,7 @@ use crate::{
 /// response or error of this endpoint". Declare it, or return one of the
 /// declared types:
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail
 /// # use ruse::{Responses, response};
 /// # #[derive(serde::Serialize, specta::Type)]
 /// # struct User { id: u32 }

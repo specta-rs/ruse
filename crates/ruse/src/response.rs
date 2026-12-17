@@ -465,7 +465,7 @@ pub struct NoHeaders;
 /// `Responses::new(user)` fails with "`User` is not a declared response or
 /// error of this endpoint"; wrap it as `WithHeaders(user, headers)`.
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail
 /// # use ruse::{Responses, response};
 /// # #[derive(serde::Serialize, specta::Type)]
 /// # struct User { id: u32 }

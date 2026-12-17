@@ -294,13 +294,16 @@ impl<T> Sealed for Set<T> {}
     note = "several parts go in a tuple, such as `(Path<UserPath>, Json<CreateUser>)`"
 )]
 pub trait InputParts: Sealed {
-    /// `Unset` or `Set<T>`.
+    /// The four slots this input fills.
+    #[doc(hidden)]
+    type Slots: SlotMarkers;
+    /// Unset or Set<T>.
     type Path;
-    /// `Unset` or `Set<T>`.
+    /// Unset or Set<T>.
     type Query;
-    /// `Unset` or `Set<T>`.
+    /// Unset or Set<T>.
     type Headers;
-    /// `Unset` or `Set<T>`.
+    /// Unset or Set<T>.
     type Payload;
 }
 
@@ -354,6 +357,558 @@ merge!(
 ///
 /// [`Request`](crate::Request) sees `()` for an unset path, query or
 /// headers slot and [`NoPayload`] for an unset payload.
+
+/// A marker tuple for one input's four part slots.
+#[doc(hidden)]
+pub trait SlotMarkers {
+    type Path;
+    type Query;
+    type Headers;
+    type Payload;
+}
+
+/// Resolved values of a valid slot tuple, with declared flags for metadata.
+#[doc(hidden)]
+pub trait ResolveSlots {
+    type Path: DeserializeOwned + Send + Type + 'static;
+    type Query: DeserializeOwned + Send + Type + 'static;
+    type Headers: DeserializeOwned + Send + Type + 'static;
+    type Payload: PayloadPart;
+    const PATH_DECLARED: bool;
+    const QUERY_DECLARED: bool;
+    const HEADERS_DECLARED: bool;
+}
+
+/// Merges two disjoint slot tuples. A tuple declaring the same slot twice has
+/// no implementation, which rejects an input with a duplicated part.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the endpoint's input declares a part twice",
+    label = "declared twice",
+    note = "an input takes at most one `Path`, `Query`, `Headers` and payload"
+)]
+pub trait MergeSlots<Rhs> {
+    type Output: SlotMarkers;
+}
+
+impl SlotMarkers for (Unset, Unset, Unset, Unset) {
+    type Path = Unset;
+    type Query = Unset;
+    type Headers = Unset;
+    type Payload = Unset;
+}
+impl<T0> SlotMarkers for (Set<T0>, Unset, Unset, Unset) {
+    type Path = T0;
+    type Query = Unset;
+    type Headers = Unset;
+    type Payload = Unset;
+}
+impl<T1> SlotMarkers for (Unset, Set<T1>, Unset, Unset) {
+    type Path = Unset;
+    type Query = T1;
+    type Headers = Unset;
+    type Payload = Unset;
+}
+impl<T0, T1> SlotMarkers for (Set<T0>, Set<T1>, Unset, Unset) {
+    type Path = T0;
+    type Query = T1;
+    type Headers = Unset;
+    type Payload = Unset;
+}
+impl<T2> SlotMarkers for (Unset, Unset, Set<T2>, Unset) {
+    type Path = Unset;
+    type Query = Unset;
+    type Headers = T2;
+    type Payload = Unset;
+}
+impl<T0, T2> SlotMarkers for (Set<T0>, Unset, Set<T2>, Unset) {
+    type Path = T0;
+    type Query = Unset;
+    type Headers = T2;
+    type Payload = Unset;
+}
+impl<T1, T2> SlotMarkers for (Unset, Set<T1>, Set<T2>, Unset) {
+    type Path = Unset;
+    type Query = T1;
+    type Headers = T2;
+    type Payload = Unset;
+}
+impl<T0, T1, T2> SlotMarkers for (Set<T0>, Set<T1>, Set<T2>, Unset) {
+    type Path = T0;
+    type Query = T1;
+    type Headers = T2;
+    type Payload = Unset;
+}
+impl<T3> SlotMarkers for (Unset, Unset, Unset, Set<T3>) {
+    type Path = Unset;
+    type Query = Unset;
+    type Headers = Unset;
+    type Payload = T3;
+}
+impl<T0, T3> SlotMarkers for (Set<T0>, Unset, Unset, Set<T3>) {
+    type Path = T0;
+    type Query = Unset;
+    type Headers = Unset;
+    type Payload = T3;
+}
+impl<T1, T3> SlotMarkers for (Unset, Set<T1>, Unset, Set<T3>) {
+    type Path = Unset;
+    type Query = T1;
+    type Headers = Unset;
+    type Payload = T3;
+}
+impl<T0, T1, T3> SlotMarkers for (Set<T0>, Set<T1>, Unset, Set<T3>) {
+    type Path = T0;
+    type Query = T1;
+    type Headers = Unset;
+    type Payload = T3;
+}
+impl<T2, T3> SlotMarkers for (Unset, Unset, Set<T2>, Set<T3>) {
+    type Path = Unset;
+    type Query = Unset;
+    type Headers = T2;
+    type Payload = T3;
+}
+impl<T0, T2, T3> SlotMarkers for (Set<T0>, Unset, Set<T2>, Set<T3>) {
+    type Path = T0;
+    type Query = Unset;
+    type Headers = T2;
+    type Payload = T3;
+}
+impl<T1, T2, T3> SlotMarkers for (Unset, Set<T1>, Set<T2>, Set<T3>) {
+    type Path = Unset;
+    type Query = T1;
+    type Headers = T2;
+    type Payload = T3;
+}
+impl<T0, T1, T2, T3> SlotMarkers for (Set<T0>, Set<T1>, Set<T2>, Set<T3>) {
+    type Path = T0;
+    type Query = T1;
+    type Headers = T2;
+    type Payload = T3;
+}
+
+impl ResolveSlots for (Unset, Unset, Unset, Unset) {
+    type Path = ();
+    type Query = ();
+    type Headers = ();
+    type Payload = NoPayload;
+    const PATH_DECLARED: bool = false;
+    const QUERY_DECLARED: bool = false;
+    const HEADERS_DECLARED: bool = false;
+}
+impl<T0> ResolveSlots for (Set<T0>, Unset, Unset, Unset) where
+    T0: DeserializeOwned + Send + Type + 'static, {
+    type Path = T0;
+    type Query = ();
+    type Headers = ();
+    type Payload = NoPayload;
+    const PATH_DECLARED: bool = true;
+    const QUERY_DECLARED: bool = false;
+    const HEADERS_DECLARED: bool = false;
+}
+impl<T1> ResolveSlots for (Unset, Set<T1>, Unset, Unset) where
+    T1: DeserializeOwned + Send + Type + 'static, {
+    type Path = ();
+    type Query = T1;
+    type Headers = ();
+    type Payload = NoPayload;
+    const PATH_DECLARED: bool = false;
+    const QUERY_DECLARED: bool = true;
+    const HEADERS_DECLARED: bool = false;
+}
+impl<T0, T1> ResolveSlots for (Set<T0>, Set<T1>, Unset, Unset) where
+    T0: DeserializeOwned + Send + Type + 'static,
+    T1: DeserializeOwned + Send + Type + 'static, {
+    type Path = T0;
+    type Query = T1;
+    type Headers = ();
+    type Payload = NoPayload;
+    const PATH_DECLARED: bool = true;
+    const QUERY_DECLARED: bool = true;
+    const HEADERS_DECLARED: bool = false;
+}
+impl<T2> ResolveSlots for (Unset, Unset, Set<T2>, Unset) where
+    T2: DeserializeOwned + Send + Type + 'static, {
+    type Path = ();
+    type Query = ();
+    type Headers = T2;
+    type Payload = NoPayload;
+    const PATH_DECLARED: bool = false;
+    const QUERY_DECLARED: bool = false;
+    const HEADERS_DECLARED: bool = true;
+}
+impl<T0, T2> ResolveSlots for (Set<T0>, Unset, Set<T2>, Unset) where
+    T0: DeserializeOwned + Send + Type + 'static,
+    T2: DeserializeOwned + Send + Type + 'static, {
+    type Path = T0;
+    type Query = ();
+    type Headers = T2;
+    type Payload = NoPayload;
+    const PATH_DECLARED: bool = true;
+    const QUERY_DECLARED: bool = false;
+    const HEADERS_DECLARED: bool = true;
+}
+impl<T1, T2> ResolveSlots for (Unset, Set<T1>, Set<T2>, Unset) where
+    T1: DeserializeOwned + Send + Type + 'static,
+    T2: DeserializeOwned + Send + Type + 'static, {
+    type Path = ();
+    type Query = T1;
+    type Headers = T2;
+    type Payload = NoPayload;
+    const PATH_DECLARED: bool = false;
+    const QUERY_DECLARED: bool = true;
+    const HEADERS_DECLARED: bool = true;
+}
+impl<T0, T1, T2> ResolveSlots for (Set<T0>, Set<T1>, Set<T2>, Unset) where
+    T0: DeserializeOwned + Send + Type + 'static,
+    T1: DeserializeOwned + Send + Type + 'static,
+    T2: DeserializeOwned + Send + Type + 'static, {
+    type Path = T0;
+    type Query = T1;
+    type Headers = T2;
+    type Payload = NoPayload;
+    const PATH_DECLARED: bool = true;
+    const QUERY_DECLARED: bool = true;
+    const HEADERS_DECLARED: bool = true;
+}
+impl<T3> ResolveSlots for (Unset, Unset, Unset, Set<T3>) where
+    T3: PayloadPart, {
+    type Path = ();
+    type Query = ();
+    type Headers = ();
+    type Payload = T3;
+    const PATH_DECLARED: bool = false;
+    const QUERY_DECLARED: bool = false;
+    const HEADERS_DECLARED: bool = false;
+}
+impl<T0, T3> ResolveSlots for (Set<T0>, Unset, Unset, Set<T3>) where
+    T0: DeserializeOwned + Send + Type + 'static,
+    T3: PayloadPart, {
+    type Path = T0;
+    type Query = ();
+    type Headers = ();
+    type Payload = T3;
+    const PATH_DECLARED: bool = true;
+    const QUERY_DECLARED: bool = false;
+    const HEADERS_DECLARED: bool = false;
+}
+impl<T1, T3> ResolveSlots for (Unset, Set<T1>, Unset, Set<T3>) where
+    T1: DeserializeOwned + Send + Type + 'static,
+    T3: PayloadPart, {
+    type Path = ();
+    type Query = T1;
+    type Headers = ();
+    type Payload = T3;
+    const PATH_DECLARED: bool = false;
+    const QUERY_DECLARED: bool = true;
+    const HEADERS_DECLARED: bool = false;
+}
+impl<T0, T1, T3> ResolveSlots for (Set<T0>, Set<T1>, Unset, Set<T3>) where
+    T0: DeserializeOwned + Send + Type + 'static,
+    T1: DeserializeOwned + Send + Type + 'static,
+    T3: PayloadPart, {
+    type Path = T0;
+    type Query = T1;
+    type Headers = ();
+    type Payload = T3;
+    const PATH_DECLARED: bool = true;
+    const QUERY_DECLARED: bool = true;
+    const HEADERS_DECLARED: bool = false;
+}
+impl<T2, T3> ResolveSlots for (Unset, Unset, Set<T2>, Set<T3>) where
+    T2: DeserializeOwned + Send + Type + 'static,
+    T3: PayloadPart, {
+    type Path = ();
+    type Query = ();
+    type Headers = T2;
+    type Payload = T3;
+    const PATH_DECLARED: bool = false;
+    const QUERY_DECLARED: bool = false;
+    const HEADERS_DECLARED: bool = true;
+}
+impl<T0, T2, T3> ResolveSlots for (Set<T0>, Unset, Set<T2>, Set<T3>) where
+    T0: DeserializeOwned + Send + Type + 'static,
+    T2: DeserializeOwned + Send + Type + 'static,
+    T3: PayloadPart, {
+    type Path = T0;
+    type Query = ();
+    type Headers = T2;
+    type Payload = T3;
+    const PATH_DECLARED: bool = true;
+    const QUERY_DECLARED: bool = false;
+    const HEADERS_DECLARED: bool = true;
+}
+impl<T1, T2, T3> ResolveSlots for (Unset, Set<T1>, Set<T2>, Set<T3>) where
+    T1: DeserializeOwned + Send + Type + 'static,
+    T2: DeserializeOwned + Send + Type + 'static,
+    T3: PayloadPart, {
+    type Path = ();
+    type Query = T1;
+    type Headers = T2;
+    type Payload = T3;
+    const PATH_DECLARED: bool = false;
+    const QUERY_DECLARED: bool = true;
+    const HEADERS_DECLARED: bool = true;
+}
+impl<T0, T1, T2, T3> ResolveSlots for (Set<T0>, Set<T1>, Set<T2>, Set<T3>) where
+    T0: DeserializeOwned + Send + Type + 'static,
+    T1: DeserializeOwned + Send + Type + 'static,
+    T2: DeserializeOwned + Send + Type + 'static,
+    T3: PayloadPart, {
+    type Path = T0;
+    type Query = T1;
+    type Headers = T2;
+    type Payload = T3;
+    const PATH_DECLARED: bool = true;
+    const QUERY_DECLARED: bool = true;
+    const HEADERS_DECLARED: bool = true;
+}
+
+impl<T0, T1, T2, T3> MergeSlots<(Unset, Unset, Unset, Unset)> for (Set<T0>, Set<T1>, Set<T2>, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Unset, Unset, Unset, Set<T3>)> for (Set<T0>, Set<T1>, Set<T2>, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2> MergeSlots<(Unset, Unset, Unset, Unset)> for (Set<T0>, Set<T1>, Set<T2>, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Unset);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Unset, Unset, Set<T2>, Unset)> for (Set<T0>, Set<T1>, Unset, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Unset, Unset, Set<T2>, Set<T3>)> for (Set<T0>, Set<T1>, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2> MergeSlots<(Unset, Unset, Set<T2>, Unset)> for (Set<T0>, Set<T1>, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Unset);
+}
+impl<T0, T1, T3> MergeSlots<(Unset, Unset, Unset, Unset)> for (Set<T0>, Set<T1>, Unset, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Unset, Set<T3>);
+}
+impl<T0, T1, T3> MergeSlots<(Unset, Unset, Unset, Set<T3>)> for (Set<T0>, Set<T1>, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Unset, Set<T3>);
+}
+impl<T0, T1> MergeSlots<(Unset, Unset, Unset, Unset)> for (Set<T0>, Set<T1>, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Unset, Unset);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Unset, Set<T1>, Unset, Unset)> for (Set<T0>, Unset, Set<T2>, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Unset, Set<T1>, Unset, Set<T3>)> for (Set<T0>, Unset, Set<T2>, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2> MergeSlots<(Unset, Set<T1>, Unset, Unset)> for (Set<T0>, Unset, Set<T2>, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Unset);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Unset, Set<T1>, Set<T2>, Unset)> for (Set<T0>, Unset, Unset, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Unset, Set<T1>, Set<T2>, Set<T3>)> for (Set<T0>, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2> MergeSlots<(Unset, Set<T1>, Set<T2>, Unset)> for (Set<T0>, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Unset);
+}
+impl<T0, T1, T3> MergeSlots<(Unset, Set<T1>, Unset, Unset)> for (Set<T0>, Unset, Unset, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Unset, Set<T3>);
+}
+impl<T0, T1, T3> MergeSlots<(Unset, Set<T1>, Unset, Set<T3>)> for (Set<T0>, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Unset, Set<T3>);
+}
+impl<T0, T1> MergeSlots<(Unset, Set<T1>, Unset, Unset)> for (Set<T0>, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Unset, Unset);
+}
+impl<T0, T2, T3> MergeSlots<(Unset, Unset, Unset, Unset)> for (Set<T0>, Unset, Set<T2>, Set<T3>) {
+    type Output = (Set<T0>, Unset, Set<T2>, Set<T3>);
+}
+impl<T0, T2, T3> MergeSlots<(Unset, Unset, Unset, Set<T3>)> for (Set<T0>, Unset, Set<T2>, Unset) {
+    type Output = (Set<T0>, Unset, Set<T2>, Set<T3>);
+}
+impl<T0, T2> MergeSlots<(Unset, Unset, Unset, Unset)> for (Set<T0>, Unset, Set<T2>, Unset) {
+    type Output = (Set<T0>, Unset, Set<T2>, Unset);
+}
+impl<T0, T2, T3> MergeSlots<(Unset, Unset, Set<T2>, Unset)> for (Set<T0>, Unset, Unset, Set<T3>) {
+    type Output = (Set<T0>, Unset, Set<T2>, Set<T3>);
+}
+impl<T0, T2, T3> MergeSlots<(Unset, Unset, Set<T2>, Set<T3>)> for (Set<T0>, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Unset, Set<T2>, Set<T3>);
+}
+impl<T0, T2> MergeSlots<(Unset, Unset, Set<T2>, Unset)> for (Set<T0>, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Unset, Set<T2>, Unset);
+}
+impl<T0, T3> MergeSlots<(Unset, Unset, Unset, Unset)> for (Set<T0>, Unset, Unset, Set<T3>) {
+    type Output = (Set<T0>, Unset, Unset, Set<T3>);
+}
+impl<T0, T3> MergeSlots<(Unset, Unset, Unset, Set<T3>)> for (Set<T0>, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Unset, Unset, Set<T3>);
+}
+impl<T0> MergeSlots<(Unset, Unset, Unset, Unset)> for (Set<T0>, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Unset, Unset, Unset);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Set<T0>, Unset, Unset, Unset)> for (Unset, Set<T1>, Set<T2>, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Set<T0>, Unset, Unset, Set<T3>)> for (Unset, Set<T1>, Set<T2>, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2> MergeSlots<(Set<T0>, Unset, Unset, Unset)> for (Unset, Set<T1>, Set<T2>, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Unset);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Set<T0>, Unset, Set<T2>, Unset)> for (Unset, Set<T1>, Unset, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Set<T0>, Unset, Set<T2>, Set<T3>)> for (Unset, Set<T1>, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2> MergeSlots<(Set<T0>, Unset, Set<T2>, Unset)> for (Unset, Set<T1>, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Unset);
+}
+impl<T0, T1, T3> MergeSlots<(Set<T0>, Unset, Unset, Unset)> for (Unset, Set<T1>, Unset, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Unset, Set<T3>);
+}
+impl<T0, T1, T3> MergeSlots<(Set<T0>, Unset, Unset, Set<T3>)> for (Unset, Set<T1>, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Unset, Set<T3>);
+}
+impl<T0, T1> MergeSlots<(Set<T0>, Unset, Unset, Unset)> for (Unset, Set<T1>, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Unset, Unset);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Set<T0>, Set<T1>, Unset, Unset)> for (Unset, Unset, Set<T2>, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Set<T0>, Set<T1>, Unset, Set<T3>)> for (Unset, Unset, Set<T2>, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2> MergeSlots<(Set<T0>, Set<T1>, Unset, Unset)> for (Unset, Unset, Set<T2>, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Unset);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Set<T0>, Set<T1>, Set<T2>, Unset)> for (Unset, Unset, Unset, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2, T3> MergeSlots<(Set<T0>, Set<T1>, Set<T2>, Set<T3>)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T0, T1, T2> MergeSlots<(Set<T0>, Set<T1>, Set<T2>, Unset)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Set<T2>, Unset);
+}
+impl<T0, T1, T3> MergeSlots<(Set<T0>, Set<T1>, Unset, Unset)> for (Unset, Unset, Unset, Set<T3>) {
+    type Output = (Set<T0>, Set<T1>, Unset, Set<T3>);
+}
+impl<T0, T1, T3> MergeSlots<(Set<T0>, Set<T1>, Unset, Set<T3>)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Unset, Set<T3>);
+}
+impl<T0, T1> MergeSlots<(Set<T0>, Set<T1>, Unset, Unset)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Set<T1>, Unset, Unset);
+}
+impl<T0, T2, T3> MergeSlots<(Set<T0>, Unset, Unset, Unset)> for (Unset, Unset, Set<T2>, Set<T3>) {
+    type Output = (Set<T0>, Unset, Set<T2>, Set<T3>);
+}
+impl<T0, T2, T3> MergeSlots<(Set<T0>, Unset, Unset, Set<T3>)> for (Unset, Unset, Set<T2>, Unset) {
+    type Output = (Set<T0>, Unset, Set<T2>, Set<T3>);
+}
+impl<T0, T2> MergeSlots<(Set<T0>, Unset, Unset, Unset)> for (Unset, Unset, Set<T2>, Unset) {
+    type Output = (Set<T0>, Unset, Set<T2>, Unset);
+}
+impl<T0, T2, T3> MergeSlots<(Set<T0>, Unset, Set<T2>, Unset)> for (Unset, Unset, Unset, Set<T3>) {
+    type Output = (Set<T0>, Unset, Set<T2>, Set<T3>);
+}
+impl<T0, T2, T3> MergeSlots<(Set<T0>, Unset, Set<T2>, Set<T3>)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Unset, Set<T2>, Set<T3>);
+}
+impl<T0, T2> MergeSlots<(Set<T0>, Unset, Set<T2>, Unset)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Unset, Set<T2>, Unset);
+}
+impl<T0, T3> MergeSlots<(Set<T0>, Unset, Unset, Unset)> for (Unset, Unset, Unset, Set<T3>) {
+    type Output = (Set<T0>, Unset, Unset, Set<T3>);
+}
+impl<T0, T3> MergeSlots<(Set<T0>, Unset, Unset, Set<T3>)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Unset, Unset, Set<T3>);
+}
+impl<T0> MergeSlots<(Set<T0>, Unset, Unset, Unset)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Set<T0>, Unset, Unset, Unset);
+}
+impl<T1, T2, T3> MergeSlots<(Unset, Unset, Unset, Unset)> for (Unset, Set<T1>, Set<T2>, Set<T3>) {
+    type Output = (Unset, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T1, T2, T3> MergeSlots<(Unset, Unset, Unset, Set<T3>)> for (Unset, Set<T1>, Set<T2>, Unset) {
+    type Output = (Unset, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T1, T2> MergeSlots<(Unset, Unset, Unset, Unset)> for (Unset, Set<T1>, Set<T2>, Unset) {
+    type Output = (Unset, Set<T1>, Set<T2>, Unset);
+}
+impl<T1, T2, T3> MergeSlots<(Unset, Unset, Set<T2>, Unset)> for (Unset, Set<T1>, Unset, Set<T3>) {
+    type Output = (Unset, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T1, T2, T3> MergeSlots<(Unset, Unset, Set<T2>, Set<T3>)> for (Unset, Set<T1>, Unset, Unset) {
+    type Output = (Unset, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T1, T2> MergeSlots<(Unset, Unset, Set<T2>, Unset)> for (Unset, Set<T1>, Unset, Unset) {
+    type Output = (Unset, Set<T1>, Set<T2>, Unset);
+}
+impl<T1, T3> MergeSlots<(Unset, Unset, Unset, Unset)> for (Unset, Set<T1>, Unset, Set<T3>) {
+    type Output = (Unset, Set<T1>, Unset, Set<T3>);
+}
+impl<T1, T3> MergeSlots<(Unset, Unset, Unset, Set<T3>)> for (Unset, Set<T1>, Unset, Unset) {
+    type Output = (Unset, Set<T1>, Unset, Set<T3>);
+}
+impl<T1> MergeSlots<(Unset, Unset, Unset, Unset)> for (Unset, Set<T1>, Unset, Unset) {
+    type Output = (Unset, Set<T1>, Unset, Unset);
+}
+impl<T1, T2, T3> MergeSlots<(Unset, Set<T1>, Unset, Unset)> for (Unset, Unset, Set<T2>, Set<T3>) {
+    type Output = (Unset, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T1, T2, T3> MergeSlots<(Unset, Set<T1>, Unset, Set<T3>)> for (Unset, Unset, Set<T2>, Unset) {
+    type Output = (Unset, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T1, T2> MergeSlots<(Unset, Set<T1>, Unset, Unset)> for (Unset, Unset, Set<T2>, Unset) {
+    type Output = (Unset, Set<T1>, Set<T2>, Unset);
+}
+impl<T1, T2, T3> MergeSlots<(Unset, Set<T1>, Set<T2>, Unset)> for (Unset, Unset, Unset, Set<T3>) {
+    type Output = (Unset, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T1, T2, T3> MergeSlots<(Unset, Set<T1>, Set<T2>, Set<T3>)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Unset, Set<T1>, Set<T2>, Set<T3>);
+}
+impl<T1, T2> MergeSlots<(Unset, Set<T1>, Set<T2>, Unset)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Unset, Set<T1>, Set<T2>, Unset);
+}
+impl<T1, T3> MergeSlots<(Unset, Set<T1>, Unset, Unset)> for (Unset, Unset, Unset, Set<T3>) {
+    type Output = (Unset, Set<T1>, Unset, Set<T3>);
+}
+impl<T1, T3> MergeSlots<(Unset, Set<T1>, Unset, Set<T3>)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Unset, Set<T1>, Unset, Set<T3>);
+}
+impl<T1> MergeSlots<(Unset, Set<T1>, Unset, Unset)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Unset, Set<T1>, Unset, Unset);
+}
+impl<T2, T3> MergeSlots<(Unset, Unset, Unset, Unset)> for (Unset, Unset, Set<T2>, Set<T3>) {
+    type Output = (Unset, Unset, Set<T2>, Set<T3>);
+}
+impl<T2, T3> MergeSlots<(Unset, Unset, Unset, Set<T3>)> for (Unset, Unset, Set<T2>, Unset) {
+    type Output = (Unset, Unset, Set<T2>, Set<T3>);
+}
+impl<T2> MergeSlots<(Unset, Unset, Unset, Unset)> for (Unset, Unset, Set<T2>, Unset) {
+    type Output = (Unset, Unset, Set<T2>, Unset);
+}
+impl<T2, T3> MergeSlots<(Unset, Unset, Set<T2>, Unset)> for (Unset, Unset, Unset, Set<T3>) {
+    type Output = (Unset, Unset, Set<T2>, Set<T3>);
+}
+impl<T2, T3> MergeSlots<(Unset, Unset, Set<T2>, Set<T3>)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Unset, Unset, Set<T2>, Set<T3>);
+}
+impl<T2> MergeSlots<(Unset, Unset, Set<T2>, Unset)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Unset, Unset, Set<T2>, Unset);
+}
+impl<T3> MergeSlots<(Unset, Unset, Unset, Unset)> for (Unset, Unset, Unset, Set<T3>) {
+    type Output = (Unset, Unset, Unset, Set<T3>);
+}
+impl<T3> MergeSlots<(Unset, Unset, Unset, Set<T3>)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Unset, Unset, Unset, Set<T3>);
+}
+impl MergeSlots<(Unset, Unset, Unset, Unset)> for (Unset, Unset, Unset, Unset) {
+    type Output = (Unset, Unset, Unset, Unset);
+}
+
 #[doc(hidden)]
 pub trait Slot<D>: Sealed {
     /// The slot's type.
@@ -376,6 +931,7 @@ impl<T, D> Slot<D> for Set<T> {
 
 impl Sealed for () {}
 impl InputParts for () {
+    type Slots = (Unset, Unset, Unset, Unset);
     type Path = Unset;
     type Query = Unset;
     type Headers = Unset;
@@ -384,6 +940,7 @@ impl InputParts for () {
 
 impl<T> Sealed for Path<T> {}
 impl<T> InputParts for Path<T> {
+    type Slots = (Set<T>, Unset, Unset, Unset);
     type Path = Set<T>;
     type Query = Unset;
     type Headers = Unset;
@@ -392,6 +949,7 @@ impl<T> InputParts for Path<T> {
 
 impl<T> Sealed for Query<T> {}
 impl<T> InputParts for Query<T> {
+    type Slots = (Unset, Set<T>, Unset, Unset);
     type Path = Unset;
     type Query = Set<T>;
     type Headers = Unset;
@@ -400,17 +958,23 @@ impl<T> InputParts for Query<T> {
 
 impl<T> Sealed for Headers<T> {}
 impl<T> InputParts for Headers<T> {
+    type Slots = (Unset, Unset, Set<T>, Unset);
     type Path = Unset;
     type Query = Unset;
     type Headers = Set<T>;
     type Payload = Unset;
 }
 
-/// Implements [`InputParts`] for a payload type.
 macro_rules! payload_part {
     ([$($generics:tt)*] $ty:ty) => {
         impl<$($generics)*> $crate::parts::sealed::Sealed for $ty {}
         impl<$($generics)*> $crate::parts::InputParts for $ty {
+            type Slots = (
+                $crate::parts::Unset,
+                $crate::parts::Unset,
+                $crate::parts::Unset,
+                $crate::parts::Set<Self>,
+            );
             type Path = $crate::parts::Unset;
             type Query = $crate::parts::Unset;
             type Headers = $crate::parts::Unset;
@@ -423,102 +987,70 @@ pub(crate) use payload_part;
 payload_part!([C, T] Encoded<C, T>);
 payload_part!([] Body);
 
-// Each tuple merges its parts' slots left to right. A part can itself be a
-// tuple, so shared parts can live in an alias: `(Common, Json<T>)`.
-
-impl<A> Sealed for (A,) {}
+impl<A: InputParts> Sealed for (A,) {}
 impl<A: InputParts> InputParts for (A,) {
-    type Path = A::Path;
-    type Query = A::Query;
-    type Headers = A::Headers;
-    type Payload = A::Payload;
+    type Slots = A::Slots;
+    type Path = <Self::Slots as SlotMarkers>::Path;
+    type Query = <Self::Slots as SlotMarkers>::Query;
+    type Headers = <Self::Slots as SlotMarkers>::Headers;
+    type Payload = <Self::Slots as SlotMarkers>::Payload;
 }
 
 impl<A, B> Sealed for (A, B) {}
 impl<A: InputParts, B: InputParts> InputParts for (A, B)
 where
-    A::Path: MergePath<B::Path>,
-    A::Query: MergeQuery<B::Query>,
-    A::Headers: MergeHeaders<B::Headers>,
-    A::Payload: MergePayload<B::Payload>,
+    A::Slots: MergeSlots<B::Slots>,
 {
-    type Path = <A::Path as MergePath<B::Path>>::Output;
-    type Query = <A::Query as MergeQuery<B::Query>>::Output;
-    type Headers = <A::Headers as MergeHeaders<B::Headers>>::Output;
-    type Payload = <A::Payload as MergePayload<B::Payload>>::Output;
+    type Slots = <A::Slots as MergeSlots<B::Slots>>::Output;
+    type Path = <Self::Slots as SlotMarkers>::Path;
+    type Query = <Self::Slots as SlotMarkers>::Query;
+    type Headers = <Self::Slots as SlotMarkers>::Headers;
+    type Payload = <Self::Slots as SlotMarkers>::Payload;
 }
 
 impl<A, B, C> Sealed for (A, B, C) {}
 impl<A: InputParts, B: InputParts, C: InputParts> InputParts for (A, B, C)
 where
-    A::Path: MergePath<B::Path>,
-    <A::Path as MergePath<B::Path>>::Output: MergePath<C::Path>,
-    A::Query: MergeQuery<B::Query>,
-    <A::Query as MergeQuery<B::Query>>::Output: MergeQuery<C::Query>,
-    A::Headers: MergeHeaders<B::Headers>,
-    <A::Headers as MergeHeaders<B::Headers>>::Output: MergeHeaders<C::Headers>,
-    A::Payload: MergePayload<B::Payload>,
-    <A::Payload as MergePayload<B::Payload>>::Output: MergePayload<C::Payload>,
+    A::Slots: MergeSlots<B::Slots>,
+    <A::Slots as MergeSlots<B::Slots>>::Output: MergeSlots<C::Slots>,
 {
-    type Path = <<A::Path as MergePath<B::Path>>::Output as MergePath<C::Path>>::Output;
-    type Query = <<A::Query as MergeQuery<B::Query>>::Output as MergeQuery<C::Query>>::Output;
-    type Headers =
-        <<A::Headers as MergeHeaders<B::Headers>>::Output as MergeHeaders<C::Headers>>::Output;
-    type Payload =
-        <<A::Payload as MergePayload<B::Payload>>::Output as MergePayload<C::Payload>>::Output;
+    type Slots = <<A::Slots as MergeSlots<B::Slots>>::Output as MergeSlots<C::Slots>>::Output;
+    type Path = <Self::Slots as SlotMarkers>::Path;
+    type Query = <Self::Slots as SlotMarkers>::Query;
+    type Headers = <Self::Slots as SlotMarkers>::Headers;
+    type Payload = <Self::Slots as SlotMarkers>::Payload;
 }
 
 impl<A, B, C, D> Sealed for (A, B, C, D) {}
 impl<A: InputParts, B: InputParts, C: InputParts, D: InputParts> InputParts for (A, B, C, D)
 where
-    A::Path: MergePath<B::Path>,
-    <A::Path as MergePath<B::Path>>::Output: MergePath<C::Path>,
-    <<A::Path as MergePath<B::Path>>::Output as MergePath<C::Path>>::Output: MergePath<D::Path>,
-    A::Query: MergeQuery<B::Query>,
-    <A::Query as MergeQuery<B::Query>>::Output: MergeQuery<C::Query>,
-    <<A::Query as MergeQuery<B::Query>>::Output as MergeQuery<C::Query>>::Output:
-        MergeQuery<D::Query>,
-    A::Headers: MergeHeaders<B::Headers>,
-    <A::Headers as MergeHeaders<B::Headers>>::Output: MergeHeaders<C::Headers>,
-    <<A::Headers as MergeHeaders<B::Headers>>::Output as MergeHeaders<C::Headers>>::Output:
-        MergeHeaders<D::Headers>,
-    A::Payload: MergePayload<B::Payload>,
-    <A::Payload as MergePayload<B::Payload>>::Output: MergePayload<C::Payload>,
-    <<A::Payload as MergePayload<B::Payload>>::Output as MergePayload<C::Payload>>::Output:
-        MergePayload<D::Payload>,
+    A::Slots: MergeSlots<B::Slots>,
+    <A::Slots as MergeSlots<B::Slots>>::Output: MergeSlots<C::Slots>,
+    <<A::Slots as MergeSlots<B::Slots>>::Output as MergeSlots<C::Slots>>::Output:
+        MergeSlots<D::Slots>,
 {
-    type Path =
-        <<<A::Path as MergePath<B::Path>>::Output as MergePath<C::Path>>::Output as MergePath<
-            D::Path,
-        >>::Output;
-    type Query = <<<A::Query as MergeQuery<B::Query>>::Output as MergeQuery<C::Query>>::Output as MergeQuery<D::Query>>::Output;
-    type Headers = <<<A::Headers as MergeHeaders<B::Headers>>::Output as MergeHeaders<C::Headers>>::Output as MergeHeaders<D::Headers>>::Output;
-    type Payload = <<<A::Payload as MergePayload<B::Payload>>::Output as MergePayload<C::Payload>>::Output as MergePayload<D::Payload>>::Output;
+    type Slots = <<<A::Slots as MergeSlots<B::Slots>>::Output as MergeSlots<C::Slots>>::Output as MergeSlots<D::Slots>>::Output;
+    type Path = <Self::Slots as SlotMarkers>::Path;
+    type Query = <Self::Slots as SlotMarkers>::Query;
+    type Headers = <Self::Slots as SlotMarkers>::Headers;
+    type Payload = <Self::Slots as SlotMarkers>::Payload;
 }
 
-/// Anything built from parts is an input.
 impl<I> InputType for I
 where
     I: InputParts,
-    I::Path: Slot<()>,
-    I::Query: Slot<()>,
-    I::Headers: Slot<()>,
-    I::Payload: Slot<NoPayload>,
-    <I::Path as Slot<()>>::Type: DeserializeOwned + Send + Type + 'static,
-    <I::Query as Slot<()>>::Type: DeserializeOwned + Send + Type + 'static,
-    <I::Headers as Slot<()>>::Type: DeserializeOwned + Send + Type + 'static,
-    <I::Payload as Slot<NoPayload>>::Type: PayloadPart,
+    I::Slots: ResolveSlots,
 {
-    type Path = <I::Path as Slot<()>>::Type;
-    type Query = <I::Query as Slot<()>>::Type;
-    type Headers = <I::Headers as Slot<()>>::Type;
-    type Payload = <I::Payload as Slot<NoPayload>>::Type;
+    type Path = <I::Slots as ResolveSlots>::Path;
+    type Query = <I::Slots as ResolveSlots>::Query;
+    type Headers = <I::Slots as ResolveSlots>::Headers;
+    type Payload = <I::Slots as ResolveSlots>::Payload;
 
     fn metadata(payload: PayloadOptions) -> InputMeta {
         InputMeta {
-            path: <I::Path as Slot<()>>::DECLARED.then(Schema::of::<Self::Path>),
-            query: <I::Query as Slot<()>>::DECLARED.then(Schema::of::<Self::Query>),
-            headers: <I::Headers as Slot<()>>::DECLARED.then(Schema::of::<Self::Headers>),
+            path: <I::Slots as ResolveSlots>::PATH_DECLARED.then(Schema::of::<Self::Path>),
+            query: <I::Slots as ResolveSlots>::QUERY_DECLARED.then(Schema::of::<Self::Query>),
+            headers: <I::Slots as ResolveSlots>::HEADERS_DECLARED.then(Schema::of::<Self::Headers>),
             payload: <Self::Payload as PayloadPart>::meta(payload),
             raw: <Self::Payload as PayloadPart>::RAW,
         }
