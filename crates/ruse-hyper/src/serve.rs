@@ -1,10 +1,19 @@
 //! The Hyper server.
 
 use std::{
-    fmt, io,
-    sync::{Arc, OnceLock},
+    fmt,
+    future::poll_fn,
+    io,
+    pin::Pin,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::Poll,
 };
 
+use futures_core::Stream;
+use futures_util::stream::FuturesUnordered;
 use hyper::{
     Request, Response, Uri,
     body::{Bytes, Incoming},
@@ -14,7 +23,10 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use ruse::{Router, Spawner, Timer, ValidationError};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+};
 
 use crate::IntoListener;
 #[cfg(feature = "websocket")]
@@ -92,10 +104,12 @@ impl From<io::Error> for ServeError {
 /// Validates `router` and serves it on `listener`.
 ///
 /// The router is checked with [`Router::validate`] before the listener is
-/// bound, so an invalid router fails without opening a socket. Each accepted
-/// connection is then served by its own Tokio task over HTTP/1.1; see the
-/// [crate documentation](crate) for streaming, `WebSocket`s, the
-/// [`Timer`] and [`Spawner`] every request receives, and shutdown.
+/// bound, so an invalid router fails without opening a socket. Accepted
+/// connections are then served over HTTP/1.1 by Tokio tasks, batched into a
+/// small number of shards that grows with concurrency up to the runtime's
+/// worker count; see the [crate documentation](crate) for streaming,
+/// `WebSocket`s, the [`Timer`] and [`Spawner`] every request receives, and
+/// shutdown.
 ///
 /// Call it from inside a Tokio runtime with the time driver enabled. Once the
 /// listener is bound the returned future never completes; drop it to stop
@@ -130,6 +144,7 @@ where
 
 async fn serve_listener(listener: TcpListener, router: Router) -> Result<(), ServeError> {
     let router = Arc::new(router);
+    let mut shards = ShardPool::new();
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
@@ -141,10 +156,142 @@ async fn serve_listener(listener: TcpListener, router: Router) -> Result<(), Ser
                 continue;
             }
         };
-        let router = Arc::clone(&router);
-        tokio::spawn(async move {
-            let _ = serve_connection(stream, router).await;
-        });
+        // Disable Nagle so a response is not held back waiting for an ACK
+        // when it is written in more than one segment.
+        let _ = stream.set_nodelay(true);
+        shards.assign(stream, &router);
+    }
+}
+
+/// Connections driven together by one shard task.
+///
+/// A shard task polls its connections through a [`FuturesUnordered`], so it
+/// wakes once for whichever connection became ready and processes all ready
+/// work before parking again. Batching connections this way avoids paying a
+/// task wake and scheduler park for every request on a lightly loaded
+/// runtime while still scaling out to every worker as concurrency grows.
+const CONNECTIONS_PER_SHARD: usize = 32;
+
+/// A task driving a group of connections.
+struct Shard {
+    connections: UnboundedSender<(TcpStream, ConnectionGuard)>,
+    active: Arc<AtomicUsize>,
+}
+
+/// The connection shards and the number of live connections.
+struct ShardPool {
+    shards: Vec<Shard>,
+    active: Arc<AtomicUsize>,
+    max: usize,
+}
+
+impl ShardPool {
+    fn new() -> Self {
+        let max = tokio::runtime::Handle::try_current()
+            .map_or(1, |handle| handle.metrics().num_workers().max(1));
+        Self {
+            shards: Vec::new(),
+            active: Arc::new(AtomicUsize::new(0)),
+            max,
+        }
+    }
+
+    fn assign(&mut self, stream: TcpStream, router: &Arc<Router>) {
+        let active = self.active.fetch_add(1, Ordering::Relaxed) + 1;
+        let desired = active.div_ceil(CONNECTIONS_PER_SHARD).clamp(1, self.max);
+        while self.shards.len() < desired {
+            let (connections, incoming) = unbounded_channel();
+            let shard_active = Arc::new(AtomicUsize::new(0));
+            tokio::spawn(serve_shard(incoming, Arc::clone(router)));
+            self.shards.push(Shard {
+                connections,
+                active: shard_active,
+            });
+        }
+        while self.shards.len() > desired {
+            let index = self
+                .shards
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, shard)| shard.active.load(Ordering::Relaxed))
+                .map_or(self.shards.len() - 1, |(index, _)| index);
+            self.shards.swap_remove(index);
+        }
+        let index = self
+            .shards
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, shard)| shard.active.load(Ordering::Relaxed))
+            .map_or(0, |(index, _)| index);
+        let shard = &mut self.shards[index];
+        shard.active.fetch_add(1, Ordering::Relaxed);
+        let guard = ConnectionGuard::new(Arc::clone(&self.active), Arc::clone(&shard.active));
+        let _ = shard.connections.send((stream, guard));
+    }
+}
+
+/// Drives a shard's connections until its channel closes and they finish.
+async fn serve_shard(
+    mut incoming: UnboundedReceiver<(TcpStream, ConnectionGuard)>,
+    router: Arc<Router>,
+) {
+    let mut connections = FuturesUnordered::new();
+    let mut incoming_open = true;
+    poll_fn(|cx| {
+        loop {
+            let mut progress = false;
+            if incoming_open {
+                loop {
+                    match incoming.poll_recv(cx) {
+                        Poll::Ready(Some((stream, guard))) => {
+                            let router = Arc::clone(&router);
+                            connections.push(async move {
+                                let _guard = guard;
+                                let _ = serve_connection(stream, router).await;
+                            });
+                            progress = true;
+                        }
+                        Poll::Ready(None) => {
+                            incoming_open = false;
+                            progress = true;
+                            break;
+                        }
+                        Poll::Pending => break,
+                    }
+                }
+            }
+            while let Poll::Ready(Some(())) = Pin::new(&mut connections).poll_next(cx) {
+                progress = true;
+            }
+            if !progress {
+                break;
+            }
+        }
+        if connections.is_empty() && !incoming_open {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// Decrements the live connection counters when a connection finishes.
+struct ConnectionGuard {
+    total: Arc<AtomicUsize>,
+    shard: Arc<AtomicUsize>,
+}
+
+impl ConnectionGuard {
+    fn new(total: Arc<AtomicUsize>, shard: Arc<AtomicUsize>) -> Self {
+        Self { total, shard }
+    }
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.total.fetch_sub(1, Ordering::Relaxed);
+        self.shard.fetch_sub(1, Ordering::Relaxed);
     }
 }
 

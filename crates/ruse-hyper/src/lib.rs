@@ -90,10 +90,13 @@
 //! - **HTTP version.** Connections are served with Hyper's HTTP/1 server
 //!   (HTTP/1.0 and HTTP/1.1, with keep-alive). HTTP/2 is not supported; put a
 //!   proxy in front if you need it.
-//! - **Concurrency.** Each accepted connection is served by its own Tokio
-//!   task, so [`serve`] works on the multi-threaded and the current-thread
-//!   runtime. A connection that fails (a malformed request, a client reset)
-//!   is dropped without affecting the others.
+//! - **Concurrency.** Accepted connections are driven by a small number of
+//!   Tokio tasks that share the runtime's workers, so [`serve`] works on the
+//!   multi-threaded and the current-thread runtime. Connections are batched
+//!   per task up to a modest concurrency, and more tasks are added as live
+//!   connections grow, up to the runtime's worker count. A connection that
+//!   fails (a malformed request, a client reset) is dropped without affecting
+//!   the others.
 //! - **Streaming.** The request body is passed to the router as Hyper's
 //!   incoming body and is read only as far as the endpoint needs; a streamed
 //!   response body, such as [`Sse`](ruse::Sse) or a [`Body`](ruse::Body)
@@ -138,8 +141,8 @@
 //! ```
 //!
 //! Dropping the future closes the listener. Connections that were already
-//! accepted live in their own tasks and keep running until they finish or the
-//! runtime shuts down.
+//! accepted live in the server's connection tasks and keep running until they
+//! finish or the runtime shuts down.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
