@@ -177,10 +177,11 @@ impl Router {
     /// Adds an endpoint.
     ///
     /// `endpoint` is what [`Endpoint::handle`](crate::Endpoint::handle)
-    /// returns for an endpoint without a group. Endpoints are matched in the
-    /// order they were added, but two endpoints with the same method and path
-    /// fail [`validate`](Self::validate), so the order only matters for an
-    /// unvalidated router. Layers already added with [`layer`](Self::layer)
+    /// returns for an endpoint without a group. When several endpoints'
+    /// patterns match a path, the most specific wins: a static segment beats
+    /// a `:param`, compared from the left, so `/users/me` is matched before
+    /// `/users/:id` whichever was added first. Two endpoints with the same
+    /// method and path fail [`validate`](Self::validate). Layers already added with [`layer`](Self::layer)
     /// apply to it too.
     ///
     /// # Examples
@@ -738,25 +739,26 @@ impl Router {
         let path = parts.uri.path();
         let spawner = parts.extensions.get::<Spawner>().cloned();
 
-        let mut matched = None;
+        // When several patterns match, the most specific one wins: a static
+        // segment beats a parameter, compared segment by segment from the
+        // left, so `/users/me` wins over `/users/:id` whatever the order the
+        // endpoints were added in.
+        let mut matched: Option<Match<'_>> = None;
         // A `HEAD` request with no explicit `HEAD` endpoint is served by the
         // matching `GET` one, as RFC 9110 §9.3.2 allows. An explicit `HEAD`
-        // endpoint found later ends the scan and wins.
-        let mut implicit_head = None;
+        // endpoint always wins.
+        let mut implicit_head: Option<Match<'_>> = None;
         let mut allowed = Vec::new();
         for endpoint in &self.endpoints {
             let Some(params) = match_path(endpoint.path(), path) else {
                 continue;
             };
             if Some(endpoint.method()) == method {
-                matched = Some((endpoint, params));
-                break;
+                Match::keep_most_specific(&mut matched, endpoint, params);
+                continue;
             }
-            if method == Some(Method::Head)
-                && endpoint.method() == Method::Get
-                && implicit_head.is_none()
-            {
-                implicit_head = Some((endpoint, params));
+            if method == Some(Method::Head) && endpoint.method() == Method::Get {
+                Match::keep_most_specific(&mut implicit_head, endpoint, params);
             } else if !allowed.contains(&endpoint.method()) {
                 allowed.push(endpoint.method());
             }
@@ -766,7 +768,10 @@ impl Router {
             }
         }
 
-        if let Some((endpoint, params)) = matched.or(implicit_head) {
+        if let Some(Match {
+            endpoint, params, ..
+        }) = matched.or(implicit_head)
+        {
             // Only a layered request pays for the metadata copy.
             let metadata = (!endpoint.layers().is_empty()).then(|| ServerRequest::new(&parts));
             let raw = Incoming {
@@ -979,6 +984,48 @@ fn relative_uri(uri: &http::Uri, prefix: &str) -> http::Uri {
     let mut parts = uri.clone().into_parts();
     parts.path_and_query = Some(path_and_query);
     http::Uri::from_parts(parts).unwrap_or_else(|_| uri.clone())
+}
+
+/// An endpoint whose pattern matched the request path.
+struct Match<'a> {
+    endpoint: &'a ErasedEndpoint,
+    params: Vec<(String, String)>,
+    specificity: Vec<bool>,
+}
+
+impl<'a> Match<'a> {
+    /// Replaces `best` with this endpoint if its pattern is more specific.
+    ///
+    /// Two matching patterns have the same number of segments, so comparing
+    /// their "is static" flags lexicographically ranks the one whose first
+    /// differing segment is static higher. Equal patterns are duplicate
+    /// routes, which validation rejects; the first one added is kept.
+    fn keep_most_specific(
+        best: &mut Option<Self>,
+        endpoint: &'a ErasedEndpoint,
+        params: Vec<(String, String)>,
+    ) {
+        let specificity = specificity(endpoint.path());
+        if best
+            .as_ref()
+            .is_none_or(|best| specificity > best.specificity)
+        {
+            *best = Some(Self {
+                endpoint,
+                params,
+                specificity,
+            });
+        }
+    }
+}
+
+/// Whether each segment of a pattern is static rather than a `:param`.
+fn specificity(pattern: &str) -> Vec<bool> {
+    pattern
+        .trim_start_matches('/')
+        .split('/')
+        .map(|segment| !segment.starts_with(':'))
+        .collect()
 }
 
 fn match_path(pattern: &str, path: &str) -> Option<Vec<(String, String)>> {

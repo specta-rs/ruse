@@ -1219,3 +1219,43 @@ async fn a_head_response_keeps_a_content_length_it_set() {
     assert_eq!(reply.body, Vec::<u8>::new());
     assert_eq!(reply.headers.get("content-length").unwrap(), "5");
 }
+
+#[tokio::test]
+async fn a_static_segment_wins_over_a_parameter_whatever_the_order() {
+    const BY_ID: Endpoint<Path<UserPath>, response::Ok<String>> =
+        Endpoint::get("byId", "/users/:id");
+    const ME: Endpoint<(), response::Ok<String>> = Endpoint::get("me", "/users/me");
+    const NESTED: Endpoint<(), response::Ok<String>> = Endpoint::get("nested", "/:a/me");
+
+    let by_id =
+        || BY_ID.handle(|req| async move { Ok(Responses::new(format!("user {}", req.path.id))) });
+    let me = || ME.handle(|_req| async { Ok(Responses::new("me".to_owned())) });
+
+    for router in [
+        Router::new().with(by_id()).with(me()),
+        Router::new().with(me()).with(by_id()),
+    ] {
+        router.validate().unwrap();
+        let get = |path: &'static str| HttpRequest::get(path).body(Body::empty()).unwrap();
+        let body = |response: HttpResponse<Body>| async move {
+            String::from_utf8(response.into_body().collect().await.unwrap().to_vec()).unwrap()
+        };
+        assert_eq!(body(router.handle(get("/users/me")).await).await, "\"me\"");
+        assert_eq!(
+            body(router.handle(get("/users/7")).await).await,
+            "\"user 7\""
+        );
+        // An implicit `HEAD` picks the same `GET`.
+        let head = HttpRequest::head("/users/me").body(Body::empty()).unwrap();
+        assert_eq!(router.handle(head).await.status(), StatusCode::OK);
+    }
+
+    // Static segments are compared from the left: `/users/:id` beats `/:a/me`.
+    let router = Router::new()
+        .with(NESTED.handle(|_req| async { Ok(Responses::new("nested".to_owned())) }))
+        .with(by_id());
+    let response = router
+        .handle(HttpRequest::get("/users/me").body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
