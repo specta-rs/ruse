@@ -24,6 +24,7 @@ futures-channel.workspace = true
 futures-core.workspace = true
 futures-sink.workspace = true
 http.workspace = true
+ruse-inline = { path = "../ruse-inline" }
 http-body.workspace = true
 multer = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }

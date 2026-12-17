@@ -362,11 +362,27 @@ pub trait Slot<D>: Sealed {
     /// type is `()`, so `Path<()>` fails validation like any non-struct path
     /// rather than vanishing.
     const DECLARED: bool;
+
+    /// The value a part that didn't fill the slot decodes to.
+    #[doc(hidden)]
+    fn empty() -> Option<Self::Type>
+    where
+        D: Default,
+    {
+        None
+    }
 }
 
 impl<D> Slot<D> for Unset {
     type Type = D;
     const DECLARED: bool = false;
+
+    fn empty() -> Option<Self::Type>
+    where
+        D: Default,
+    {
+        Some(D::default())
+    }
 }
 
 impl<T, D> Slot<D> for Set<T> {
@@ -522,5 +538,17 @@ where
             payload: <Self::Payload as PayloadPart>::meta(payload),
             raw: <Self::Payload as PayloadPart>::RAW,
         }
+    }
+
+    fn empty_path() -> Option<Self::Path> {
+        <I::Path as Slot<()>>::empty()
+    }
+
+    fn empty_query() -> Option<Self::Query> {
+        <I::Query as Slot<()>>::empty()
+    }
+
+    fn empty_headers() -> Option<Self::Headers> {
+        <I::Headers as Slot<()>>::empty()
     }
 }

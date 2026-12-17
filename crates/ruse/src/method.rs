@@ -64,6 +64,7 @@ impl Method {
 
     /// Converts an `http` method, returning `None` for methods Ruse doesn't
     /// route.
+    #[inline(always)]
     pub(crate) fn from_http(method: &http::Method) -> Option<Self> {
         match method.as_str() {
             "GET" => Some(Self::Get),

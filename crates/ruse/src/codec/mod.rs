@@ -48,7 +48,8 @@ use crate::{
 pub(crate) use pairs::Strings;
 pub(crate) use pairs::{
     cookie_decode, from_headers, from_headers_with_fields, from_pairs, from_pairs_iter,
-    from_query_with, header_fields, header_pairs, parse_query, path_decode_cow, try_header_pairs,
+    from_query_with, from_single_pair, header_fields, header_pairs, parse_query, path_decode_cow,
+    try_header_pairs,
 };
 
 /// Where a request part failed to decode.
@@ -583,19 +584,20 @@ impl<T: DeserializeOwned> Decoder<T> for Xml {
 }
 
 /// The part of a content type before its parameters, trimmed.
+#[inline]
 pub(crate) fn essence(content_type: &str) -> &str {
-    match content_type
-        .as_bytes()
-        .iter()
-        .position(|&byte| byte == b';')
-    {
+    match content_type.find(';') {
         Some(index) => content_type[..index].trim(),
         None => content_type.trim(),
     }
 }
 
 /// Whether a request's content type matches a declared one.
+#[inline]
 pub(crate) fn media_matches(declared: &str, actual: &str) -> bool {
+    if declared.as_bytes() == actual.as_bytes() || declared.eq_ignore_ascii_case(actual) {
+        return true;
+    }
     let declared = essence(declared);
     let actual = essence(actual);
     if declared.eq_ignore_ascii_case(actual) {

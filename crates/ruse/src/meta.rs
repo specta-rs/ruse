@@ -222,6 +222,7 @@ pub struct BodyMeta {
 
 impl BodyMeta {
     /// A body whose handler-side value is `V`.
+    #[inline]
     pub(crate) const fn new<V: 'static>(
         schema: Option<Schema>,
         media: &'static [MediaType],
@@ -250,7 +251,14 @@ impl BodyMeta {
     }
 
     /// What the body is.
+    #[inline(always)]
     pub const fn kind(self) -> BodyKind {
+        self.kind
+    }
+
+    /// What the body is, without copying the metadata.
+    #[inline(always)]
+    pub(crate) const fn kind_ref(&self) -> BodyKind {
         self.kind
     }
 
@@ -276,8 +284,27 @@ impl BodyMeta {
         overridden.into_iter().chain(declared.iter().copied())
     }
 
+    /// The media types the body is sent or accepted as, borrowed.
+    #[inline]
+    pub(crate) fn media_ref(&self) -> impl Iterator<Item = MediaType> + 'static {
+        let format = self
+            .media
+            .first()
+            .map_or(Format::Binary, |media| media.format());
+        let overridden = self
+            .content_type
+            .map(|content_type| MediaType::new(content_type, format));
+        let declared: &'static [MediaType] = if self.content_type.is_some() {
+            &[]
+        } else {
+            self.media
+        };
+        overridden.into_iter().chain(declared.iter().copied())
+    }
+
     /// The media type at `index` of [`BodyMeta::media`].
-    pub(crate) fn media_at(self, index: usize) -> Option<MediaType> {
+    #[inline(always)]
+    pub(crate) fn media_at(&self, index: usize) -> Option<MediaType> {
         if index == 0 {
             return self.first_media();
         }
@@ -288,8 +315,18 @@ impl BodyMeta {
         }
     }
 
+    /// The first media type's content type, without building a `MediaType`.
+    #[inline(always)]
+    pub(crate) fn first_content_type(&self) -> Option<&'static str> {
+        match self.content_type {
+            Some(content_type) => Some(content_type),
+            None => self.media.first().map(|media| media.content_type()),
+        }
+    }
+
     /// The first media type, without building the `media` iterator.
-    pub(crate) fn first_media(self) -> Option<MediaType> {
+    #[inline(always)]
+    pub(crate) fn first_media(&self) -> Option<MediaType> {
         let format = self
             .media
             .first()
@@ -301,11 +338,13 @@ impl BodyMeta {
     }
 
     /// The body's declared media types, ignoring a content type override.
-    pub(crate) fn declared_media(self) -> &'static [MediaType] {
+    #[inline(always)]
+    pub(crate) fn declared_media(&self) -> &'static [MediaType] {
         self.media
     }
 
     /// Returns a copy that is sent or accepted as `content_type` only.
+    #[inline]
     pub(crate) const fn with_content_type(self, content_type: Option<&'static str>) -> Self {
         match content_type {
             Some(content_type) => Self {
@@ -321,7 +360,14 @@ impl BodyMeta {
     /// The override changes only the `Content-Type` a body is sent or
     /// accepted as: the value is still encoded and decoded with the body's
     /// first codec, whose media types [`BodyMeta::codec_media`] lists.
+    #[inline]
     pub const fn is_overridden(self) -> bool {
+        self.content_type.is_some()
+    }
+
+    /// Whether a declared content type replaced the body's own, by reference.
+    #[inline(always)]
+    pub(crate) const fn is_overridden_ref(&self) -> bool {
         self.content_type.is_some()
     }
 
@@ -360,6 +406,7 @@ pub struct PayloadMeta {
 impl PayloadMeta {
     /// The payload's body, or the first alternative of a
     /// [`OneOf`](crate::OneOf) payload.
+    #[inline]
     pub const fn body(self) -> BodyMeta {
         self.body
     }
@@ -380,6 +427,19 @@ impl PayloadMeta {
     /// The payload's size limits, set with [`Payload`](crate::Payload).
     pub const fn limits(self) -> Limits {
         self.limits
+    }
+
+    /// The payload's size limits, by reference.
+    #[inline(always)]
+    pub(crate) const fn limits_ref(&self) -> Limits {
+        self.limits
+    }
+
+    /// Every body the payload accepts, by reference.
+    #[inline(always)]
+    pub(crate) fn bodies_ref(&self) -> impl Iterator<Item = &BodyMeta> {
+        let single = self.alternatives.is_empty().then_some(&self.body);
+        single.into_iter().chain(self.alternatives.iter())
     }
 }
 
@@ -480,6 +540,7 @@ pub struct ResponseMeta {
 
 impl ResponseMeta {
     /// The response's status code.
+    #[inline]
     pub const fn status(self) -> StatusCode {
         self.status
     }
@@ -496,6 +557,7 @@ impl ResponseMeta {
     }
 
     /// The response's body.
+    #[inline]
     pub const fn body(self) -> BodyMeta {
         self.body
     }
@@ -510,12 +572,25 @@ impl ResponseMeta {
     /// `204` and `304` responses never do, and neither does a `()` body, a
     /// WebSocket upgrade or a declaration built with
     /// [`Response::no_content`](crate::Response::no_content).
+    #[inline(always)]
     pub fn has_body(self) -> bool {
+        self.has_body_ref()
+    }
+
+    /// Whether the response carries a body, without copying the metadata.
+    #[inline(always)]
+    pub(crate) fn has_body_ref(&self) -> bool {
         !self.bodyless
             && self.status != StatusCode::NO_CONTENT
             && self.status != StatusCode::NOT_MODIFIED
-            && self.body.value_type() != TypeId::of::<()>()
-            && !matches!(self.body.kind(), BodyKind::WebSocket { .. })
+            && self.body.value_type != TypeId::of::<()>()
+            && !matches!(self.body.kind, BodyKind::WebSocket { .. })
+    }
+
+    /// The response's body, by reference.
+    #[inline(always)]
+    pub(crate) const fn body_ref(&self) -> &BodyMeta {
+        &self.body
     }
 }
 

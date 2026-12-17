@@ -6,7 +6,9 @@ use crate::{
     Reply,
     annotation::{Annotation, Annotations},
     decode_error::DecodeErrorResponse,
-    handler::{DecodePlan, ErasedEndpoint, ErasedHandler, HandlerAdapter, Request},
+    handler::{
+        DecodePlan, ErasedEndpoint, ErasedHandler, HandlerAdapter, NegotiationNeeds, Request,
+    },
     input::{DeclaredPayload, InputType},
     meta::ResponseMeta,
     method::Method,
@@ -817,12 +819,14 @@ where
         let has_payload = input.payload().is_some();
         self.erase(
             |responses, errors| {
+                let needs = NegotiationNeeds::of(&responses, &errors);
                 Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr> {
                     handler,
                     input,
                     decode,
                     responses,
                     errors,
+                    needs,
                     _marker: PhantomData,
                 })
             },
@@ -906,12 +910,14 @@ where
         let has_payload = input.payload().is_some();
         self.erase(
             |responses, errors| {
+                let needs = NegotiationNeeds::of(&responses, &errors);
                 Arc::new(HandlerAdapter::<_, HIn, HP, HOut, HErr> {
                     handler,
                     input,
                     decode,
                     responses,
                     errors,
+                    needs,
                     _marker: PhantomData,
                 })
             },

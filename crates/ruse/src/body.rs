@@ -164,6 +164,7 @@ impl Body {
     /// assert!(body.collect().await.unwrap().is_empty());
     /// # }
     /// ```
+    #[inline]
     pub const fn empty() -> Self {
         Self(Kind::Full(None))
     }
@@ -183,6 +184,7 @@ impl Body {
     /// assert_eq!(body.collect().await.unwrap(), "hello");
     /// # }
     /// ```
+    #[inline]
     pub fn new<B>(body: B) -> Self
     where
         B: http_body::Body<Data = Bytes> + Send + 'static,
@@ -221,6 +223,7 @@ impl Body {
     /// assert_eq!(body.collect().await.unwrap(), "hello, world");
     /// # }
     /// ```
+    #[inline]
     pub fn from_stream<S, T, E>(stream: S) -> Self
     where
         S: Stream<Item = Result<T, E>> + Send + 'static,
@@ -282,6 +285,7 @@ impl Body {
     /// assert!(body.chunk().await.is_none());
     /// # }
     /// ```
+    #[inline(always)]
     pub async fn chunk(&mut self) -> Option<Result<Bytes, BoxError>> {
         poll_fn(|cx| Pin::new(&mut *self).poll_data(cx)).await
     }
@@ -304,16 +308,25 @@ impl Body {
     /// assert_eq!(body.collect().await.unwrap(), [1u8, 2, 3].as_slice());
     /// # }
     /// ```
-    pub async fn collect(self) -> Result<Bytes, BoxError> {
-        self.collect_limited(None)
-            .await
-            .map_err(|error| match error {
-                CollectError::Read(error) => error,
-                CollectError::TooLarge => unreachable!("an unlimited body cannot be too large"),
-            })
+    #[inline]
+    pub fn collect(self) -> impl Future<Output = Result<Bytes, BoxError>> + Send {
+        match self.0 {
+            Kind::Full(bytes) => CollectFuture::Ready(Some(Ok(bytes.unwrap_or_default()))),
+            _ => CollectFuture::Pending(Box::pin(async move {
+                self.collect_limited(None)
+                    .await
+                    .map_err(|error| match error {
+                        CollectError::Read(error) => error,
+                        CollectError::TooLarge => {
+                            unreachable!("an unlimited body cannot be too large")
+                        }
+                    })
+            })),
+        }
     }
 
     /// Reads the whole body, failing once it exceeds `limit` bytes.
+    #[inline]
     pub(crate) async fn collect_limited(
         mut self,
         limit: Option<u64>,
@@ -358,11 +371,13 @@ impl Body {
     }
 
     /// Whether the body is already a single buffered chunk.
+    #[inline(always)]
     pub(crate) fn is_full(&self) -> bool {
         matches!(self.0, Kind::Full(_))
     }
 
     /// Returns the bytes of a buffered body, or the body back otherwise.
+    #[inline(always)]
     pub(crate) fn try_into_full(self) -> Result<Bytes, Self> {
         match self.0 {
             Kind::Full(bytes) => Ok(bytes.unwrap_or_default()),
@@ -371,6 +386,7 @@ impl Body {
     }
 
     /// Takes the bytes out of a buffered body.
+    #[inline(always)]
     pub(crate) fn take_full(&mut self) -> Option<Bytes> {
         match &mut self.0 {
             Kind::Full(bytes) => Some(bytes.take().unwrap_or_default()),
@@ -389,6 +405,7 @@ impl Body {
         })))
     }
 
+    #[inline(always)]
     fn poll_data(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -407,6 +424,25 @@ impl Body {
     }
 }
 
+enum CollectFuture {
+    Ready(Option<Result<Bytes, BoxError>>),
+    Pending(Pin<Box<dyn Future<Output = Result<Bytes, BoxError>> + Send>>),
+}
+
+impl Future for CollectFuture {
+    type Output = Result<Bytes, BoxError>;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match self.get_mut() {
+            Self::Ready(result) => {
+                Poll::Ready(result.take().expect("polled a completed collect future"))
+            }
+            Self::Pending(future) => future.as_mut().poll(cx),
+        }
+    }
+}
+
 /// Why a body could not be collected.
 #[derive(Debug)]
 pub(crate) enum CollectError {
@@ -421,6 +457,7 @@ pub(crate) enum CollectError {
 pub(crate) struct LengthLimitError;
 
 impl fmt::Display for LengthLimitError {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("the body is larger than its limit")
     }
@@ -437,6 +474,7 @@ impl http_body::Body for Limited {
     type Data = Bytes;
     type Error = BoxError;
 
+    #[inline]
     fn poll_frame(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -454,10 +492,12 @@ impl http_body::Body for Limited {
         Poll::Ready(frame)
     }
 
+    #[inline]
     fn is_end_stream(&self) -> bool {
         self.inner.is_end_stream()
     }
 
+    #[inline]
     fn size_hint(&self) -> SizeHint {
         http_body::Body::size_hint(&self.inner)
     }
@@ -467,6 +507,7 @@ impl http_body::Body for Body {
     type Data = Bytes;
     type Error = BoxError;
 
+    #[inline]
     fn poll_frame(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -489,6 +530,7 @@ impl http_body::Body for Body {
         }
     }
 
+    #[inline]
     fn is_end_stream(&self) -> bool {
         match &self.0 {
             Kind::Full(bytes) => bytes.as_ref().is_none_or(Bytes::is_empty),
@@ -497,6 +539,7 @@ impl http_body::Body for Body {
         }
     }
 
+    #[inline]
     fn size_hint(&self) -> SizeHint {
         match &self.0 {
             Kind::Full(bytes) => {
@@ -515,10 +558,12 @@ impl http_body::Body for Body {
 impl Stream for Body {
     type Item = Result<Bytes, BoxError>;
 
+    #[inline(always)]
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.poll_data(cx)
     }
 
+    #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         (0, None)
     }

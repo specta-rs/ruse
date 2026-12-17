@@ -525,7 +525,7 @@ where
 #[derive(Debug)]
 pub struct EncodeCx<'a> {
     pub(crate) accept: Option<&'a HeaderValue>,
-    pub(crate) body: BodyMeta,
+    pub(crate) body: &'a BodyMeta,
     pub(crate) upgrade: bool,
     /// The request's `Sec-WebSocket-Protocol` offer.
     pub(crate) protocols: Option<&'a HeaderValue>,
@@ -537,19 +537,29 @@ pub struct EncodeCx<'a> {
 #[derive(Debug, Default)]
 pub struct Encoding {
     pub(crate) content_type: Option<&'static str>,
-    pub(crate) headers: Vec<(HeaderName, HeaderValue)>,
+    #[allow(clippy::box_collection)]
+    pub(crate) headers: Option<Box<Vec<(HeaderName, HeaderValue)>>>,
     pub(crate) body: Body,
-    pub(crate) upgrade: Option<OnUpgrade>,
+    pub(crate) upgrade: Option<Box<OnUpgrade>>,
 }
 
 impl Encoding {
     /// A body sent with `content_type`.
+    #[inline(always)]
     pub(crate) fn new(content_type: Option<&'static str>, body: Body) -> Self {
         Self {
             content_type,
             body,
             ..Self::default()
         }
+    }
+
+    /// Adds a response header to the encoding.
+    #[inline(always)]
+    pub(crate) fn push_header(&mut self, name: HeaderName, value: HeaderValue) {
+        self.headers
+            .get_or_insert_with(|| Box::new(Vec::new()))
+            .push((name, value));
     }
 }
 
@@ -566,7 +576,7 @@ pub enum EncodeError {
 
 /// The erased function that encodes a handed-over value.
 pub(crate) type ResponseEncoder =
-    fn(Box<dyn Any + Send>, &EncodeCx<'_>, bool) -> Result<Encoding, EncodeError>;
+    fn(&mut ruse_inline::InlineAny, &EncodeCx<'_>, bool) -> Result<Encoding, EncodeError>;
 
 /// A response body: a value and its encoding.
 ///
@@ -600,6 +610,7 @@ where
         )
     }
 
+    #[inline]
     fn encode(value: T, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError> {
         let body = codec::to_json(&value).map_err(EncodeError::Failed)?;
         Ok(Encoding::new(content_type(cx, 0), Body::from(body)))
@@ -617,19 +628,18 @@ where
         BodyMeta::new::<T>(Some(Schema::of::<T>()), C::MEDIA, BodyKind::Encoded)
     }
 
+    #[inline]
     fn encode(value: T, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError> {
-        let negotiated = C::MEDIA.len() > 1 && !cx.body.is_overridden();
+        let negotiated = C::MEDIA.len() > 1 && !cx.body.is_overridden_ref();
         let index = if negotiated {
-            codec::negotiate(cx.body.media(), cx.accept)
+            codec::negotiate(cx.body.media_ref(), cx.accept)
         } else {
             0
         };
         let body = C::encode(index, value).map_err(EncodeError::Failed)?;
         let mut encoding = Encoding::new(content_type(cx, index), Body::from(body));
         if negotiated {
-            encoding
-                .headers
-                .push((header::VARY, HeaderValue::from_static("accept")));
+            encoding.push_header(header::VARY, HeaderValue::from_static("accept"));
         }
         Ok(encoding)
     }
@@ -643,33 +653,41 @@ impl ResponseBody for Body {
         BodyMeta::new::<Self>(None, &[codec::Binary::MEDIA_TYPE], BodyKind::Stream)
     }
 
+    #[inline(always)]
     fn encode(value: Self, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError> {
         Ok(Encoding::new(content_type(cx, 0), value))
     }
 }
 
 /// The content type of the body's media type at `index`.
+#[inline(always)]
 pub(crate) fn content_type(cx: &EncodeCx<'_>, index: usize) -> Option<&'static str> {
-    cx.body.media_at(index).map(MediaType::content_type)
+    if index == 0 {
+        cx.body.first_content_type()
+    } else {
+        cx.body.media_at(index).map(MediaType::content_type)
+    }
 }
 
+#[inline]
 fn encode_plain<B: ResponseBody>(
-    value: Box<dyn Any + Send>,
+    value: &mut ruse_inline::InlineAny,
     cx: &EncodeCx<'_>,
     with_body: bool,
 ) -> Result<Encoding, EncodeError> {
     let value = value
-        .downcast::<B::Value>()
-        .expect("the value's type matches its declaration");
+        .take::<B::Value>()
+        .unwrap_or_else(|| panic!("the value's type matches its declaration"));
     if with_body {
-        B::encode(*value, cx)
+        B::encode(value, cx)
     } else {
         Ok(Encoding::default())
     }
 }
 
+#[inline]
 fn encode_with_headers<B, H>(
-    value: Box<dyn Any + Send>,
+    value: &mut ruse_inline::InlineAny,
     cx: &EncodeCx<'_>,
     with_body: bool,
 ) -> Result<Encoding, EncodeError>
@@ -677,9 +695,9 @@ where
     B: ResponseBody,
     H: Serialize + 'static,
 {
-    let WithHeaders(value, headers) = *value
-        .downcast::<WithHeaders<B::Value, H>>()
-        .expect("the value's type matches its declaration");
+    let WithHeaders(value, headers) = value
+        .take::<WithHeaders<B::Value, H>>()
+        .unwrap_or_else(|| panic!("the value's type matches its declaration"));
     let mut encoding = if with_body {
         B::encode(value, cx)?
     } else {
@@ -690,7 +708,7 @@ where
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_str(&value),
         ) {
-            encoding.headers.push((name, value));
+            encoding.push_header(name, value);
         }
     }
     Ok(encoding)

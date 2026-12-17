@@ -742,6 +742,7 @@ impl Router {
     /// assert_eq!(router.handle(get("/nope")).await.status(), StatusCode::NOT_FOUND);
     /// # }
     /// ```
+    #[inline]
     pub async fn handle<B>(&self, request: HttpRequest<B>) -> HttpResponse<Body>
     where
         B: http_body::Body<Data = Bytes> + Send + 'static,
@@ -766,8 +767,6 @@ impl Router {
                     .is_uninterruptible()
                     .then(|| parts.extensions.get::<Spawner>().cloned())
                     .flatten();
-                // Only a layered request pays for the metadata copy.
-                let metadata = (!endpoint.layers().is_empty()).then(|| ServerRequest::new(&parts));
                 let body = if endpoint.has_payload() {
                     Body::new(body)
                 } else {
@@ -780,13 +779,23 @@ impl Router {
                     body,
                 };
                 let decode_errors = DecodeErrors::new(routes.decode_error(index));
-                let response = endpoint.call(raw, decode_errors);
-                let response = match &metadata {
-                    Some(metadata) => {
-                        layer::wrap(endpoint.layers(), Some(endpoint), metadata, response)
-                    }
-                    None => response,
-                };
+                if endpoint.layers().is_empty() {
+                    let response = endpoint.call(raw, decode_errors);
+                    let response = if endpoint.is_uninterruptible() && spawner.is_some() {
+                        detach(response.into_boxed(), spawner).await
+                    } else {
+                        response.await
+                    };
+                    return for_head(response, method);
+                }
+                // Only a layered request pays for the metadata copy.
+                let metadata = ServerRequest::new(&raw.parts);
+                let response = layer::wrap(
+                    endpoint.layers(),
+                    Some(endpoint),
+                    &metadata,
+                    endpoint.call(raw, decode_errors).into_boxed(),
+                );
                 let response = if endpoint.is_uninterruptible() && spawner.is_some() {
                     detach(response, spawner).await
                 } else {
@@ -949,6 +958,7 @@ impl fmt::Debug for FallbackEntry {
 ///
 /// The headers are the ones the response would carry for a `GET`, including
 /// any `Content-Length` an encoder set. One is never invented from the body.
+#[inline(always)]
 fn for_head(mut response: HttpResponse<Body>, method: Option<Method>) -> HttpResponse<Body> {
     if method == Some(Method::Head) {
         *response.body_mut() = Body::empty();
@@ -1023,6 +1033,7 @@ struct PathSegments<'a> {
 }
 
 impl<'a> PathSegments<'a> {
+    #[inline]
     fn new(path: &'a str) -> Self {
         Self {
             rest: path.trim_start_matches('/'),
@@ -1030,11 +1041,17 @@ impl<'a> PathSegments<'a> {
         }
     }
 
+    #[inline]
     fn next(&mut self) -> Option<&'a str> {
         if self.done {
             return None;
         }
-        if let Some(index) = self.rest.as_bytes().iter().position(|&byte| byte == b'/') {
+        let bytes = self.rest.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() && bytes[index] != b'/' {
+            index += 1;
+        }
+        if index < bytes.len() {
             let (segment, rest) = self.rest.split_at(index);
             self.rest = &rest[1..];
             Some(segment)
@@ -1064,11 +1081,50 @@ struct RouteTable {
 
 #[derive(Default)]
 struct RouteNode {
-    /// Sorted by segment, so lookup is a binary search.
+    /// Sorted by segment, so small lookups are a binary search.
     static_children: Vec<(Box<str>, usize)>,
+    /// An open-addressed table for nodes with many static children.
+    static_table: Vec<StaticSlot>,
+    static_mask: usize,
     param_child: Option<usize>,
     /// Endpoints whose pattern ends at this node, in router order.
     routes: Vec<RouteEntry>,
+}
+
+#[derive(Clone, Copy)]
+struct StaticSlot {
+    hash: u64,
+    name: usize,
+    child: usize,
+}
+
+impl Default for StaticSlot {
+    fn default() -> Self {
+        Self {
+            hash: 0,
+            name: 0,
+            child: usize::MAX,
+        }
+    }
+}
+
+/// A fast hash for path segments.
+#[inline(always)]
+fn segment_hash(segment: &str) -> u64 {
+    const PRIME: u64 = 0x517c_c1b7_2722_0a95;
+    let bytes = segment.as_bytes();
+    let mut hash = bytes.len() as u64;
+    let mut index = 0;
+    while index + 8 <= bytes.len() {
+        let word = u64::from_le_bytes(bytes[index..index + 8].try_into().expect("eight bytes"));
+        hash = (hash.rotate_left(5) ^ word).wrapping_mul(PRIME);
+        index += 8;
+    }
+    while index < bytes.len() {
+        hash = (hash.rotate_left(5) ^ u64::from(bytes[index])).wrapping_mul(PRIME);
+        index += 1;
+    }
+    hash
 }
 
 /// One endpoint ending at a node, with its method cached for matching.
@@ -1105,10 +1161,12 @@ impl Default for AllowedMethods {
 }
 
 impl AllowedMethods {
+    #[inline(always)]
     fn is_empty(self) -> bool {
         self.len == 0
     }
 
+    #[inline(always)]
     fn contains(self, method: Method) -> bool {
         self.methods[..usize::from(self.len)].contains(&method)
     }
@@ -1133,6 +1191,7 @@ struct MatchedIndices {
 }
 
 impl MatchedIndices {
+    #[inline]
     fn new() -> Self {
         Self {
             inline: [RouteEntry {
@@ -1180,6 +1239,7 @@ impl MatchedIndices {
 }
 
 impl RouteTable {
+    #[allow(clippy::cast_possible_truncation)]
     fn new(endpoints: &[ErasedEndpoint], decode_error: Option<DecodeErrorResponse>) -> Self {
         let mut nodes = vec![RouteNode::default()];
         let mut param_names = Vec::with_capacity(endpoints.len());
@@ -1234,6 +1294,21 @@ impl RouteTable {
         }
         for node in &mut nodes {
             node.static_children.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            if node.static_children.len() > 4 {
+                let capacity = (node.static_children.len() * 2).next_power_of_two();
+                let mut table = vec![StaticSlot::default(); capacity];
+                let mask = capacity - 1;
+                for (name, &(_, child)) in node.static_children.iter().enumerate() {
+                    let hash = segment_hash(&node.static_children[name].0);
+                    let mut slot = hash as usize & mask;
+                    while table[slot].child != usize::MAX {
+                        slot = (slot + 1) & mask;
+                    }
+                    table[slot] = StaticSlot { hash, name, child };
+                }
+                node.static_table = table;
+                node.static_mask = mask;
+            }
         }
         Self {
             nodes,
@@ -1243,13 +1318,15 @@ impl RouteTable {
         }
     }
 
+    #[inline]
     fn decode_error(&self, endpoint: usize) -> Option<Arc<DecodeErrorResponse>> {
         self.decode_errors[endpoint].clone()
     }
 
+    #[inline(always)]
     fn match_route(&self, method: Option<Method>, path: &str) -> RouteOutcome {
         if method == Some(Method::Head) {
-            let mut raw = ParamRanges::new();
+            let mut raw = None;
             let mut implicit = None;
             let mut path_matched = false;
             let mut segments = PathSegments::new(path);
@@ -1279,12 +1356,8 @@ impl RouteTable {
         }
 
         if method.is_some() {
-            let mut raw = ParamRanges::new();
-            let mut segments = PathSegments::new(path);
             let mut path_matched = false;
-            if let Some((endpoint, ranges)) =
-                self.walk_find(0, path, &mut segments, &mut raw, method, &mut path_matched)
-            {
+            if let Some((endpoint, ranges)) = self.walk_find_fast(method, path, &mut path_matched) {
                 return RouteOutcome::Matched {
                     endpoint,
                     params: self.path_params(endpoint, ranges, path),
@@ -1302,11 +1375,13 @@ impl RouteTable {
         }
     }
 
-    fn path_params(&self, endpoint: usize, ranges: ParamRanges, path: &str) -> PathParams {
+    #[inline(always)]
+    fn path_params(&self, endpoint: usize, ranges: Option<ParamRanges>, path: &str) -> PathParams {
         let Some(names) = &self.param_names[endpoint] else {
             return PathParams::None;
         };
         let names = Arc::clone(names);
+        let ranges = ranges.unwrap_or_else(ParamRanges::new);
         if self.has_middleware[endpoint] {
             let values = ranges
                 .iter()
@@ -1320,28 +1395,110 @@ impl RouteTable {
         }
     }
 
+    #[inline(always)]
+    #[allow(clippy::cast_possible_truncation)]
     fn static_child(&self, node: usize, segment: &str) -> Option<usize> {
-        let children = &self.nodes[node].static_children;
+        let route = &self.nodes[node];
+        let children = &route.static_children;
         match children.as_slice() {
             [] => None,
             [(name, child)] => (name.as_ref() == segment).then_some(*child),
+            [(a, a_child), (b, b_child)] => {
+                if a.as_ref() == segment {
+                    Some(*a_child)
+                } else if b.as_ref() == segment {
+                    Some(*b_child)
+                } else {
+                    None
+                }
+            }
+            [(a, a_child), (b, b_child), (c, c_child)] => {
+                if a.as_ref() == segment {
+                    Some(*a_child)
+                } else if b.as_ref() == segment {
+                    Some(*b_child)
+                } else if c.as_ref() == segment {
+                    Some(*c_child)
+                } else {
+                    None
+                }
+            }
+            _ if !route.static_table.is_empty() => {
+                let hash = segment_hash(segment);
+                let mut slot = hash as usize & route.static_mask;
+                loop {
+                    let entry = route.static_table[slot];
+                    if entry.child == usize::MAX {
+                        return None;
+                    }
+                    if entry.hash == hash && children[entry.name].0.as_ref() == segment {
+                        return Some(entry.child);
+                    }
+                    slot = (slot + 1) & route.static_mask;
+                }
+            }
             _ => children
-                .binary_search_by(|(name, _)| name.as_ref().cmp(segment))
-                .ok()
-                .map(|index| children[index].1),
+                .iter()
+                .find_map(|(name, child)| (name.as_ref() == segment).then_some(*child)),
+        }
+    }
+
+    /// Walks a path whose nodes don't have both a static and a parameter child.
+    ///
+    /// This is the common case and avoids recursion and backtracking. Nodes
+    /// with both children fall back to the general walker.
+    #[inline(always)]
+    fn walk_find_fast(
+        &self,
+        method: Option<Method>,
+        path: &str,
+        path_matched: &mut bool,
+    ) -> Option<(usize, Option<ParamRanges>)> {
+        let mut node = 0;
+        let mut raw: Option<ParamRanges> = None;
+        let mut segments = PathSegments::new(path);
+        loop {
+            if self.nodes[node].param_child.is_some()
+                && !self.nodes[node].static_children.is_empty()
+            {
+                return self.walk_find(node, path, &mut segments, &mut raw, method, path_matched);
+            }
+            let Some(segment) = segments.next() else {
+                for route in &self.nodes[node].routes {
+                    *path_matched = true;
+                    if Some(route.method) == method {
+                        return Some((route.endpoint, raw));
+                    }
+                }
+                return None;
+            };
+            if let Some(child) = self.static_child(node, segment) {
+                node = child;
+            } else if !segment.is_empty()
+                && let Some(child) = self.nodes[node].param_child
+            {
+                raw.get_or_insert_with(ParamRanges::new).push(
+                    segment.as_ptr() as usize - path.as_ptr() as usize,
+                    segment.len(),
+                );
+                node = child;
+            } else {
+                return None;
+            }
         }
     }
 
     /// Finds the first endpoint accepting `method` in specificity order.
+    #[inline]
     fn walk_find(
         &self,
         node: usize,
         path: &str,
         segments: &mut PathSegments<'_>,
-        raw: &mut ParamRanges,
+        raw: &mut Option<ParamRanges>,
         method: Option<Method>,
         path_matched: &mut bool,
-    ) -> Option<(usize, ParamRanges)> {
+    ) -> Option<(usize, Option<ParamRanges>)> {
         let Some(segment) = segments.next() else {
             for route in &self.nodes[node].routes {
                 *path_matched = true;
@@ -1352,20 +1509,30 @@ impl RouteTable {
             return None;
         };
         if let Some(child) = self.static_child(node, segment) {
-            let mut rest = segments.clone();
-            if let Some(found) = self.walk_find(child, path, &mut rest, raw, method, path_matched) {
+            if self.nodes[node].param_child.is_some() {
+                let mut rest = segments.clone();
+                if let Some(found) =
+                    self.walk_find(child, path, &mut rest, raw, method, path_matched)
+                {
+                    return Some(found);
+                }
+            } else if let Some(found) =
+                self.walk_find(child, path, segments, raw, method, path_matched)
+            {
                 return Some(found);
             }
         }
         if !segment.is_empty()
             && let Some(child) = self.nodes[node].param_child
         {
-            raw.push(
+            raw.get_or_insert_with(ParamRanges::new).push(
                 segment.as_ptr() as usize - path.as_ptr() as usize,
                 segment.len(),
             );
             let found = self.walk_find(child, path, segments, raw, method, path_matched);
-            raw.pop();
+            if let Some(ranges) = raw {
+                ranges.pop();
+            }
             if found.is_some() {
                 return found;
             }
@@ -1375,15 +1542,16 @@ impl RouteTable {
 
     /// Finds an explicit `HEAD` endpoint, or the most specific `GET` one.
     #[allow(clippy::too_many_arguments)]
+    #[inline]
     fn walk_head(
         &self,
         node: usize,
         path: &str,
         segments: &mut PathSegments<'_>,
-        raw: &mut ParamRanges,
-        implicit: &mut Option<(usize, ParamRanges)>,
+        raw: &mut Option<ParamRanges>,
+        implicit: &mut Option<(usize, Option<ParamRanges>)>,
         path_matched: &mut bool,
-    ) -> Option<(usize, ParamRanges)> {
+    ) -> Option<(usize, Option<ParamRanges>)> {
         let Some(segment) = segments.next() else {
             for route in &self.nodes[node].routes {
                 *path_matched = true;
@@ -1400,8 +1568,15 @@ impl RouteTable {
             return None;
         };
         if let Some(child) = self.static_child(node, segment) {
-            let mut rest = segments.clone();
-            if let Some(found) = self.walk_head(child, path, &mut rest, raw, implicit, path_matched)
+            if self.nodes[node].param_child.is_some() {
+                let mut rest = segments.clone();
+                if let Some(found) =
+                    self.walk_head(child, path, &mut rest, raw, implicit, path_matched)
+                {
+                    return Some(found);
+                }
+            } else if let Some(found) =
+                self.walk_head(child, path, segments, raw, implicit, path_matched)
             {
                 return Some(found);
             }
@@ -1409,12 +1584,14 @@ impl RouteTable {
         if !segment.is_empty()
             && let Some(child) = self.nodes[node].param_child
         {
-            raw.push(
+            raw.get_or_insert_with(ParamRanges::new).push(
                 segment.as_ptr() as usize - path.as_ptr() as usize,
                 segment.len(),
             );
             let found = self.walk_head(child, path, segments, raw, implicit, path_matched);
-            raw.pop();
+            if let Some(ranges) = raw {
+                ranges.pop();
+            }
             if found.is_some() {
                 return found;
             }
@@ -1450,6 +1627,7 @@ impl RouteTable {
         allowed
     }
 
+    #[inline]
     fn collect_matched(
         &self,
         node: usize,
@@ -1496,17 +1674,37 @@ async fn detach(response: ServerFuture, spawner: Option<Spawner>) -> HttpRespons
         Err(_) => status_response(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
+#[inline]
 fn method_not_allowed(allowed: AllowedMethods) -> HttpResponse<Body> {
-    let mut value = String::with_capacity(usize::from(allowed.len) * 7);
-    for (index, method) in allowed.iter().enumerate() {
-        if index > 0 {
-            value.push_str(", ");
+    let count = usize::from(allowed.len);
+    let static_value = if count == 1 {
+        Some(HeaderValue::from_static(allowed.methods[0].as_str()))
+    } else if count == 2 && allowed.methods[0] == Method::Get && allowed.methods[1] == Method::Head
+    {
+        Some(HeaderValue::from_static("GET, HEAD"))
+    } else {
+        None
+    };
+    let value = if static_value.is_some() {
+        None
+    } else {
+        let length = allowed
+            .iter()
+            .map(|method| method.as_str().len())
+            .sum::<usize>()
+            + count.saturating_sub(1) * 2;
+        let mut value = String::with_capacity(length);
+        for (index, method) in allowed.iter().enumerate() {
+            if index > 0 {
+                value.push_str(", ");
+            }
+            value.push_str(method.as_str());
         }
-        value.push_str(method.as_str());
-    }
+        HeaderValue::from_maybe_shared(Bytes::from(value)).ok()
+    };
     let mut response = status_response(StatusCode::METHOD_NOT_ALLOWED);
     *response.headers_mut() = HeaderMap::with_capacity(1);
-    if let Ok(value) = HeaderValue::from_str(&value) {
+    if let Some(value) = static_value.or(value) {
         response.headers_mut().insert(ALLOW, value);
     }
     response

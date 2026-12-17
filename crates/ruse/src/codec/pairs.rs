@@ -48,11 +48,25 @@ pub(crate) fn from_pairs_iter<'a, T: DeserializeOwned>(
     pairs: impl IntoIterator<Item = (Cow<'a, str>, Cow<'a, str>)>,
     lists: &'a [String],
 ) -> Result<T, String> {
-    let mut entries = Entries::Empty;
+    let mut pairs = pairs.into_iter();
+    let mut entries = match pairs.next() {
+        Some((name, value)) => Entries::One(name, value),
+        None => Entries::Empty,
+    };
     for (name, value) in pairs {
         push_pair(&mut entries, name, value);
     }
     T::deserialize(Pairs::new(entries, false, lists)).map_err(|error| error.to_string())
+}
+
+/// Decodes a path part from a single matched parameter.
+pub(crate) fn from_single_pair<'a, T: DeserializeOwned>(
+    name: Cow<'a, str>,
+    value: Cow<'a, str>,
+    lists: &'a [String],
+) -> Result<T, String> {
+    T::deserialize(Pairs::new(Entries::One(name, value), false, lists))
+        .map_err(|error| error.to_string())
 }
 
 /// Decodes a query string into `T`, borrowing names and values that need no
@@ -61,7 +75,61 @@ pub(crate) fn from_query_with<T: DeserializeOwned>(
     query: &str,
     lists: &[String],
 ) -> Result<T, String> {
-    let entries = query_entries(query);
+    const INLINE: usize = 4;
+    let mut inline = ruse_inline::InlineArray::<(Cow<'_, str>, Cow<'_, str>), INLINE>::new();
+    let mut overflow: Option<Vec<(Cow<'_, str>, Cow<'_, str>)>> = None;
+    let bytes = query.as_bytes();
+    let mut start = 0;
+    loop {
+        let mut end = start;
+        let mut equals = None;
+        let mut decode = false;
+        while end < bytes.len() && bytes[end] != b'&' {
+            let byte = bytes[end];
+            if byte == b'=' && equals.is_none() {
+                equals = Some(end);
+            } else if byte == b'%' || byte == b'+' {
+                decode = true;
+            }
+            end += 1;
+        }
+        if end > start {
+            let equals = equals.unwrap_or(end);
+            let name = &query[start..equals];
+            let value = if equals < end {
+                &query[equals + 1..end]
+            } else {
+                ""
+            };
+            let entry = if decode {
+                (form_decode_cow(name), form_decode_cow(value))
+            } else {
+                (Cow::Borrowed(name), Cow::Borrowed(value))
+            };
+            if let Some(pairs) = &mut overflow {
+                pairs.push(entry);
+            } else if let Err(entry) = inline.push(entry) {
+                let mut pairs = inline.take();
+                pairs.reserve(INLINE * 2);
+                pairs.push(entry);
+                overflow = Some(pairs);
+            }
+        }
+        if end >= bytes.len() {
+            break;
+        }
+        start = end + 1;
+    }
+    let entries = match overflow {
+        None => Entries::Flat(inline.as_slice()),
+        Some(pairs) => {
+            let mut entries = Entries::Empty;
+            for (name, value) in pairs {
+                push_pair(&mut entries, name, value);
+            }
+            entries
+        }
+    };
     T::deserialize(Pairs::new(entries, false, lists)).map_err(|error| error.to_string())
 }
 
@@ -139,10 +207,11 @@ pub(crate) fn header_fields(schema: Schema) -> Option<Vec<String>> {
 /// struct declares; every other header is skipped before its value is read,
 /// so a header that isn't valid UTF-8 only fails when the declaration reads
 /// it.
+#[inline(always)]
 fn header_entries<'a>(
     headers: &'a HeaderMap,
     fields: Option<&[String]>,
-) -> Result<Entries<'a>, String> {
+) -> Result<Entries<'a, 'a>, String> {
     let mut entries = Entries::Empty;
     for (name, value) in headers {
         if fields.is_some_and(|fields| !fields.iter().any(|field| field == name.as_str())) {
@@ -188,6 +257,7 @@ fn struct_fields(data_type: &DataType, types: &Types) -> Option<Vec<(String, Fie
 ///
 /// Repeated keys stay separate pairs, `+` becomes a space and percent escapes
 /// are decoded.
+#[inline(always)]
 pub(crate) fn parse_query(query: &str) -> Vec<(String, String)> {
     query
         .split('&')
@@ -199,16 +269,8 @@ pub(crate) fn parse_query(query: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn query_entries(query: &str) -> Entries<'_> {
-    let mut entries = Entries::Empty;
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        push_pair(&mut entries, form_decode_cow(name), form_decode_cow(value));
-    }
-    entries
-}
-
 /// Decodes percent escapes in a path segment, borrowing when there are none.
+#[inline(always)]
 pub(crate) fn path_decode_cow(segment: &str) -> Cow<'_, str> {
     if !segment.as_bytes().contains(&b'%') {
         return Cow::Borrowed(segment);
@@ -217,14 +279,17 @@ pub(crate) fn path_decode_cow(segment: &str) -> Cow<'_, str> {
 }
 
 /// Decodes percent escapes in a cookie value.
+#[inline(always)]
 pub(crate) fn cookie_decode(value: &str) -> String {
     percent_decode(value, false)
 }
 
+#[inline(always)]
 fn form_decode(value: &str) -> String {
     percent_decode(value, true)
 }
 
+#[inline(always)]
 fn form_decode_cow(value: &str) -> Cow<'_, str> {
     if !value
         .as_bytes()
@@ -236,6 +301,7 @@ fn form_decode_cow(value: &str) -> Cow<'_, str> {
     Cow::Owned(percent_decode(value, true))
 }
 
+#[inline(always)]
 fn percent_decode(value: &str, plus_is_space: bool) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -328,15 +394,22 @@ fn hex(byte: u8) -> Option<u8> {
 /// allocates a list.
 enum Values<'a> {
     One(Cow<'a, str>),
+    Two(Cow<'a, str>, Cow<'a, str>),
     Many(Vec<Cow<'a, str>>),
 }
 
 impl<'a> Values<'a> {
+    #[inline(always)]
     fn push(&mut self, value: Cow<'a, str>) {
         match self {
             Self::One(first) => {
                 let first = std::mem::replace(first, Cow::Borrowed(""));
-                *self = Self::Many(vec![first, value]);
+                *self = Self::Two(first, value);
+            }
+            Self::Two(first, second) => {
+                let first = std::mem::replace(first, Cow::Borrowed(""));
+                let second = std::mem::replace(second, Cow::Borrowed(""));
+                *self = Self::Many(vec![first, second, value]);
             }
             Self::Many(values) => values.push(value),
         }
@@ -345,7 +418,7 @@ impl<'a> Values<'a> {
     fn combine(&mut self, value: &str) {
         let existing = match self {
             Self::One(value) => value,
-            Self::Many(_) => unreachable!("combined headers have one value"),
+            Self::Two(..) | Self::Many(_) => unreachable!("combined headers have one value"),
         };
         let mut combined = String::with_capacity(existing.len() + 2 + value.len());
         combined.push_str(existing);
@@ -354,6 +427,7 @@ impl<'a> Values<'a> {
         *existing = Cow::Owned(combined);
     }
 
+    #[inline(always)]
     fn into_strings(self, split_commas: bool) -> Strings<'a> {
         Strings {
             values: ValueStrings::from_values(self),
@@ -363,23 +437,28 @@ impl<'a> Values<'a> {
 }
 
 /// Name/value entries, keeping the common empty and single-entry cases inline.
-enum Entries<'a> {
+enum Entries<'a, 's> {
     Empty,
     One(Cow<'a, str>, Cow<'a, str>),
     Many(Vec<(Cow<'a, str>, Values<'a>)>),
+    /// Query pairs kept on the stack, grouped as they are yielded.
+    Flat(&'s [(Cow<'a, str>, Cow<'a, str>)]),
 }
 
-impl Entries<'_> {
+impl Entries<'_, '_> {
+    #[inline(always)]
     fn contains(&self, name: &str) -> bool {
         match self {
             Self::Empty => false,
             Self::One(existing, _) => existing == name,
             Self::Many(entries) => entries.iter().any(|(existing, _)| existing == name),
+            Self::Flat(entries) => entries.iter().any(|(existing, _)| existing == name),
         }
     }
 }
 
-fn push_pair<'a>(entries: &mut Entries<'a>, name: Cow<'a, str>, value: Cow<'a, str>) {
+#[inline(always)]
+fn push_pair<'a>(entries: &mut Entries<'a, '_>, name: Cow<'a, str>, value: Cow<'a, str>) {
     match entries {
         Entries::Empty => *entries = Entries::One(name, value),
         Entries::One(first_name, first_value) => {
@@ -387,7 +466,7 @@ fn push_pair<'a>(entries: &mut Entries<'a>, name: Cow<'a, str>, value: Cow<'a, s
                 let first_value = std::mem::replace(first_value, Cow::Borrowed(""));
                 *entries = Entries::Many(vec![(
                     std::mem::replace(first_name, Cow::Borrowed("")),
-                    Values::Many(vec![first_value, value]),
+                    Values::Two(first_value, value),
                 )]);
             } else {
                 let first_name = std::mem::replace(first_name, Cow::Borrowed(""));
@@ -402,10 +481,12 @@ fn push_pair<'a>(entries: &mut Entries<'a>, name: Cow<'a, str>, value: Cow<'a, s
             Some((_, values)) => values.push(value),
             None => list.push((name, Values::One(value))),
         },
+        Entries::Flat(_) => unreachable!("query entries are grouped as they are yielded"),
     }
 }
 
-fn push_header<'a>(entries: &mut Entries<'a>, name: Cow<'a, str>, value: Cow<'a, str>) {
+#[inline(always)]
+fn push_header<'a>(entries: &mut Entries<'a, '_>, name: Cow<'a, str>, value: Cow<'a, str>) {
     match entries {
         Entries::Empty => *entries = Entries::One(name, value),
         Entries::One(first_name, first_value) => {
@@ -428,20 +509,22 @@ fn push_header<'a>(entries: &mut Entries<'a>, name: Cow<'a, str>, value: Cow<'a,
             Some((_, values)) => values.combine(&value),
             None => list.push((name, Values::One(value))),
         },
+        Entries::Flat(_) => unreachable!("headers are not stored flat"),
     }
 }
 
 /// A map of string values with repeated keys grouped in order.
-struct Pairs<'a> {
-    entries: Entries<'a>,
+struct Pairs<'a, 's> {
+    entries: Entries<'a, 's>,
     /// Whether a list value is split on commas, as typed headers are.
     split_commas: bool,
     /// The fields that decode as an empty list when absent.
-    lists: &'a [String],
+    lists: &'s [String],
 }
 
-impl<'a> Pairs<'a> {
-    fn new(entries: Entries<'a>, split_commas: bool, lists: &'a [String]) -> Self {
+impl<'a, 's> Pairs<'a, 's> {
+    #[inline(always)]
+    fn new(entries: Entries<'a, 's>, split_commas: bool, lists: &'s [String]) -> Self {
         Self {
             entries,
             split_commas,
@@ -450,13 +533,15 @@ impl<'a> Pairs<'a> {
     }
 }
 
-impl<'de> Deserializer<'de> for Pairs<'_> {
+impl<'de> Deserializer<'de> for Pairs<'_, '_> {
     type Error = de::value::Error;
 
+    #[inline(always)]
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         self.deserialize_map(visitor)
     }
 
+    #[inline(always)]
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_map(PairsMap::new(self.entries, Vec::new(), self.split_commas))
     }
@@ -465,6 +550,7 @@ impl<'de> Deserializer<'de> for Pairs<'_> {
     ///
     /// A field with a serde default is never filled in, so its default
     /// applies, and an `Option` is left absent, so it stays `None`.
+    #[inline(always)]
     fn deserialize_struct<V: Visitor<'de>>(
         self,
         _name: &'static str,
@@ -475,10 +561,12 @@ impl<'de> Deserializer<'de> for Pairs<'_> {
         visitor.visit_map(PairsMap::new(self.entries, absent, self.split_commas))
     }
 
+    #[inline(always)]
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_unit()
     }
 
+    #[inline(always)]
     fn deserialize_unit_struct<V: Visitor<'de>>(
         self,
         _name: &'static str,
@@ -487,6 +575,7 @@ impl<'de> Deserializer<'de> for Pairs<'_> {
         visitor.visit_unit()
     }
 
+    #[inline(always)]
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
         _name: &'static str,
@@ -495,6 +584,7 @@ impl<'de> Deserializer<'de> for Pairs<'_> {
         visitor.visit_newtype_struct(self)
     }
 
+    #[inline(always)]
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_some(self)
     }
@@ -509,79 +599,139 @@ impl<'de> Deserializer<'de> for Pairs<'_> {
 ///
 /// Only a variable-length list is filled in: an `Option` stays `None` and a
 /// field with a serde default keeps it.
+#[inline(always)]
 fn absent_lists(
     lists: &[String],
-    entries: &Entries<'_>,
+    entries: &Entries<'_, '_>,
     fields: &'static [&'static str],
 ) -> Vec<&'static str> {
     if lists.is_empty() {
         return Vec::new();
     }
-    let missing = |name: &str| !entries.contains(name);
-    if fields.iter().all(|name| !missing(name)) {
-        return Vec::new();
+    let mut absent = Vec::new();
+    for &name in fields {
+        if lists.iter().any(|list| list == name) && !entries.contains(name) {
+            absent.push(name);
+        }
     }
-    fields
-        .iter()
-        .filter(|name| missing(name) && lists.iter().any(|list| list == *name))
-        .copied()
-        .collect()
+    absent
 }
 
-enum EntryIter<'a> {
-    Empty,
-    One(Option<(Cow<'a, str>, Cow<'a, str>)>),
+enum EntryIter<'a, 's> {
     Many(std::vec::IntoIter<(Cow<'a, str>, Values<'a>)>),
+    Flat {
+        entries: &'s [(Cow<'a, str>, Cow<'a, str>)],
+        cursor: usize,
+        consumed: u64,
+    },
 }
 
-impl<'a> EntryIter<'a> {
+#[allow(clippy::elidable_lifetime_names)]
+impl<'a, 's> EntryIter<'a, 's> {
+    #[inline(always)]
     fn next(&mut self) -> Option<(Cow<'a, str>, Values<'a>)> {
         match self {
-            Self::Empty => None,
-            Self::One(entry) => entry.take().map(|(name, value)| (name, Values::One(value))),
             Self::Many(entries) => entries.next(),
+            Self::Flat {
+                entries,
+                cursor,
+                consumed,
+            } => {
+                while *cursor < entries.len() && *consumed & (1 << *cursor) != 0 {
+                    *cursor += 1;
+                }
+                let (name, value) = entries.get(*cursor)?;
+                let name = name.clone();
+                let mut values = Values::One(value.clone());
+                *consumed |= 1 << *cursor;
+                for (index, (other, value)) in entries.iter().enumerate().skip(*cursor + 1) {
+                    if *consumed & (1 << index) == 0 && *other == name {
+                        values.push(value.clone());
+                        *consumed |= 1 << index;
+                    }
+                }
+                *cursor += 1;
+                Some((name, values))
+            }
         }
     }
 }
 
-struct PairsMap<'a> {
-    entries: EntryIter<'a>,
+enum MapState<'a, 's> {
+    Empty,
+    One {
+        name: Option<Cow<'a, str>>,
+        value: Option<Cow<'a, str>>,
+    },
+    General {
+        entries: EntryIter<'a, 's>,
+        current: Option<Values<'a>>,
+    },
+}
+
+struct PairsMap<'a, 's> {
+    state: MapState<'a, 's>,
     /// The absent list fields, after every entry.
     absent: std::vec::IntoIter<&'static str>,
-    current: Option<Values<'a>>,
     /// Whether the key just yielded is one of `absent`.
     current_absent: bool,
     split_commas: bool,
 }
 
-impl<'a> PairsMap<'a> {
-    fn new(entries: Entries<'a>, absent: Vec<&'static str>, split_commas: bool) -> Self {
-        let entries = match entries {
-            Entries::Empty => EntryIter::Empty,
-            Entries::One(name, value) => EntryIter::One(Some((name, value))),
-            Entries::Many(entries) => EntryIter::Many(entries.into_iter()),
+impl<'a, 's> PairsMap<'a, 's> {
+    #[inline(always)]
+    fn new(entries: Entries<'a, 's>, absent: Vec<&'static str>, split_commas: bool) -> Self {
+        let state = match entries {
+            Entries::Empty => MapState::Empty,
+            Entries::One(name, value) => MapState::One {
+                name: Some(name),
+                value: Some(value),
+            },
+            Entries::Many(entries) => MapState::General {
+                entries: EntryIter::Many(entries.into_iter()),
+                current: None,
+            },
+            Entries::Flat(entries) => MapState::General {
+                entries: EntryIter::Flat {
+                    entries,
+                    cursor: 0,
+                    consumed: 0,
+                },
+                current: None,
+            },
         };
         Self {
-            entries,
+            state,
             absent: absent.into_iter(),
-            current: None,
             current_absent: false,
             split_commas,
         }
     }
 }
 
-impl<'de> MapAccess<'de> for PairsMap<'_> {
+impl<'de> MapAccess<'de> for PairsMap<'_, '_> {
     type Error = de::value::Error;
 
+    #[inline(always)]
     fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
     where
         K: de::DeserializeSeed<'de>,
     {
-        if let Some((name, values)) = self.entries.next() {
-            self.current = Some(values);
-            self.current_absent = false;
-            return seed.deserialize(CowStrDeserializer::new(name)).map(Some);
+        match &mut self.state {
+            MapState::One { name, .. } => {
+                if let Some(name) = name.take() {
+                    self.current_absent = false;
+                    return seed.deserialize(CowStrDeserializer::new(name)).map(Some);
+                }
+            }
+            MapState::General { entries, current } => {
+                if let Some((name, values)) = entries.next() {
+                    *current = Some(values);
+                    self.current_absent = false;
+                    return seed.deserialize(CowStrDeserializer::new(name)).map(Some);
+                }
+            }
+            MapState::Empty => {}
         }
         let Some(name) = self.absent.next() else {
             return Ok(None);
@@ -591,6 +741,7 @@ impl<'de> MapAccess<'de> for PairsMap<'_> {
             .map(Some)
     }
 
+    #[inline(always)]
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
     where
         V: de::DeserializeSeed<'de>,
@@ -599,11 +750,24 @@ impl<'de> MapAccess<'de> for PairsMap<'_> {
             self.current_absent = false;
             return seed.deserialize(Absent);
         }
-        let values = self
-            .current
-            .take()
-            .ok_or_else(|| de::Error::custom("value without a key"))?;
-        seed.deserialize(values.into_strings(self.split_commas))
+        match &mut self.state {
+            MapState::One { value, .. } => {
+                let value = value
+                    .take()
+                    .ok_or_else(|| de::Error::custom("value without a key"))?;
+                seed.deserialize(Strings {
+                    values: ValueStrings::One(value),
+                    split_commas: self.split_commas,
+                })
+            }
+            MapState::General { current, .. } => {
+                let values = current
+                    .take()
+                    .ok_or_else(|| de::Error::custom("value without a key"))?;
+                seed.deserialize(values.into_strings(self.split_commas))
+            }
+            MapState::Empty => Err(de::Error::custom("value without a key")),
+        }
     }
 }
 
@@ -616,16 +780,19 @@ struct Absent;
 impl<'de> Deserializer<'de> for Absent {
     type Error = de::value::Error;
 
+    #[inline(always)]
     fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
         Err(de::Error::custom(
             "the field is absent, and its type is not a list",
         ))
     }
 
+    #[inline(always)]
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_none()
     }
 
+    #[inline(always)]
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_seq(AbsentSeq)
     }
@@ -660,6 +827,12 @@ struct AbsentSeq;
 impl<'de> SeqAccess<'de> for AbsentSeq {
     type Error = de::value::Error;
 
+    #[inline(always)]
+    fn size_hint(&self) -> Option<usize> {
+        Some(0)
+    }
+
+    #[inline(always)]
     fn next_element_seed<T>(&mut self, _seed: T) -> Result<Option<T::Value>, Self::Error>
     where
         T: de::DeserializeSeed<'de>,
@@ -671,13 +844,16 @@ impl<'de> SeqAccess<'de> for AbsentSeq {
 /// One field's values, keeping the single-value case inline.
 enum ValueStrings<'a> {
     One(Cow<'a, str>),
+    Two(Cow<'a, str>, Cow<'a, str>),
     Many(Vec<Cow<'a, str>>),
 }
 
 impl<'a> ValueStrings<'a> {
+    #[inline(always)]
     fn from_values(values: Values<'a>) -> Self {
         match values {
             Values::One(value) => Self::One(value),
+            Values::Two(first, second) => Self::Two(first, second),
             Values::Many(values) => Self::Many(values),
         }
     }
@@ -709,9 +885,13 @@ impl<'a> Strings<'a> {
         }
     }
 
+    #[inline(always)]
     fn single(self, expected: &str) -> Result<Cow<'a, str>, de::value::Error> {
         match self.values {
             ValueStrings::One(value) => Ok(value),
+            ValueStrings::Two(..) => Err(de::Error::custom(format!(
+                "expected a single {expected} value, found 2"
+            ))),
             ValueStrings::Many(values) => {
                 let found = values.len();
                 if found == 1 {
@@ -728,6 +908,7 @@ impl<'a> Strings<'a> {
         }
     }
 
+    #[inline(always)]
     fn parse<T>(self, expected: &str) -> Result<T, de::value::Error>
     where
         T: std::str::FromStr,
@@ -743,70 +924,88 @@ impl<'a> Strings<'a> {
 impl<'a, 'de> Deserializer<'de> for Strings<'a> {
     type Error = de::value::Error;
 
+    #[inline(always)]
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         match self.values {
             ValueStrings::One(value) => match value {
                 Cow::Borrowed(value) => visitor.visit_str(value),
                 Cow::Owned(value) => visitor.visit_string(value),
             },
+            ValueStrings::Two(first, second) => visitor.visit_seq(StringsSeq {
+                values: ValuesIter::Two(Some(first), Some(second)),
+            }),
             ValueStrings::Many(values) => visitor.visit_seq(StringsSeq {
                 values: ValuesIter::Many(values.into_iter()),
             }),
         }
     }
 
+    #[inline(always)]
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_bool(self.parse("boolean")?)
     }
 
+    #[inline(always)]
     fn deserialize_i8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_i8(self.parse("integer")?)
     }
 
+    #[inline(always)]
     fn deserialize_i16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_i16(self.parse("integer")?)
     }
 
+    #[inline(always)]
     fn deserialize_i32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_i32(self.parse("integer")?)
     }
 
+    #[inline(always)]
     fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_i64(self.parse("integer")?)
     }
 
+    #[inline(always)]
     fn deserialize_i128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_i128(self.parse("integer")?)
     }
 
+    #[inline(always)]
     fn deserialize_u8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_u8(self.parse("integer")?)
     }
 
+    #[inline(always)]
     fn deserialize_u16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_u16(self.parse("integer")?)
     }
 
+    #[inline(always)]
     fn deserialize_u32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_u32(self.parse("integer")?)
     }
 
+    #[inline(always)]
     fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_u64(self.parse("integer")?)
     }
 
+    #[inline(always)]
     fn deserialize_u128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_u128(self.parse("integer")?)
     }
 
+    #[inline(always)]
     fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_f32(self.parse("number")?)
     }
 
+    #[inline(always)]
     fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_f64(self.parse("number")?)
     }
 
+    #[inline(always)]
     fn deserialize_char<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let value = self.single("character")?;
         let mut chars = value.chars();
@@ -818,6 +1017,7 @@ impl<'a, 'de> Deserializer<'de> for Strings<'a> {
         }
     }
 
+    #[inline(always)]
     fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         match self.single("string")? {
             Cow::Borrowed(value) => visitor.visit_str(value),
@@ -825,14 +1025,17 @@ impl<'a, 'de> Deserializer<'de> for Strings<'a> {
         }
     }
 
+    #[inline(always)]
     fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         self.deserialize_str(visitor)
     }
 
+    #[inline(always)]
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_some(self)
     }
 
+    #[inline(always)]
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         let values = if self.split_commas {
             let split = |values: &[Cow<'a, str>]| -> Vec<Cow<'a, str>> {
@@ -846,18 +1049,24 @@ impl<'a, 'de> Deserializer<'de> for Strings<'a> {
             };
             let values = match &self.values {
                 ValueStrings::One(value) => split(std::slice::from_ref(value)),
+                ValueStrings::Two(first, second) => {
+                    let values = [first.clone(), second.clone()];
+                    split(&values)
+                }
                 ValueStrings::Many(values) => split(values),
             };
             ValuesIter::Many(values.into_iter())
         } else {
             match self.values {
                 ValueStrings::One(value) => ValuesIter::One(Some(value)),
+                ValueStrings::Two(first, second) => ValuesIter::Two(Some(first), Some(second)),
                 ValueStrings::Many(values) => ValuesIter::Many(values.into_iter()),
             }
         };
         visitor.visit_seq(StringsSeq { values })
     }
 
+    #[inline(always)]
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
         _name: &'static str,
@@ -866,6 +1075,7 @@ impl<'a, 'de> Deserializer<'de> for Strings<'a> {
         visitor.visit_newtype_struct(self)
     }
 
+    #[inline(always)]
     fn deserialize_enum<V: Visitor<'de>>(
         self,
         name: &'static str,
@@ -883,14 +1093,28 @@ impl<'a, 'de> Deserializer<'de> for Strings<'a> {
 
 enum ValuesIter<'a> {
     One(Option<Cow<'a, str>>),
+    Two(Option<Cow<'a, str>>, Option<Cow<'a, str>>),
     Many(std::vec::IntoIter<Cow<'a, str>>),
 }
 
 impl<'a> ValuesIter<'a> {
+    #[inline(always)]
     fn next(&mut self) -> Option<Cow<'a, str>> {
         match self {
             Self::One(value) => value.take(),
+            Self::Two(first, second) => first.take().or_else(|| second.take()),
             Self::Many(values) => values.next(),
+        }
+    }
+
+    #[inline(always)]
+    fn remaining(&self) -> usize {
+        match self {
+            Self::One(value) => usize::from(value.is_some()),
+            Self::Two(first, second) => {
+                usize::from(first.is_some()) + usize::from(second.is_some())
+            }
+            Self::Many(values) => values.len(),
         }
     }
 }
@@ -902,6 +1126,12 @@ struct StringsSeq<'a> {
 impl<'de> SeqAccess<'de> for StringsSeq<'_> {
     type Error = de::value::Error;
 
+    #[inline(always)]
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.values.remaining())
+    }
+
+    #[inline(always)]
     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
     where
         T: de::DeserializeSeed<'de>,

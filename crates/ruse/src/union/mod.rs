@@ -203,8 +203,8 @@ pub(crate) struct RawResponse(pub(crate) HttpResponse<Body>);
 
 /// A union's value and the extra headers that go with it.
 pub(crate) struct ResponseParts {
-    /// The declared value, or a boxed [`RawResponse`].
-    pub(crate) value: Box<dyn Any + Send>,
+    /// The declared value, or a [`RawResponse`].
+    pub(crate) value: ruse_inline::InlineAny,
     /// Headers added with [`ResponseExt`].
     pub(crate) headers: ExtraHeaders,
 }
@@ -214,23 +214,38 @@ pub(crate) struct ResponseParts {
 /// They are appended after the declaration's fixed and typed headers, so a
 /// response can carry several `Set-Cookie` values.
 #[derive(Debug, Default)]
-pub(crate) struct ExtraHeaders(Vec<(HeaderName, HeaderValue)>);
+pub(crate) struct ExtraHeaders(
+    #[allow(clippy::box_collection)] Option<Box<Vec<(HeaderName, HeaderValue)>>>,
+);
 
 impl ExtraHeaders {
     /// No extra headers.
+    #[inline]
     pub(crate) const fn empty() -> Self {
-        Self(Vec::new())
+        Self(None)
     }
 
     /// Appends `name: value`.
+    #[inline]
     pub(crate) fn push(&mut self, name: HeaderName, value: HeaderValue) {
-        self.0.push((name, value));
+        self.0
+            .get_or_insert_with(|| Box::new(Vec::new()))
+            .push((name, value));
+    }
+
+    /// Whether there are no extra headers.
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
     }
 
     /// Appends every header to `headers`, in insertion order.
+    #[inline]
     pub(crate) fn append_to(&self, headers: &mut HeaderMap) {
-        for (name, value) in &self.0 {
-            headers.append(name.clone(), value.clone());
+        if let Some(extra) = &self.0 {
+            for (name, value) in extra.iter() {
+                headers.append(name.clone(), value.clone());
+            }
         }
     }
 }
@@ -291,6 +306,7 @@ impl<L> Responses<L> {
     /// declared, or is declared twice, fails to compile; see [`Contains`]. A
     /// declaration with typed headers takes
     /// [`WithHeaders(body, headers)`](crate::WithHeaders), not the bare body.
+    #[inline]
     pub fn new<T, I>(value: T) -> Self
     where
         T: Send + 'static,
@@ -298,7 +314,7 @@ impl<L> Responses<L> {
     {
         Self {
             parts: ResponseParts {
-                value: Box::new(value),
+                value: ruse_inline::InlineAny::new(value),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -339,10 +355,11 @@ impl<L> Responses<L> {
     /// assert_eq!(response.headers()["location"], "/docs/v2");
     /// # }
     /// ```
+    #[inline]
     pub fn raw(response: HttpResponse<Body>) -> Self {
         Self {
             parts: ResponseParts {
-                value: Box::new(RawResponse(response)),
+                value: ruse_inline::InlineAny::new(RawResponse(response)),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -350,6 +367,7 @@ impl<L> Responses<L> {
     }
 
     /// The boxed value and extra headers.
+    #[inline]
     pub(crate) fn into_parts(self) -> ResponseParts {
         self.parts
     }
@@ -358,7 +376,7 @@ impl<L> Responses<L> {
     pub(crate) fn from_boxed(value: Box<dyn Any + Send>) -> Self {
         Self {
             parts: ResponseParts {
-                value,
+                value: ruse_inline::InlineAny::from_boxed(value),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -372,6 +390,7 @@ impl<L> Responses<L> {
     /// response is one of the other declarations, or a raw response.
     ///
     /// `I` is always inferred: write `responses.get::<User, _>()`.
+    #[inline]
     pub fn get<T: 'static, I>(&self) -> Option<&T>
     where
         L: Contains<T, I>,
@@ -383,6 +402,7 @@ impl<L> Responses<L> {
     ///
     /// Exactly one declaration in `L` must take `T`. Write
     /// `responses.is::<User, _>()`.
+    #[inline]
     pub fn is<T: 'static, I>(&self) -> bool
     where
         L: Contains<T, I>,
@@ -418,13 +438,14 @@ impl<L> Responses<L> {
     /// };
     /// assert_eq!(message, "retry in 5s");
     /// ```
+    #[inline]
     pub fn take<T: 'static, I>(self) -> Result<T, Self>
     where
         L: Contains<T, I>,
     {
         let ResponseParts { value, headers } = self.parts;
         match value.downcast::<T>() {
-            Ok(value) => Ok(*value),
+            Ok(value) => Ok(value),
             Err(value) => Err(Self {
                 parts: ResponseParts { value, headers },
                 _marker: PhantomData,
@@ -455,10 +476,11 @@ impl Responses<()> {
     /// assert_eq!(response.status(), 204);
     /// # }
     /// ```
+    #[inline]
     pub fn empty() -> Self {
         Self {
             parts: ResponseParts {
-                value: Box::new(()),
+                value: ruse_inline::InlineAny::new(()),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -534,6 +556,7 @@ impl<L> Errors<L> {
     /// Exactly one declaration in `L` must take `T`. A type that isn't
     /// declared, or is declared twice, fails to compile with "`T` is not a
     /// declared response or error of this endpoint"; see [`Contains`].
+    #[inline]
     pub fn new<T, I>(value: T) -> Self
     where
         T: Send + 'static,
@@ -541,7 +564,7 @@ impl<L> Errors<L> {
     {
         Self {
             parts: ResponseParts {
-                value: Box::new(value),
+                value: ruse_inline::InlineAny::new(value),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -554,10 +577,11 @@ impl<L> Errors<L> {
     /// way to send an error response that isn't declared, at the cost of the
     /// client seeing it as
     /// [`ClientError::Unexpected`](crate::client::ClientError::Unexpected).
+    #[inline]
     pub fn raw(response: HttpResponse<Body>) -> Self {
         Self {
             parts: ResponseParts {
-                value: Box::new(RawResponse(response)),
+                value: ruse_inline::InlineAny::new(RawResponse(response)),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -565,6 +589,7 @@ impl<L> Errors<L> {
     }
 
     /// The boxed value and extra headers.
+    #[inline]
     pub(crate) fn into_parts(self) -> ResponseParts {
         self.parts
     }
@@ -573,7 +598,7 @@ impl<L> Errors<L> {
     pub(crate) fn from_boxed(value: Box<dyn Any + Send>) -> Self {
         Self {
             parts: ResponseParts {
-                value,
+                value: ruse_inline::InlineAny::from_boxed(value),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -587,6 +612,7 @@ impl<L> Errors<L> {
     /// error is one of the other declarations, or a raw response.
     ///
     /// `I` is always inferred: write `errors.get::<UserNotFound, _>()`.
+    #[inline]
     pub fn get<T: 'static, I>(&self) -> Option<&T>
     where
         L: Contains<T, I>,
@@ -598,6 +624,7 @@ impl<L> Errors<L> {
     ///
     /// Exactly one declaration in `L` must take `T`. Write
     /// `errors.is::<UserNotFound, _>()`.
+    #[inline]
     pub fn is<T: 'static, I>(&self) -> bool
     where
         L: Contains<T, I>,
@@ -610,13 +637,14 @@ impl<L> Errors<L> {
     /// Exactly one declaration in `L` must take `T`. The error itself comes
     /// back in the error when it is one of the other declarations, so it can
     /// still be read or returned. See [`Responses::take`] for chaining.
+    #[inline]
     pub fn take<T: 'static, I>(self) -> Result<T, Self>
     where
         L: Contains<T, I>,
     {
         let ResponseParts { value, headers } = self.parts;
         match value.downcast::<T>() {
-            Ok(value) => Ok(*value),
+            Ok(value) => Ok(value),
             Err(value) => Err(Self {
                 parts: ResponseParts { value, headers },
                 _marker: PhantomData,

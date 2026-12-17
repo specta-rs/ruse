@@ -15,7 +15,7 @@ use crate::{
     body::Body,
     cookie,
     decode_error::DecodeErrors,
-    handler::{BoxFuture, ErasedHandler, Incoming, Negotiation, encode_selected},
+    handler::{BoxFuture, ErasedHandler, Incoming, Negotiation, NegotiationNeeds, encode_selected},
     meta::ResponseMeta,
     union::{Errors, ResponseSet},
 };
@@ -480,6 +480,7 @@ pub(crate) trait ErasedLayer: Send + Sync + 'static {
 struct LayerAdapter<L> {
     layer: L,
     errors: Vec<ResponseMeta>,
+    needs: NegotiationNeeds,
 }
 
 impl<L: Layer> ErasedLayer for LayerAdapter<L> {
@@ -490,7 +491,7 @@ impl<L: Layer> ErasedLayer for LayerAdapter<L> {
         rest: Rest,
     ) -> BoxFuture<HttpResponse<Body>> {
         Box::pin(async move {
-            let negotiation = Negotiation::of(&request);
+            let negotiation = Negotiation::of(&request, self.needs);
             let next = Next {
                 cx,
                 rest,
@@ -501,7 +502,7 @@ impl<L: Layer> ErasedLayer for LayerAdapter<L> {
                 Err(errors) => encode_selected(
                     &self.errors,
                     errors.into_parts(),
-                    &negotiation,
+                    negotiation.as_deref(),
                     StatusCode::INTERNAL_SERVER_ERROR,
                 ),
             }
@@ -558,11 +559,14 @@ impl fmt::Debug for Supplied {
 impl Supplied {
     /// Erases `layer`.
     pub(crate) fn new<L: Layer>(layer: L) -> Self {
+        let errors = <L::Middleware as Middleware>::ERRORS.metas();
+        let needs = NegotiationNeeds::of(&[], &errors);
         Self {
             key: TypeId::of::<L::Middleware>(),
             layer: Arc::new(LayerAdapter {
                 layer,
-                errors: <L::Middleware as Middleware>::ERRORS.metas(),
+                errors,
+                needs,
             }),
         }
     }
@@ -617,16 +621,20 @@ pub(crate) struct Rest {
 
 impl Rest {
     /// Runs the next layer, or the handler after the last one.
-    pub(crate) fn run(self, request: Incoming, cx: Context) -> BoxFuture<HttpResponse<Body>> {
+    pub(crate) fn run(
+        self,
+        request: Incoming,
+        cx: Context,
+    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
         match self.layers.get(self.index).cloned() {
-            Some(layer) => layer.call(
+            Some(layer) => ruse_inline::InlineFuture::new(layer.call(
                 request,
                 cx,
                 Self {
                     index: self.index + 1,
                     ..self
                 },
-            ),
+            )),
             None => self.handler.call(request, self.decode_errors, cx),
         }
     }

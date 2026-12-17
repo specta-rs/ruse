@@ -453,9 +453,7 @@ where
             keep_alive,
         };
         let mut encoding = Encoding::new(content_type(cx, 0), Body::from_stream(frames));
-        encoding
-            .headers
-            .push((header::CACHE_CONTROL, HeaderValue::from_static("no-cache")));
+        encoding.push_header(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         Ok(encoding)
     }
 }

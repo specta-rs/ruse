@@ -184,6 +184,7 @@ pub(crate) struct DecodeErrors(Option<std::sync::Arc<DecodeErrorResponse>>);
 
 impl DecodeErrors {
     /// No replacement, or the one that applies.
+    #[inline]
     pub(crate) fn new(replacement: Option<std::sync::Arc<DecodeErrorResponse>>) -> Self {
         Self(replacement)
     }

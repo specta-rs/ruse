@@ -511,9 +511,9 @@ where
         }
         Ok(Encoding {
             content_type: None,
-            headers,
+            headers: Some(Box::new(headers)),
             body: Body::empty(),
-            upgrade: Some(OnUpgrade::new(value.callback, protocol)),
+            upgrade: Some(Box::new(OnUpgrade::new(value.callback, protocol))),
         })
     }
 }

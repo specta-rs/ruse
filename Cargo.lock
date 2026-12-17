@@ -1443,6 +1443,7 @@ dependencies = [
  "multer",
  "quick-xml",
  "ruse-hyper",
+ "ruse-inline",
  "ruse-openapi",
  "serde",
  "serde_json",
@@ -1564,6 +1565,10 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
 ]
+
+[[package]]
+name = "ruse-inline"
+version = "0.2.6"
 
 [[package]]
 name = "ruse-openapi"

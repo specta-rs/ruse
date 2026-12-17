@@ -81,6 +81,30 @@ impl InputMeta {
         self.payload
     }
 
+    /// The path schema, by reference.
+    #[inline]
+    pub(crate) const fn path_ref(&self) -> Option<&Schema> {
+        self.path.as_ref()
+    }
+
+    /// The query schema, by reference.
+    #[inline]
+    pub(crate) const fn query_ref(&self) -> Option<&Schema> {
+        self.query.as_ref()
+    }
+
+    /// The headers schema, by reference.
+    #[inline]
+    pub(crate) const fn headers_ref(&self) -> Option<&Schema> {
+        self.headers.as_ref()
+    }
+
+    /// The payload metadata, by reference.
+    #[inline]
+    pub(crate) const fn payload_ref(&self) -> Option<&PayloadMeta> {
+        self.payload.as_ref()
+    }
+
     /// Whether the payload is a [`Raw`] one, handed to the handler undecoded.
     ///
     /// [`payload`](Self::payload) still describes the declared payload, so
@@ -445,40 +469,39 @@ impl<P: PayloadPart> PayloadPart for Raw<P> {
 /// A stream or binary payload without a declared content type accepts
 /// anything. In a `OneOf` it is the fallback when no other alternative
 /// matches the content type exactly.
+#[inline(always)]
 pub(crate) fn match_media(
     payload: &PayloadMeta,
     content_type: Option<&HeaderValue>,
 ) -> Option<(usize, usize)> {
-    let accepts_anything = |body: BodyMeta| {
-        !body.is_overridden()
-            && (matches!(body.kind(), BodyKind::Stream)
+    let accepts_anything = |body: &BodyMeta| {
+        !body.is_overridden_ref()
+            && (matches!(body.kind_ref(), BodyKind::Stream)
                 || body
                     .first_media()
                     .is_some_and(|media| media.format() == Format::Binary))
     };
     let content_type = content_type.and_then(|value| value.to_str().ok());
     if let Some(content_type) = content_type {
-        if let Some((alternative, body)) =
-            payload.alternatives.is_empty().then_some((0, payload.body))
-        {
-            let declared = body.declared_media();
-            if body.is_overridden() {
+        if payload.alternatives.is_empty() {
+            let body = &payload.body;
+            if body.is_overridden_ref() {
                 if let Some(media) = body.first_media()
                     && codec::media_matches(media.content_type(), content_type)
                 {
-                    return Some((alternative, 0));
+                    return Some((0, 0));
                 }
             } else {
-                for (index, media) in declared.iter().enumerate() {
+                for (index, media) in body.declared_media().iter().enumerate() {
                     if codec::media_matches(media.content_type(), content_type) {
-                        return Some((alternative, index));
+                        return Some((0, index));
                     }
                 }
             }
         } else {
-            for (alternative, body) in payload.bodies().enumerate() {
+            for (alternative, body) in payload.alternatives.iter().enumerate() {
                 if let Some(index) = body
-                    .media()
+                    .media_ref()
                     .position(|media| codec::media_matches(media.content_type(), content_type))
                 {
                     return Some((alternative, index));
@@ -487,7 +510,7 @@ pub(crate) fn match_media(
         }
     }
     payload
-        .bodies()
+        .bodies_ref()
         .position(accepts_anything)
         .map(|alternative| (alternative, 0))
 }
@@ -544,4 +567,22 @@ pub trait InputType {
 
     /// The runtime metadata of every part, with the payload's options.
     fn metadata(payload: PayloadOptions) -> InputMeta;
+
+    /// The empty path value when the input doesn't declare `Path`.
+    #[doc(hidden)]
+    fn empty_path() -> Option<Self::Path> {
+        None
+    }
+
+    /// The empty query value when the input doesn't declare `Query`.
+    #[doc(hidden)]
+    fn empty_query() -> Option<Self::Query> {
+        None
+    }
+
+    /// The empty headers value when the input doesn't declare `Headers`.
+    #[doc(hidden)]
+    fn empty_headers() -> Option<Self::Headers> {
+        None
+    }
 }

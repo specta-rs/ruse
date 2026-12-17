@@ -375,6 +375,7 @@
 //! [middleware example]: https://github.com/specta-rs/ruse/blob/main/examples/middleware/src/main.rs
 //! [agent skill]: https://github.com/specta-rs/ruse/tree/main/skills/ruse
 #![forbid(unsafe_code)]
+#![allow(clippy::inline_always)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod annotation;
