@@ -24,6 +24,22 @@ use crate::{
 
 /// A typed endpoint definition.
 ///
+/// An endpoint is the first step of every Ruse application:
+///
+/// 1. an `Endpoint` `const` declares the method, path, request parts,
+///    responses, errors and group;
+/// 2. [`Endpoint::handle`] (or [`handle_with`](Endpoint::handle_with))
+///    attaches a handler, checked against that type, and erases the types
+///    into an [`ErasedEndpoint`] (or a [`Handled<G>`](crate::Handled) for a
+///    grouped endpoint);
+/// 3. a [`Router`](crate::Router) collects erased endpoints, directly with
+///    [`Router::with`](crate::Router::with) or through a
+///    [`Group`](crate::Group) and [`Api`](crate::Api);
+/// 4. an adapter such as [`ruse-hyper`](https://docs.rs/ruse-hyper) or
+///    [`ruse-workers`](https://docs.rs/ruse-workers) serves the router, and
+///    the same `const` drives the typed [`client`](crate::client) and
+///    [`ruse-openapi`](https://docs.rs/ruse-openapi).
+///
 /// The type parameters declare everything about the endpoint's shape:
 ///
 /// - `In` lists the request parts: [`Path`](crate::Path),
@@ -54,30 +70,112 @@ use crate::{
 /// | `OneOf<(A, B, ..)>`         | the alternative that matched |
 ///
 /// The value holds the method, identifier, path and annotations, never
-/// handler code. Builder methods only attach annotations; they never change
-/// the type.
+/// handler code. Builder methods are `const fn`s that only attach metadata;
+/// they never change the type, so an endpoint is usually a `const` shared by
+/// the server, the client and documentation generators.
 ///
-/// The type parameters come from a `const`'s type or a turbofish. They are
-/// never inferred from the handler passed to [`Endpoint::handle`]:
+/// The path is a route pattern starting with `/`, where parameters are
+/// written `:name` and each one is a field of the [`Path`](crate::Path)
+/// type. A group's [`GroupDef::PREFIX`](crate::GroupDef::PREFIX),
+/// [`Endpoint::prefix`] and [`Router::nest`](crate::Router::nest) can put
+/// more segments in front of it; see [`Router`](crate::Router) for how
+/// prefixes combine.
 ///
-/// ```ignore
-/// type CreateUserApi = Endpoint<
-///     Json<CreateUser>,
-///     (response::Created<User, Location>, response::Accepted<Queued>),
-///     response::Of<ValidationError>,
-/// >;
+/// # Examples
+///
+/// The type parameters come from a `const`'s type or a turbofish, and a
+/// closure handler takes its argument and return types from them:
+///
+/// ```
+/// use ruse::{
+///     Endpoint, Errors, HttpStatus, Json, NoPayload, Responses, Router, StatusCode,
+///     client::{Args, ClientError},
+///     response,
+/// };
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct CreateUser {
+///     name: String,
+/// }
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct User {
+///     id: u32,
+///     name: String,
+/// }
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct ValidationError {
+///     message: String,
+/// }
+///
+/// impl HttpStatus for ValidationError {
+///     const STATUS: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
+/// }
+///
+/// type CreateUserApi =
+///     Endpoint<Json<CreateUser>, response::Created<User>, response::Of<ValidationError>>;
 ///
 /// // A `const`'s type.
-/// pub const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users");
+/// const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users");
 ///
-/// // A turbofish. A closure handler takes its types from the endpoint.
-/// CreateUserApi::post("createUser", "/users").handle(|req| async { /* .. */ });
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let create_user = CREATE_USER.handle(|req| async move {
+///     if req.payload.name.is_empty() {
+///         return Err(Errors::new(ValidationError {
+///             message: "name is required".into(),
+///         }));
+///     }
+///     Ok(Responses::new(User {
+///         id: 1,
+///         name: req.payload.name,
+///     }))
+/// });
 ///
-/// // Doesn't compile: the handler can't supply the endpoint's types.
-/// Endpoint::post("createUser", "/users").handle(create_user);
+/// // A turbofish on an inline definition works the same way.
+/// let ping = Endpoint::<(), response::Ok<String>>::get("ping", "/ping")
+///     .handle(|_req| async { Ok(Responses::new("pong".to_owned())) });
+///
+/// let client = ruse::test::client(Router::new().with(create_user).with(ping));
+///
+/// let created = CREATE_USER
+///     .call(&client, Args::new((), (), (), CreateUser { name: "Ferris".into() }))
+///     .await
+///     .unwrap();
+/// assert_eq!(created.take::<User, _>().unwrap().name, "Ferris");
+///
+/// let Err(ClientError::Declared(errors)) = CREATE_USER
+///     .call(&client, Args::new((), (), (), CreateUser { name: String::new() }))
+///     .await
+/// else {
+///     panic!("expected a validation error");
+/// };
+/// assert_eq!(errors.take::<ValidationError, _>().unwrap().message, "name is required");
+/// # let _ = NoPayload;
+/// # }
 /// ```
 ///
-/// The path is a route pattern where parameters are written `:name`.
+/// # Compile errors
+///
+/// The types are never inferred from the handler passed to
+/// [`Endpoint::handle`]. Without a `const`'s type or a turbofish the
+/// compiler reports "type annotations needed"; give the endpoint its type:
+///
+/// ```compile_fail
+/// use ruse::{Endpoint, Request, Responses, response};
+///
+/// async fn ping(_req: Request<()>) -> ruse::Result<Responses<response::Ok<String>>> {
+///     Ok(Responses::new("pong".to_owned()))
+/// }
+///
+/// // Doesn't compile: the handler can't supply the endpoint's types.
+/// let ping = Endpoint::get("ping", "/ping").handle(ping);
+/// ```
+///
+/// A malformed type, such as a body type in the `In` slot
+/// (`Endpoint<u32>`) or a non-response in `Out`, fails where the endpoint
+/// is defined.
 pub struct Endpoint<In = (), Out = (), Err = (), G = ()> {
     method: Method,
     id: &'static str,
@@ -106,36 +204,86 @@ where
     G: Stack,
 {
     /// Defines a `GET` endpoint.
+    ///
+    /// `id` names the endpoint. It's the `OpenAPI` `operationId`, namespaced
+    /// by the endpoint's group as `"{group}.{id}"` unless the group is
+    /// [`TOP_LEVEL`](crate::GroupDef::TOP_LEVEL), and it must be unique in
+    /// a router. `path` is the route pattern, with `:name` parameters that
+    /// match the fields of the endpoint's [`Path`](crate::Path) type.
+    ///
+    /// Neither is checked here: [`Router::validate`](crate::Router::validate)
+    /// rejects duplicate identifiers or routes, a malformed pattern and
+    /// parameters that don't match the path type. The other constructors take
+    /// the same arguments.
+    ///
+    /// A `GET`, `HEAD` or `OPTIONS` endpoint can't take a payload; put its
+    /// input in [`Query`](crate::Query) instead. A router also answers
+    /// `HEAD` requests for a `GET` endpoint's path; see
+    /// [`Router::handle`](crate::Router::handle).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Path, response};
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct UserPath {
+    ///     id: u32,
+    /// }
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct User {
+    ///     id: u32,
+    ///     name: String,
+    /// }
+    ///
+    /// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>> =
+    ///     Endpoint::get("getUser", "/users/:id");
+    /// ```
     pub const fn get(id: &'static str, path: &'static str) -> Self {
         Self::new(Method::Get, id, path)
     }
 
     /// Defines a `POST` endpoint.
+    ///
+    /// See [`Endpoint::get`] for the arguments.
     pub const fn post(id: &'static str, path: &'static str) -> Self {
         Self::new(Method::Post, id, path)
     }
 
     /// Defines a `PUT` endpoint.
+    ///
+    /// See [`Endpoint::get`] for the arguments.
     pub const fn put(id: &'static str, path: &'static str) -> Self {
         Self::new(Method::Put, id, path)
     }
 
     /// Defines a `PATCH` endpoint.
+    ///
+    /// See [`Endpoint::get`] for the arguments.
     pub const fn patch(id: &'static str, path: &'static str) -> Self {
         Self::new(Method::Patch, id, path)
     }
 
     /// Defines a `DELETE` endpoint.
+    ///
+    /// See [`Endpoint::get`] for the arguments.
     pub const fn delete(id: &'static str, path: &'static str) -> Self {
         Self::new(Method::Delete, id, path)
     }
 
     /// Defines a `HEAD` endpoint.
+    ///
+    /// See [`Endpoint::get`] for the arguments. An explicit `HEAD` endpoint
+    /// takes precedence over the implicit one a `GET` endpoint on the same
+    /// path provides. It can't take a payload.
     pub const fn head(id: &'static str, path: &'static str) -> Self {
         Self::new(Method::Head, id, path)
     }
 
     /// Defines an `OPTIONS` endpoint.
+    ///
+    /// See [`Endpoint::get`] for the arguments. It can't take a payload.
     pub const fn options(id: &'static str, path: &'static str) -> Self {
         Self::new(Method::Options, id, path)
     }
@@ -169,6 +317,20 @@ where
     /// connection. Without a spawner in the request's extensions the endpoint
     /// runs inline and cannot be kept alive, so an adapter that means to
     /// honour this must provide one; `ruse-hyper` and `ruse-workers` do.
+    /// [`Group::uninterruptible`](crate::Group::uninterruptible) sets it for
+    /// every endpoint in a group.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Responses};
+    ///
+    /// // Charging a card must not stop halfway because the client went away.
+    /// const CHARGE: Endpoint = Endpoint::post("charge", "/charge").uninterruptible();
+    ///
+    /// let charge = CHARGE.handle(|_req| async { Ok(Responses::empty()) });
+    /// assert!(charge.is_uninterruptible());
+    /// ```
     #[must_use]
     pub const fn uninterruptible(mut self) -> Self {
         self.uninterruptible = true;
@@ -185,6 +347,28 @@ where
     /// The endpoint's full path, including this prefix, is what
     /// [`ErasedEndpoint::path`](crate::ErasedEndpoint::path) returns and what
     /// routing matches on.
+    ///
+    /// The endpoint's prefix sits inside its group's
+    /// [`GroupDef::PREFIX`](crate::GroupDef::PREFIX), which sits inside any
+    /// [`Router::nest`](crate::Router::nest) prefixes. A prefix may declare
+    /// `:name` parameters; the endpoint's [`Path`](crate::Path) type must
+    /// then have those fields too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Responses, Router, response};
+    ///
+    /// const VERSION: Endpoint<(), response::Ok<String>> =
+    ///     Endpoint::get("version", "/version").prefix("/api");
+    ///
+    /// let version = VERSION.handle(|_req| async { Ok(Responses::new("1.0".to_owned())) });
+    /// assert_eq!(version.path(), "/api/version");
+    ///
+    /// // A nested router adds its prefix outside the endpoint's.
+    /// let router = Router::new().nest("/v1", Router::new().with(version));
+    /// assert_eq!(router.endpoints()[0].path(), "/v1/api/version");
+    /// ```
     #[must_use]
     pub const fn prefix(mut self, prefix: &'static str) -> Self {
         self.prefix = Some(prefix);
@@ -198,7 +382,34 @@ where
     /// [`Annotations::get`](crate::Annotations::get). List-valued consumers
     /// read every annotation with
     /// [`Annotations::get_all`](crate::Annotations::get_all), in insertion
-    /// order.
+    /// order. An item carries at most 16 annotations.
+    ///
+    /// Annotations are inert metadata for consumers such as
+    /// [`ruse-openapi`](https://docs.rs/ruse-openapi); they never change
+    /// routing or what the handler receives.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the endpoint already carries 16 annotations. In a `const`
+    /// this is a compile error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Annotation, Endpoint, Responses};
+    /// use ruse_openapi::OpenAPI;
+    ///
+    /// /// A marker for an annotation this application defines.
+    /// struct Owner;
+    ///
+    /// const HEALTH: Endpoint = Endpoint::get("health", "/health")
+    ///     .annotate(OpenAPI::Summary("Liveness check"))
+    ///     .annotate(Annotation::str::<Owner>("platform-team"));
+    ///
+    /// let health = HEALTH.handle(|_req| async { Ok(Responses::empty()) });
+    /// let owner = health.annotation::<Owner>().and_then(Annotation::as_str);
+    /// assert_eq!(owner, Some("platform-team"));
+    /// ```
     #[must_use]
     pub const fn annotate(mut self, annotation: Annotation) -> Self {
         self.annotations = self.annotations.push(annotation);
@@ -207,18 +418,41 @@ where
 
     /// Sets the success responses' annotations.
     ///
-    /// The argument has the endpoint's `Out` type: one `Response` value per
-    /// declaration, in order. Each value's type is inferred from `Out`, so a
-    /// declaration without annotations is just `Response::new()`:
+    /// The argument has the endpoint's `Out` type: one
+    /// [`Response`](crate::Response) value per declaration, in order (a single
+    /// value when `Out` is one declaration). Each value's type is inferred
+    /// from `Out`, so a declaration without annotations is
+    /// `Response::new()`. Calling it again replaces the earlier annotations.
     ///
-    /// ```ignore
-    /// .responses((
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Json, Response, response};
+    /// use ruse_openapi::OpenAPI;
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct CreateUser {
+    ///     name: String,
+    /// }
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct User {
+    ///     id: u32,
+    /// }
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct Queued {
+    ///     job_id: u32,
+    /// }
+    ///
+    /// const CREATE_USER: Endpoint<
+    ///     Json<CreateUser>,
+    ///     (response::Created<User>, response::Accepted<Queued>),
+    /// > = Endpoint::post("createUser", "/users").responses((
     ///     Response::new().annotate(OpenAPI::Description("Created")),
     ///     Response::new(),
-    /// ))
+    /// ));
     /// ```
-    ///
-    /// Calling it again replaces the earlier annotations.
     #[must_use]
     pub const fn responses(mut self, responses: Out) -> Self {
         self.responses = responses;
@@ -228,6 +462,24 @@ where
     /// Sets the errors' annotations.
     ///
     /// Works like [`Endpoint::responses`], with the endpoint's `Err` type.
+    /// Errors added by the endpoint's middleware are annotated by the
+    /// middleware's [`ERRORS`](crate::Middleware::ERRORS), not here.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Path, Response, errors, response};
+    /// use ruse_openapi::OpenAPI;
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct UserPath {
+    ///     id: u32,
+    /// }
+    ///
+    /// const DELETE_USER: Endpoint<Path<UserPath>, (), response::Of<errors::NotFound>> =
+    ///     Endpoint::delete("deleteUser", "/users/:id")
+    ///         .errors(Response::new().annotate(OpenAPI::Description("No such user")));
+    /// ```
     #[must_use]
     pub const fn errors(mut self, errors: Err) -> Self {
         self.errors = errors;
@@ -251,7 +503,39 @@ where
     /// when the router is validated, because the method is runtime metadata
     /// rather than part of the type.
     ///
-    /// Calling it again replaces the earlier options.
+    /// Calling it again replaces the earlier options. See
+    /// [`Payload`](crate::Payload) for the content type and limit options; a
+    /// buffered payload is limited to [`DEFAULT_MAX_SIZE`](crate::DEFAULT_MAX_SIZE)
+    /// unless set otherwise, and a larger body is answered with `413`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Json, Payload, response};
+    /// use ruse_openapi::OpenAPI;
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct CreateUser {
+    ///     name: String,
+    /// }
+    ///
+    /// const CREATE_USER: Endpoint<Json<CreateUser>, response::Created> =
+    ///     Endpoint::post("createUser", "/users").payload(
+    ///         Payload::new()
+    ///             .max_size(16 * 1024)
+    ///             .annotate(OpenAPI::Description("The new user")),
+    ///     );
+    /// ```
+    ///
+    /// # Compile errors
+    ///
+    /// An endpoint without a payload has nothing to configure:
+    ///
+    /// ```compile_fail
+    /// use ruse::{Endpoint, Payload};
+    ///
+    /// const PING: Endpoint = Endpoint::get("ping", "/ping").payload(Payload::new());
+    /// ```
     #[must_use]
     pub const fn payload(mut self, payload: Payload<In::Payload>) -> Self {
         self.payload = payload.options();
@@ -264,12 +548,7 @@ impl<In, Out, Err, G> Endpoint<In, Out, Err, G> {
     ///
     /// When the path, query, headers or body fail to decode, `T` is built
     /// from the [`DecodeError`](crate::DecodeError) and sent as JSON with
-    /// `T`'s [`HttpStatus`] status, for example a `422` validation error:
-    ///
-    /// ```ignore
-    /// const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
-    ///     .on_decode_error::<ValidationError>();
-    /// ```
+    /// `T`'s [`HttpStatus`] status, for example a `422` validation error.
     ///
     /// Only the `400` failures are replaced. `413` and `415` are decided
     /// before decoding and stay as they are. A [`Router::on_decode_error`](crate::Router::on_decode_error)
@@ -287,6 +566,61 @@ impl<In, Out, Err, G> Endpoint<In, Out, Err, G> {
     /// struct. A predefined error like
     /// [`errors::UnprocessableEntity`](crate::errors::UnprocessableEntity)
     /// also works, but drops the message.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{
+    ///     Body, DecodeError, Endpoint, HttpStatus, Json, Responses, Router, StatusCode, response,
+    /// };
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct CreateUser {
+    ///     name: String,
+    /// }
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct User {
+    ///     name: String,
+    /// }
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct ValidationError {
+    ///     message: String,
+    /// }
+    ///
+    /// impl HttpStatus for ValidationError {
+    ///     const STATUS: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
+    /// }
+    ///
+    /// impl From<DecodeError> for ValidationError {
+    ///     fn from(error: DecodeError) -> Self {
+    ///         Self { message: error.message }
+    ///     }
+    /// }
+    ///
+    /// // The replacement is declared in `Err`, so clients know the `422`.
+    /// const CREATE_USER: Endpoint<
+    ///     Json<CreateUser>,
+    ///     response::Created<User>,
+    ///     response::Of<ValidationError>,
+    /// > = Endpoint::post("createUser", "/users").on_decode_error::<ValidationError>();
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(CREATE_USER.handle(|req| async move {
+    ///     Ok(Responses::new(User { name: req.payload.name }))
+    /// }));
+    /// router.validate().unwrap();
+    ///
+    /// let request = http::Request::post("/users")
+    ///     .header("content-type", "application/json")
+    ///     .body(Body::from(r#"{"name": 42}"#))
+    ///     .unwrap();
+    /// let response = router.handle(request).await;
+    /// assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    /// # }
+    /// ```
     #[must_use]
     pub const fn on_decode_error<T>(mut self) -> Self
     where
@@ -329,6 +663,108 @@ where
     /// `Requires` must be provided by one outside it, and no type may be
     /// provided twice. A duplicate is reported as "type annotations needed"
     /// with "multiple `impl`s satisfying `…: Has<T, _>`" naming the type.
+    ///
+    /// The handler is called once per request, after the path, query, headers
+    /// and buffered payload have decoded and the endpoint's middleware have
+    /// run. Invalid input never reaches it: it's answered `400` (or the
+    /// [`on_decode_error`](Self::on_decode_error) replacement), `413` or
+    /// `415` before the handler is called. What the handler returns is
+    /// encoded with the declaration it matches.
+    ///
+    /// # Examples
+    ///
+    /// A named `async fn` takes its types from an endpoint alias through
+    /// [`RequestOf`] and [`ReplyOf`]:
+    ///
+    /// ```
+    /// use ruse::{
+    ///     Endpoint, Errors, HttpStatus, NoPayload, Path, ReplyOf, RequestOf, Responses, Router,
+    ///     StatusCode,
+    ///     client::{Args, ClientError},
+    ///     response,
+    /// };
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct UserPath {
+    ///     id: u32,
+    /// }
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct User {
+    ///     id: u32,
+    ///     name: String,
+    /// }
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct UserNotFound {
+    ///     id: u32,
+    /// }
+    ///
+    /// impl HttpStatus for UserNotFound {
+    ///     const STATUS: StatusCode = StatusCode::NOT_FOUND;
+    /// }
+    ///
+    /// type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::Of<UserNotFound>>;
+    /// const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id");
+    ///
+    /// async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
+    ///     match req.path.id {
+    ///         0 => Err(Errors::new(UserNotFound { id: 0 })),
+    ///         id => Ok(Responses::new(User { id, name: "Ferris".into() })),
+    ///     }
+    /// }
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let client = ruse::test::client(Router::new().with(GET_USER.handle(get_user)));
+    ///
+    /// let user = GET_USER
+    ///     .call(&client, Args::new(UserPath { id: 7 }, (), (), NoPayload))
+    ///     .await
+    ///     .unwrap()
+    ///     .take::<User, _>()
+    ///     .unwrap();
+    /// assert_eq!(user.id, 7);
+    ///
+    /// let Err(ClientError::Declared(errors)) = GET_USER
+    ///     .call(&client, Args::new(UserPath { id: 0 }, (), (), NoPayload))
+    ///     .await
+    /// else {
+    ///     panic!("expected a declared error");
+    /// };
+    /// assert!(errors.is::<UserNotFound, _>());
+    /// # }
+    /// ```
+    ///
+    /// # Compile errors
+    ///
+    /// A handler whose request or reply doesn't match the endpoint fails to
+    /// compile. Here the handler returns a body no declaration takes; return
+    /// one of the declared types, or add a declaration for it:
+    ///
+    /// ```compile_fail
+    /// use ruse::{Endpoint, Responses, response};
+    ///
+    /// const PING: Endpoint<(), response::Ok<String>> = Endpoint::get("ping", "/ping");
+    ///
+    /// let ping = PING.handle(|_req| async { Ok(Responses::new(42_u32)) });
+    /// ```
+    ///
+    /// An endpoint with middleware of its own (`With<G, M>` with a non-empty
+    /// `M`) needs its layers, so `handle` doesn't accept it; use
+    /// [`handle_with`](Self::handle_with):
+    ///
+    /// ```compile_fail
+    /// use ruse::{Endpoint, Provide, Responses, With};
+    ///
+    /// #[derive(Clone)]
+    /// struct Config;
+    ///
+    /// const PING: Endpoint<(), (), (), With<(), (Provide<Config>,)>> =
+    ///     Endpoint::get("ping", "/ping");
+    ///
+    /// let ping = PING.handle(|_req| async { Ok(Responses::empty()) });
+    /// ```
     //
     // CONSTRAINT: type information must only flow from the endpoint to the
     // handler, never back. `Endpoint::get(..).handle(get_user)` must fail with
@@ -395,19 +831,47 @@ where
     /// Attaches a handler to an endpoint with middleware of its own.
     ///
     /// `layers` is a tuple with one [`Layer`](crate::Layer) for each
-    /// middleware in the endpoint's [`With`](crate::With), in any order:
-    ///
-    /// ```ignore
-    /// type CreateUserApi = Endpoint<Json<NewUser>, response::Created<User>, (), With<Users, (RateLimit,)>>;
-    ///
-    /// users.with(CREATE_USER.handle_with((RateLimitLayer::new(10),), create_user))
-    /// ```
+    /// middleware in the endpoint's [`With`](crate::With), in any order. A
+    /// [`Provide<T>`](crate::Provide) middleware takes a
+    /// [`State(value)`](crate::State).
     ///
     /// A missing layer, a layer for a middleware the endpoint doesn't
     /// declare, or two for the same one fail to compile. The layers of the
     /// endpoint's group and API come from [`Group::middleware`](crate::Group::middleware)
     /// and [`Api::middleware`](crate::Api::middleware). The handler is
-    /// checked exactly like [`handle`](Self::handle)'s.
+    /// checked exactly like [`handle`](Self::handle)'s, and the return type
+    /// is the same: an [`ErasedEndpoint`] for `With<(), M>`, a
+    /// [`Handled<G>`](crate::Handled) for `With<G, M>`.
+    ///
+    /// # Examples
+    ///
+    /// An ungrouped endpoint with its own state:
+    ///
+    /// ```
+    /// use ruse::{
+    ///     Endpoint, NoPayload, Provide, Responses, Router, State, With, client::Args, response,
+    /// };
+    ///
+    /// #[derive(Clone)]
+    /// struct ServerInfo {
+    ///     version: &'static str,
+    /// }
+    ///
+    /// const VERSION: Endpoint<(), response::Ok<String>, (), With<(), (Provide<ServerInfo>,)>> =
+    ///     Endpoint::get("version", "/version");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let version = VERSION.handle_with((State(ServerInfo { version: "1.2.3" }),), |req| async move {
+    ///     let info: &ServerInfo = req.provided.get();
+    ///     Ok(Responses::new(info.version.to_owned()))
+    /// });
+    ///
+    /// let client = ruse::test::client(Router::new().with(version));
+    /// let responses = VERSION.call(&client, Args::new((), (), (), NoPayload)).await.unwrap();
+    /// assert_eq!(responses.take::<String, _>().unwrap(), "1.2.3");
+    /// # }
+    /// ```
     #[allow(clippy::type_complexity)]
     pub fn handle_with<L, LI, F, Fut, HIn, HP, HOut, HErr, Idx>(
         self,
@@ -598,18 +1062,44 @@ impl<In, Out, Err, G> EndpointTypes for Endpoint<In, Out, Err, G> {
 
 /// The [`Request`] a handler for the endpoint type `E` receives.
 ///
-/// ```ignore
-/// async fn create_user(req: RequestOf<CreateUserApi>) -> ReplyOf<CreateUserApi> { .. }
-/// ```
-///
-/// Its [`provided`](Request::provided) values come from the endpoint's
+/// Use it with [`ReplyOf`] to write a named handler function for an
+/// endpoint alias without repeating its parts. Its
+/// [`provided`](Request::provided) values come from the endpoint's
 /// middleware.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Json, ReplyOf, RequestOf, Responses, Router, response};
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct CreateUser {
+///     name: String,
+/// }
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct User {
+///     name: String,
+/// }
+///
+/// type CreateUserApi = Endpoint<Json<CreateUser>, response::Created<User>>;
+/// const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users");
+///
+/// async fn create_user(req: RequestOf<CreateUserApi>) -> ReplyOf<CreateUserApi> {
+///     Ok(Responses::new(User { name: req.payload.name }))
+/// }
+///
+/// let router = Router::new().with(CREATE_USER.handle(create_user));
+/// # router.validate().unwrap();
+/// ```
 pub type RequestOf<E> = Request<<E as EndpointTypes>::In, ProvidesOf<E>>;
 
 /// The [`Reply`] a handler for the endpoint type `E` returns.
 ///
-/// Its errors are the endpoint's own followed by its middleware's (see
-/// [`MergedErrors`]), so a handler can fail with a middleware's error too.
+/// It's `Result<Responses<Out>, Errors<MergedErrors<E>>>`. Its errors are
+/// the endpoint's own followed by its middleware's (see [`MergedErrors`]), so
+/// a handler can fail with a middleware's error too. See [`RequestOf`] for an
+/// example.
 pub type ReplyOf<E> = Reply<<E as EndpointTypes>::Out, MergedErrors<E>>;
 
 /// The errors the endpoint type `E` can respond with: its `Err`

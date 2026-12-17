@@ -1,23 +1,45 @@
 //! Server-sent events.
 //!
 //! Declare a `response::Ok<Sse<T>>` and return a stream of `T`s. Each item
-//! is sent as one event whose `data` is the item as JSON:
+//! is sent as one event whose `data` is the item as JSON. The response has
+//! `Content-Type: text/event-stream` and `Cache-Control: no-cache`:
 //!
-//! ```ignore
-//! type TicksApi = Endpoint<(), response::Ok<Sse<Tick>>>;
+//! ```
+//! use futures_util::stream;
+//! use ruse::{Body, Endpoint, Responses, Router, Sse, response};
 //!
-//! async fn ticks(_: RequestOf<TicksApi>) -> ReplyOf<TicksApi> {
-//!     Ok(Responses::new(Sse::new(tick_stream())))
+//! #[derive(serde::Serialize, specta::Type)]
+//! struct Tick {
+//!     n: u32,
 //! }
+//!
+//! const TICKS: Endpoint<(), response::Ok<Sse<Tick>>> = Endpoint::get("ticks", "/ticks");
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() {
+//! let router = Router::new().with(TICKS.handle(|_req| async {
+//!     let ticks = stream::iter((1..=2).map(|n| Tick { n }));
+//!     Ok(Responses::new(Sse::new(ticks)))
+//! }));
+//!
+//! let response = router.handle(http::Request::get("/ticks").body(Body::empty()).unwrap()).await;
+//! assert_eq!(response.headers()["content-type"], "text/event-stream");
+//! assert_eq!(response.headers()["cache-control"], "no-cache");
+//! let body = response.into_body().collect().await.unwrap();
+//! assert_eq!(body, "data: {\"n\":1}\n\ndata: {\"n\":2}\n\n");
+//! # }
 //! ```
 //!
 //! An item can be a plain `T` or an [`Event<T>`] with an event name, id or
 //! retry delay. With a failure type, `Sse<T, E>`, items can also be
 //! `Result<T, E>`: an `Err` is sent as a final [`FAILURE_EVENT`] whose data
-//! is the error as JSON, and the stream ends.
+//! is the error as JSON, and the stream ends. Exporters such as
+//! [`ruse-openapi`](https://docs.rs/ruse-openapi) document both `T` and `E`.
 //!
 //! Every event is written as one chunk, so nothing is buffered between the
-//! handler's stream and the connection.
+//! handler's stream and the connection. The typed client can't decode an
+//! event stream; read it with
+//! [`Endpoint::call_raw`](crate::Endpoint::call_raw).
 
 use std::{
     borrow::Cow,
@@ -41,7 +63,11 @@ use crate::{
     timer::Timer,
 };
 
-/// The event name a typed failure is sent with.
+/// The event name a typed failure is sent with: `ruse/failure`.
+///
+/// A client listens for it with `addEventListener("ruse/failure", ..)` to
+/// read the `E` of an [`Sse<T, E>`]. It is reserved: an [`Event`] named
+/// this way is sent unnamed.
 pub const FAILURE_EVENT: &str = "ruse/failure";
 
 /// The media type of an event stream.
@@ -49,6 +75,53 @@ const MEDIA: &[MediaType] = &[MediaType::new("text/event-stream", Format::Struct
 
 /// A stream of server-sent events whose data is `T`, which may end with a
 /// failure `E`.
+///
+/// Declare it as a response body, `response::Ok<Sse<T>>` or
+/// `response::Ok<Sse<T, E>>`, and return it from the handler with
+/// [`Sse::new`]. `T` and `E` are serialized as JSON. Without `E` the
+/// failure type is [`NoFailure`], and the stream can't end with one.
+///
+/// # Examples
+///
+/// Named events with ids, ending with a typed failure:
+///
+/// ```
+/// use futures_util::stream;
+/// use ruse::{Body, Endpoint, Event, Responses, Router, Sse, response};
+///
+/// #[derive(serde::Serialize, specta::Type)]
+/// struct Price {
+///     cents: u64,
+/// }
+///
+/// #[derive(serde::Serialize, specta::Type)]
+/// struct MarketClosed {
+///     reopens_in_secs: u64,
+/// }
+///
+/// const PRICES: Endpoint<(), response::Ok<Sse<Price, MarketClosed>>> =
+///     Endpoint::get("prices", "/prices");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new().with(PRICES.handle(|_req| async {
+///     let items = stream::iter([
+///         Ok(Event::new(Price { cents: 1000 }).event("price").id("1")),
+///         Err(MarketClosed { reopens_in_secs: 60 }),
+///         Ok(Event::new(Price { cents: 1001 })), // never sent
+///     ]);
+///     Ok(Responses::new(Sse::new(items)))
+/// }));
+///
+/// let response = router.handle(http::Request::get("/prices").body(Body::empty()).unwrap()).await;
+/// let body = response.into_body().collect().await.unwrap();
+/// assert_eq!(
+///     body,
+///     "event: price\nid: 1\ndata: {\"cents\":1000}\n\n\
+///      event: ruse/failure\ndata: {\"reopens_in_secs\":60}\n\n",
+/// );
+/// # }
+/// ```
 pub struct Sse<T, E = NoFailure> {
     items: Pin<Box<dyn DynItems<T, E>>>,
     keep_alive: Option<Duration>,
@@ -58,7 +131,8 @@ impl<T, E> Sse<T, E> {
     /// Sends each item of `stream` as an event.
     ///
     /// Items are `T`, [`Event<T>`], `Result<T, E>` or
-    /// `Result<Event<T>, E>`.
+    /// `Result<Event<T>, E>`; anything else fails to compile. The response
+    /// ends when the stream does, or after the first `Err`.
     pub fn new<S>(stream: S) -> Self
     where
         S: Stream + Send + 'static,
@@ -77,6 +151,15 @@ impl<T, E> Sse<T, E> {
     /// comments. It needs the adapter's [`Timer`]; without one, for example
     /// when calling [`Router::handle`](crate::Router::handle) directly with no
     /// timer in the request's extensions, no comments are sent.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use futures_util::stream;
+    /// use ruse::Sse;
+    ///
+    /// let quiet = Sse::<u32>::new(stream::pending::<u32>()).keep_alive(Duration::from_secs(15));
+    /// ```
     #[must_use]
     pub const fn keep_alive(mut self, interval: Duration) -> Self {
         self.keep_alive = Some(interval);
@@ -91,6 +174,18 @@ impl<T, E> fmt::Debug for Sse<T, E> {
 }
 
 /// One event: its data and optional `event`, `id` and `retry` fields.
+///
+/// Yield it from an [`Sse`] stream instead of a plain `T` to set the
+/// fields. The data is always serialized as JSON on one `data:` line.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use ruse::Event;
+///
+/// let event = Event::new(42).event("count").id("7").retry(Duration::from_secs(5));
+/// # let _ = event;
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_field_names)]
 pub struct Event<T> {
@@ -130,7 +225,8 @@ impl<T> Event<T> {
         self
     }
 
-    /// Sets how long the client waits before reconnecting.
+    /// Sets how long the client waits before reconnecting, sent in
+    /// milliseconds.
     #[must_use]
     pub const fn retry(mut self, delay: Duration) -> Self {
         self.retry = Some(delay);
@@ -139,6 +235,9 @@ impl<T> Event<T> {
 }
 
 /// The failure type of an [`Sse`] that can't fail.
+///
+/// It is the default for `Sse<T>`, and has no values. Exporters see no
+/// failure event for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoFailure {}
 

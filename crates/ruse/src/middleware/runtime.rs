@@ -121,7 +121,45 @@ impl<H: Send + Sync + 'static, T: TakeValues> TakeValues for Cons<H, T> {
 /// the body as it arrived. Middleware runs before the endpoint's parts are
 /// decoded, so it can reject a request before its body is read. Changes made
 /// here, such as an added header, are what the next middleware and the
-/// handler see.
+/// handler see once it's passed to [`Next::run`].
+///
+/// # Examples
+///
+/// A layer that copies an `x-api-version` header into a provided value,
+/// defaulting to `1`:
+///
+/// ```
+/// use http::Response as HttpResponse;
+/// use ruse::{Body, Errors, Layer, LayerRequest, Middleware, Next};
+///
+/// struct ApiVersion(u32);
+///
+/// struct Versioned;
+/// impl Middleware for Versioned {
+///     type Provides = (ApiVersion,);
+///     type Requires = ();
+///     type Errors = ();
+///     type Security = ();
+/// }
+///
+/// struct VersionedLayer;
+/// impl Layer for VersionedLayer {
+///     type Middleware = Versioned;
+///
+///     async fn call(
+///         &self,
+///         request: LayerRequest,
+///         next: Next<Versioned>,
+///     ) -> Result<HttpResponse<Body>, Errors<()>> {
+///         let version = request
+///             .headers()
+///             .get("x-api-version")
+///             .and_then(|value| value.to_str().ok()?.parse().ok())
+///             .unwrap_or(1);
+///         Ok(next.run(request, (ApiVersion(version),)).await)
+///     }
+/// }
+/// ```
 pub struct LayerRequest(Incoming);
 
 impl LayerRequest {
@@ -145,17 +183,23 @@ impl LayerRequest {
         &mut self.0.parts.headers
     }
 
-    /// The request's `http::request::Parts`.
+    /// The request's [`http::request::Parts`], including its extensions.
     pub fn parts(&self) -> &http::request::Parts {
         &self.0.parts
     }
 
-    /// The request's `http::request::Parts`, mutably.
+    /// The request's [`http::request::Parts`], mutably: use it to insert an
+    /// extension or rewrite the URI for the rest of the stack.
     pub fn parts_mut(&mut self) -> &mut http::request::Parts {
         &mut self.0.parts
     }
 
-    /// The matched path parameter `name`, percent-decoded.
+    /// The matched path parameter `name`, percent-decoded, or `None` if the
+    /// route has no such parameter.
+    ///
+    /// For the route `/users/:id` and the request `/users/42`,
+    /// `path_param("id")` is `Some("42")`. The value is the raw text; the
+    /// endpoint's [`Path`](crate::Path) part is decoded after middleware runs.
     pub fn path_param(&self, name: &str) -> Option<&str> {
         self.0
             .path_params
@@ -165,6 +209,9 @@ impl LayerRequest {
     }
 
     /// The value of the request's `name` cookie, if it sent one.
+    ///
+    /// When the request sends the cookie more than once, the first value is
+    /// returned.
     pub fn cookie(&self, name: &str) -> Option<String> {
         let values = cookie::values(&self.0.parts.headers);
         cookie::find(&values, name).map(str::to_owned)
@@ -174,7 +221,8 @@ impl LayerRequest {
     ///
     /// Reading it consumes it: the handler then decodes what's left, so a
     /// middleware that reads the body must put it back, for example with
-    /// `*request.body_mut() = Body::from(bytes)`.
+    /// `*request.body_mut() = Body::from(bytes)`. Payload size limits are
+    /// applied when the handler decodes it, not here.
     pub fn body_mut(&mut self) -> &mut Body {
         &mut self.0.body
     }
@@ -197,36 +245,145 @@ impl fmt::Debug for LayerRequest {
 /// stack names: API-wide ones with [`Api::middleware`](crate::Api::middleware),
 /// a group's with [`Group::middleware`](crate::Group::middleware) and an
 /// endpoint's own with [`Endpoint::handle_with`](crate::Endpoint::handle_with).
-/// A missing or extra layer fails to compile.
+/// A missing or extra layer fails to compile. One layer value serves every
+/// request, concurrently, so mutable state needs interior mutability.
 ///
-/// ```ignore
-/// struct SessionAuthLayer { sessions: SessionStore }
+/// The layer either fails with one of the declaration's errors, which is
+/// encoded like a handler's error (content negotiation included), or calls
+/// [`Next::run`] with every value the declaration provides and returns the
+/// response it gets back, changed if it likes. Dependencies such as a session
+/// store are fields of the layer, not requirements. A security middleware
+/// implements [`SecurityLayer`](crate::security::SecurityLayer) instead,
+/// which is a `Layer` that receives the decoded credential.
 ///
-/// impl Layer for SessionAuthLayer {
-///     type Middleware = SessionAuth;
+/// # Examples
+///
+/// A layer that rejects requests over a fixed budget, with its own declared
+/// error:
+///
+/// ```
+/// use std::sync::atomic::{AtomicU32, Ordering};
+///
+/// use http::Response as HttpResponse;
+/// use ruse::{
+///     Body, Endpoint, Errors, HttpStatus, Layer, LayerRequest, Middleware, Next, Responses,
+///     Router, StatusCode, With,
+///     client::{Args, ClientError},
+///     response,
+/// };
+///
+/// #[derive(Debug, serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct TooManyRequests {
+///     limit: u32,
+/// }
+///
+/// impl HttpStatus for TooManyRequests {
+///     const STATUS: StatusCode = StatusCode::TOO_MANY_REQUESTS;
+/// }
+///
+/// struct Budget;
+/// impl Middleware for Budget {
+///     type Provides = ();
+///     type Requires = ();
+///     type Errors = response::Of<TooManyRequests>;
+///     type Security = ();
+/// }
+///
+/// struct BudgetLayer {
+///     limit: u32,
+///     used: AtomicU32,
+/// }
+///
+/// impl Layer for BudgetLayer {
+///     type Middleware = Budget;
 ///
 ///     async fn call(
 ///         &self,
 ///         request: LayerRequest,
-///         next: Next<SessionAuth>,
-///     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
-///         let Some(session) = self.sessions.find(request.headers()).await else {
-///             return Err(Errors::new(errors::Unauthorized));
-///         };
-///         Ok(next.run(request, (session,)).await)
+///         next: Next<Budget>,
+///     ) -> Result<HttpResponse<Body>, Errors<response::Of<TooManyRequests>>> {
+///         if self.used.fetch_add(1, Ordering::Relaxed) >= self.limit {
+///             return Err(Errors::new(TooManyRequests { limit: self.limit }));
+///         }
+///         Ok(next.run(request, ()).await)
 ///     }
 /// }
+///
+/// const PING: Endpoint<(), response::Ok<String>, (), With<(), (Budget,)>> =
+///     Endpoint::get("ping", "/ping");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let layer = BudgetLayer { limit: 1, used: AtomicU32::new(0) };
+/// let router = Router::new().with(PING.handle_with((layer,), |_req| async {
+///     Ok(Responses::new("pong".to_owned()))
+/// }));
+/// let client = ruse::test::client(router);
+/// let none = || Args::new((), (), (), ruse::NoPayload);
+///
+/// assert!(PING.call(&client, none()).await.is_ok());
+/// let Err(ClientError::Declared(errors)) = PING.call(&client, none()).await else {
+///     panic!("expected the budget to run out");
+/// };
+/// assert_eq!(errors.take::<TooManyRequests, _>().unwrap().limit, 1);
+/// # }
 /// ```
 ///
-/// The layer either fails with one of the declaration's errors, which is
-/// encoded like a handler's error, or calls [`Next::run`] with every value
-/// the declaration provides. Dependencies such as a session store are fields
-/// of the layer, not requirements.
+/// # Compile errors
+///
+/// Supplying a layer whose declaration the group or API doesn't list, or
+/// already has a layer for, fails with "type mismatch resolving
+/// `<RateLimitLayer as Layer>::Middleware == SessionAuth`":
+///
+/// ```compile_fail,E0271
+/// # use http::Response as HttpResponse;
+/// # use ruse::{Body, Errors, Group, GroupDef, Layer, LayerRequest, Middleware, Next};
+/// struct SessionAuth;
+/// impl Middleware for SessionAuth {
+///     type Provides = ();
+///     type Requires = ();
+///     type Errors = ();
+///     type Security = ();
+/// }
+///
+/// struct RateLimit;
+/// impl Middleware for RateLimit {
+///     type Provides = ();
+///     type Requires = ();
+///     type Errors = ();
+///     type Security = ();
+/// }
+///
+/// struct RateLimitLayer;
+/// impl Layer for RateLimitLayer {
+///     type Middleware = RateLimit;
+///     async fn call(&self, request: LayerRequest, next: Next<RateLimit>) -> Result<HttpResponse<Body>, Errors<()>> {
+///         Ok(next.run(request, ()).await)
+///     }
+/// }
+///
+/// struct Users;
+/// impl GroupDef for Users {
+///     const ID: &'static str = "users";
+///     type Api = ();
+///     type Middleware = (SessionAuth,);
+/// }
+///
+/// // `Users` doesn't declare `RateLimit`.
+/// let _ = Group::<Users>::new().middleware(RateLimitLayer);
+/// ```
+///
+/// The same mismatch is reported when
+/// [`Endpoint::handle_with`](crate::Endpoint::handle_with) is given layers
+/// that don't match the endpoint's own middleware exactly.
 pub trait Layer: Send + Sync + 'static {
     /// The declaration this layer implements.
     type Middleware: Middleware;
 
-    /// Handles one request.
+    /// Handles one request: fails with one of the declaration's errors, or
+    /// continues with [`Next::run`].
+    ///
+    /// Write it as an `async fn`; the returned future must be `Send`.
     fn call(
         &self,
         request: LayerRequest,
@@ -239,8 +396,10 @@ pub trait Layer: Send + Sync + 'static {
 /// The rest of the stack after a middleware: later middleware, then the
 /// handler.
 ///
-/// [`get`](Self::get) reads a value the middleware requires, and
-/// [`run`](Self::run) continues with the values it provides.
+/// A [`Layer`] receives it with each request. [`get`](Self::get) reads a
+/// value the middleware requires, and [`run`](Self::run) continues with the
+/// values it provides. Dropping it without calling `run` skips the rest of
+/// the stack; a layer that does so should return one of its errors.
 pub struct Next<M> {
     cx: Context,
     rest: Rest,
@@ -251,7 +410,9 @@ impl<M: Middleware> Next<M> {
     /// A value provided by a middleware outside this one.
     ///
     /// `T` must be in the declaration's `Requires`, which the endpoint's
-    /// stack guarantees is provided before this middleware runs.
+    /// stack guarantees is provided before this middleware runs; asking for
+    /// anything else fails to compile with "`T` is not in the list `…`".
+    /// The index `I` is inferred: `let session: &Session = next.get();`.
     pub fn get<T: 'static, I>(&self) -> &T
     where
         <M::Requires as TypeList>::List: Has<T, I>,
@@ -264,9 +425,9 @@ impl<M: Middleware> Next<M> {
     /// Runs the rest of the stack with the values this middleware provides.
     ///
     /// `provided` is the declaration's `Provides` tuple, so every value has
-    /// to be supplied. The response is the encoded result of the rest of the
-    /// stack, including the handler's errors; a middleware can add headers to
-    /// it.
+    /// to be supplied: `()` for none, `(session,)` for one. The response is
+    /// the encoded result of the rest of the stack, including the handler's
+    /// and inner middleware's errors; a middleware can add headers to it.
     pub fn run(
         self,
         request: LayerRequest,

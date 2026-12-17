@@ -22,6 +22,35 @@ use crate::{
 };
 
 /// What kind of validation rule a router broke.
+///
+/// Returned by [`ValidationError::kind`]. The type system rules out what it
+/// can; these are the rules it can't express, checked by
+/// [`Router::validate`](crate::Router::validate), which
+/// [`ruse_hyper::serve`](https://docs.rs/ruse-hyper),
+/// [`ruse_openapi::generate`](https://docs.rs/ruse-openapi) and
+/// [`ruse::test::client`](crate::test::client) call before using a router.
+///
+/// Its [`Display`](std::fmt::Display) impl is a short, fixed description of
+/// the rule, such as `duplicate status code`.
+///
+/// # Examples
+///
+/// Two declarations with the same status can't be told apart by a client:
+///
+/// ```
+/// use ruse::{Endpoint, Responses, Router, ValidationErrorKind, response};
+/// # #[derive(serde::Serialize, specta::Type)]
+/// # struct User { id: u32 }
+/// # #[derive(serde::Serialize, specta::Type)]
+/// # struct Guest { name: String }
+///
+/// const GET_USER: Endpoint<(), (response::Ok<User>, response::Ok<Guest>)> =
+///     Endpoint::get("getUser", "/me");
+///
+/// let router = Router::new().with(GET_USER.handle(|_req| async { Ok(Responses::new(User { id: 1 })) }));
+/// let error = router.validate().unwrap_err();
+/// assert_eq!(error.kind(), ValidationErrorKind::DuplicateStatus);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValidationErrorKind {
     /// A `:param` and the path type's fields disagree.
@@ -29,11 +58,16 @@ pub enum ValidationErrorKind {
     /// A path, query or headers type isn't a flat struct of string-decodable
     /// fields.
     PartShape,
-    /// A bodyless method declares a payload.
+    /// A bodyless method (`GET`, `HEAD` or `OPTIONS`) declares a payload.
+    /// Move the input to a [`Query`](crate::Query), or use another method.
     PayloadOnBodyless,
-    /// An endpoint declares the same status code twice.
+    /// An endpoint declares the same status code twice, across its responses
+    /// and errors.
     DuplicateStatus,
-    /// An endpoint declares the same body type twice.
+    /// An endpoint declares the same body type twice, so a value can't pick
+    /// its declaration. Usually this already fails to compile at
+    /// [`Responses::new`](crate::Responses::new); wrap one of them in its own
+    /// type.
     DuplicateBody,
     /// Two endpoints share a method and path.
     DuplicateRoute,
@@ -108,6 +142,27 @@ impl fmt::Display for ValidationErrorKind {
 }
 
 /// A router definition the type system could not rule out.
+///
+/// Returned by [`Router::validate`](crate::Router::validate). Its
+/// [`Display`](std::fmt::Display) impl is `"{kind}: {message}"`, and the
+/// message names the endpoint involved as `METHOD path`. Match on
+/// [`kind`](Self::kind) rather than the message, whose wording may change.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Path, Responses, Router, ValidationErrorKind};
+/// # #[derive(serde::Deserialize, specta::Type)]
+/// # struct UserPath { id: u32 }
+///
+/// // `:user_id` doesn't match `UserPath`'s `id` field.
+/// const DELETE_USER: Endpoint<Path<UserPath>> = Endpoint::delete("deleteUser", "/users/:user_id");
+///
+/// let router = Router::new().with(DELETE_USER.handle(|_req| async { Ok(Responses::empty()) }));
+/// let error = router.validate().unwrap_err();
+/// assert_eq!(error.kind(), ValidationErrorKind::PathParams);
+/// assert!(error.message().contains("/users/:user_id"));
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidationError {
     kind: ValidationErrorKind,

@@ -1,42 +1,32 @@
 //! Security schemes: credentials a middleware reads and `OpenAPI` documents.
 //!
-//! A security middleware is an ordinary [`Middleware`]
-//! whose [`Security`](crate::Middleware::Security) lists the schemes it
-//! accepts. Its layer implements [`SecurityLayer`] and receives the
-//! credential already decoded from the request:
+//! A security middleware is an ordinary [`Middleware`] whose
+//! [`Security`](crate::Middleware::Security) lists the schemes it accepts.
+//! Its layer implements [`SecurityLayer`] and receives the credential
+//! already decoded from the request. Supported schemes:
 //!
-//! ```ignore
-//! pub struct SessionToken;
-//! impl security::Name for SessionToken {
-//!     const NAME: &'static str = "session";
-//!     const DESCRIPTION: Option<&'static str> = Some("A session token from /login");
-//! }
+//! | Scheme                 | Sent as                                   | Credential           |
+//! |------------------------|-------------------------------------------|----------------------|
+//! | [`Bearer<N>`]          | `Authorization: Bearer <token>`           | `Redacted<String>`   |
+//! | [`Basic<N>`]           | `Authorization: Basic <base64(user:pass)>` | [`Credentials`]     |
+//! | [`ApiKey<N>`]          | a header, query parameter or cookie       | `Redacted<String>`   |
+//! | [`OAuth2<N>`]          | `Authorization: Bearer <token>`           | `Redacted<String>`   |
+//! | [`OpenIdConnect<N>`]   | `Authorization: Bearer <token>`           | `Redacted<String>`   |
 //!
-//! pub struct SessionAuth;
-//! impl Middleware for SessionAuth {
-//!     type Provides = (Session,);
-//!     type Requires = ();
-//!     type Errors = response::Of<errors::Unauthorized>;
-//!     type Security = ();
-//!     type Security = (security::Bearer<SessionToken>,);
-//! }
+//! `N` is a marker type implementing [`Name`] (and [`ApiKeyName`],
+//! [`OAuth2Name`] or [`OpenIdConnectName`] where the scheme needs more): the
+//! scheme's key in `OpenAPI`'s `components.securitySchemes`.
 //!
-//! impl SecurityLayer for SessionAuthLayer {
-//!     type Middleware = SessionAuth;
+//! Security middleware differs from other middleware in two ways:
 //!
-//!     async fn authenticate(
-//!         &self,
-//!         token: Redacted<String>,
-//!         request: LayerRequest,
-//!         next: Next<SessionAuth>,
-//!     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
-//!         match self.sessions.find(token.expose()).await {
-//!             Some(session) => Ok(next.run(request, (session,)).await),
-//!             None => Err(Errors::new(errors::Unauthorized)),
-//!         }
-//!     }
-//! }
-//! ```
+//! - every endpoint behind it gets an `OpenAPI` security requirement, with
+//!   the middleware's [`SCOPES`](crate::Middleware::SCOPES);
+//! - a Rust [`Client`](crate::client::Client) must call
+//!   [`authenticate::<M>(credential)`](crate::client::Client::authenticate)
+//!   before it can call those endpoints. The client then sends the credential
+//!   the way the scheme says, and only to endpoints behind `M`. Forgetting it
+//!   fails to compile (see
+//!   [`Authenticated`](crate::middleware::Authenticated)).
 //!
 //! As in Effect, a missing or malformed credential decodes to an empty one
 //! (an empty token, or empty [`Credentials`]); the layer decides whether
@@ -44,7 +34,101 @@
 //! them: its layer receives a [`one_of`](crate::one_of) enum holding the
 //! first scheme the request carries, in declaration order, or the first
 //! scheme's empty credential when it carries none.
-
+//!
+//! # Examples
+//!
+//! A group behind a session token, and a client that signs in:
+//!
+//! ```
+//! use http::Response as HttpResponse;
+//! use ruse::{
+//!     Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses, Router,
+//!     client::{Args, ClientError},
+//!     errors, response,
+//!     security::{Bearer, CredentialOf, Name, Redacted, SecurityLayer},
+//! };
+//!
+//! /// The signed-in user, provided by `SessionAuth`.
+//! struct Session {
+//!     user: String,
+//! }
+//!
+//! /// Names the scheme in `OpenAPI`.
+//! struct SessionToken;
+//! impl Name for SessionToken {
+//!     const NAME: &'static str = "session";
+//!     const DESCRIPTION: Option<&'static str> = Some("A session token from /login");
+//! }
+//!
+//! struct SessionAuth;
+//! impl Middleware for SessionAuth {
+//!     type Provides = (Session,);
+//!     type Requires = ();
+//!     type Errors = response::Of<errors::Unauthorized>;
+//!     type Security = (Bearer<SessionToken>,);
+//! }
+//!
+//! struct SessionAuthLayer;
+//! impl SecurityLayer for SessionAuthLayer {
+//!     type Middleware = SessionAuth;
+//!
+//!     async fn authenticate(
+//!         &self,
+//!         token: CredentialOf<SessionAuth>,
+//!         request: LayerRequest,
+//!         next: Next<SessionAuth>,
+//!     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
+//!         // A real layer would look the token up in a session store.
+//!         let Some(user) = token.expose().strip_prefix("token-") else {
+//!             return Err(Errors::new(errors::Unauthorized));
+//!         };
+//!         let session = Session { user: user.to_owned() };
+//!         Ok(next.run(request, (session,)).await)
+//!     }
+//! }
+//!
+//! struct Users;
+//! impl GroupDef for Users {
+//!     const ID: &'static str = "users";
+//!     type Api = ();
+//!     type Middleware = (SessionAuth,);
+//! }
+//!
+//! const ME: Endpoint<(), response::Ok<String>, (), Users> = Endpoint::get("me", "/me");
+//!
+//! fn app() -> Router {
+//!     Router::new().group(
+//!         Group::<Users>::new()
+//!             .middleware(SessionAuthLayer)
+//!             .with(ME.handle(|req| async move {
+//!                 let session: &Session = req.provided.get();
+//!                 Ok(Responses::new(session.user.clone()))
+//!             })),
+//!     )
+//! }
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() {
+//! let none = || Args::new((), (), (), ruse::NoPayload);
+//!
+//! // Without `authenticate`, `ME.call(&client, ..)` doesn't compile.
+//! let client = ruse::test::client(app())
+//!     .authenticate::<SessionAuth>(Redacted::new("token-ferris".to_owned()));
+//! let me = ME.call(&client, none()).await.unwrap();
+//! assert_eq!(me.take::<String, _>().unwrap(), "ferris");
+//!
+//! let client = ruse::test::client(app())
+//!     .authenticate::<SessionAuth>(Redacted::new("forged".to_owned()));
+//! let Err(ClientError::Declared(errors)) = ME.call(&client, none()).await else {
+//!     panic!("expected a 401");
+//! };
+//! assert!(errors.is::<errors::Unauthorized, _>());
+//! # }
+//! ```
+//!
+//! [`ruse-openapi`](https://docs.rs/ruse-openapi) documents `session` as an
+//! HTTP bearer scheme and adds `security: [{"session": []}]` to `GET /me`,
+//! alongside its `401` response.
 use std::{fmt, future::Future, marker::PhantomData};
 
 use base64::Engine as _;
@@ -68,6 +152,15 @@ use crate::{
 /// `Serialize` nor `specta::Type`, so a credential can't end up in a
 /// response or a schema by accident. Comparing two values isn't constant
 /// time; compare secrets with a constant-time function.
+///
+/// ```
+/// use ruse::security::Redacted;
+///
+/// let token = Redacted::new("s3cret".to_owned());
+/// assert_eq!(format!("{token:?}"), "Redacted(..)");
+/// assert_eq!(token.expose(), "s3cret");
+/// assert_eq!(token.into_inner(), "s3cret");
+/// ```
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct Redacted<T>(T);
 
@@ -94,7 +187,22 @@ impl<T> fmt::Debug for Redacted<T> {
     }
 }
 
-/// A username and password from HTTP Basic authentication.
+/// A username and password from HTTP Basic authentication: the credential of
+/// a [`Basic`] scheme.
+///
+/// A missing or malformed `Authorization` header decodes to the default,
+/// with both fields empty. The password is [`Redacted`], so `Debug` output
+/// shows only the username.
+///
+/// ```
+/// use ruse::security::{Credentials, Redacted};
+///
+/// let credentials = Credentials {
+///     username: "ferris".to_owned(),
+///     password: Redacted::new("hunter2".to_owned()),
+/// };
+/// assert!(!format!("{credentials:?}").contains("hunter2"));
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Credentials {
     /// The username, empty when the request has none.
@@ -108,16 +216,33 @@ pub struct Credentials {
 /// Implement it on a marker type and use it as a scheme's parameter, such as
 /// `Bearer<SessionToken>`. Two schemes with the same name but different
 /// definitions are an error when the `OpenAPI` document is generated.
+///
+/// ```
+/// use ruse::security::{Bearer, Name, Scheme, SchemeKind};
+///
+/// struct AccessToken;
+/// impl Name for AccessToken {
+///     const NAME: &'static str = "accessToken";
+///     const DESCRIPTION: Option<&'static str> = Some("A JWT from the identity provider");
+///     const FORMAT: Option<&'static str> = Some("JWT");
+/// }
+///
+/// let meta = <Bearer<AccessToken> as Scheme>::META;
+/// assert_eq!(meta.name, "accessToken");
+/// assert_eq!(meta.kind, SchemeKind::Bearer { format: Some("JWT") });
+/// ```
 pub trait Name: 'static {
-    /// The key in `components.securitySchemes`.
+    /// The key in `components.securitySchemes`, and the name used in each
+    /// operation's `security` requirement.
     const NAME: &'static str;
     /// The scheme's description.
     const DESCRIPTION: Option<&'static str> = None;
-    /// The `bearerFormat` of a [`Bearer`] scheme, such as `"JWT"`.
+    /// The `bearerFormat` of a [`Bearer`] scheme, such as `"JWT"`. Ignored
+    /// by other schemes. Documentation only: the token isn't validated.
     const FORMAT: Option<&'static str> = None;
 }
 
-/// Where an [`ApiKey`] is sent.
+/// Where an [`ApiKey`] is sent: [`ApiKeyName::LOCATION`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ApiKeyIn {
     /// A request header.
@@ -140,6 +265,74 @@ impl ApiKeyIn {
 }
 
 /// Names an [`ApiKey`] scheme and says where the key is sent.
+///
+/// # Examples
+///
+/// A key in the `x-api-key` header, which the client sends once it has
+/// authenticated:
+///
+/// ```
+/// use http::Response as HttpResponse;
+/// use ruse::{
+///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With,
+///     client::Args,
+///     errors, response,
+///     security::{ApiKey, ApiKeyIn, ApiKeyName, CredentialOf, Name, Redacted, SecurityLayer},
+/// };
+///
+/// struct ServiceKey;
+/// impl Name for ServiceKey {
+///     const NAME: &'static str = "serviceKey";
+/// }
+/// impl ApiKeyName for ServiceKey {
+///     const KEY: &'static str = "x-api-key";
+///     const LOCATION: ApiKeyIn = ApiKeyIn::Header;
+/// }
+///
+/// struct Service;
+/// impl Middleware for Service {
+///     type Provides = ();
+///     type Requires = ();
+///     type Errors = response::Of<errors::Unauthorized>;
+///     type Security = (ApiKey<ServiceKey>,);
+/// }
+///
+/// struct ServiceLayer {
+///     key: String,
+/// }
+///
+/// impl SecurityLayer for ServiceLayer {
+///     type Middleware = Service;
+///
+///     async fn authenticate(
+///         &self,
+///         key: CredentialOf<Service>,
+///         request: LayerRequest,
+///         next: Next<Service>,
+///     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
+///         if *key.expose() != self.key {
+///             return Err(Errors::new(errors::Unauthorized));
+///         }
+///         Ok(next.run(request, ()).await)
+///     }
+/// }
+///
+/// const SYNC: Endpoint<(), response::Ok<String>, (), With<(), (Service,)>> =
+///     Endpoint::post("sync", "/sync");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let layer = ServiceLayer { key: "k-123".to_owned() };
+/// let router = Router::new().with(SYNC.handle_with((layer,), |_req| async {
+///     Ok(Responses::new("synced".to_owned()))
+/// }));
+///
+/// let client = ruse::test::client(router)
+///     .authenticate::<Service>(Redacted::new("k-123".to_owned()));
+/// let synced = SYNC.call(&client, Args::new((), (), (), ruse::NoPayload)).await.unwrap();
+/// assert_eq!(synced.take::<String, _>().unwrap(), "synced");
+/// # }
+/// ```
 pub trait ApiKeyName: Name {
     /// The header, query parameter or cookie name.
     const KEY: &'static str;
@@ -148,6 +341,10 @@ pub trait ApiKeyName: Name {
 }
 
 /// One OAuth 2.0 flow, for `OpenAPI`.
+///
+/// Build one with [`authorization_code`](Self::authorization_code), or a
+/// struct literal for the other flows, and put it in [`OAuthFlows`]. See
+/// [`OAuth2Name`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OAuthFlow {
     /// The authorization endpoint (`implicit` and `authorizationCode` flows).
@@ -162,7 +359,7 @@ pub struct OAuthFlow {
 }
 
 impl OAuthFlow {
-    /// An `authorizationCode` flow.
+    /// An `authorizationCode` flow with no refresh endpoint and no scopes.
     pub const fn authorization_code(
         authorization_url: &'static str,
         token_url: &'static str,
@@ -175,20 +372,29 @@ impl OAuthFlow {
         }
     }
 
-    /// Sets the refresh endpoint.
+    /// Sets the refresh endpoint, often the token endpoint.
     pub const fn refresh_url(mut self, url: &'static str) -> Self {
         self.refresh_url = Some(url);
         self
     }
 
-    /// Sets the flow's scopes and their descriptions.
+    /// Sets the flow's scopes and their descriptions, as
+    /// `(scope, description)` pairs.
+    ///
+    /// These are the scopes the flow offers. The scopes an endpoint requires
+    /// come from its middleware's [`SCOPES`](crate::Middleware::SCOPES).
     pub const fn scopes(mut self, scopes: &'static [(&'static str, &'static str)]) -> Self {
         self.scopes = scopes;
         self
     }
 }
 
-/// The OAuth 2.0 flows a scheme advertises, for `OpenAPI`.
+/// The OAuth 2.0 flows a scheme advertises, for `OpenAPI`:
+/// [`OAuth2Name::FLOWS`].
+///
+/// The default advertises none. Set the flows the authorization server
+/// supports, with a struct literal or
+/// [`authorization_code`](Self::authorization_code).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct OAuthFlows {
     /// The `implicit` flow.
@@ -213,7 +419,7 @@ impl OAuthFlows {
     }
 }
 
-/// How a scheme is sent, for `OpenAPI`.
+/// How a scheme is sent, for `OpenAPI`: the `kind` of a [`SchemeMeta`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SchemeKind {
     /// `Authorization: Bearer <token>`.
@@ -235,14 +441,18 @@ pub enum SchemeKind {
         /// The flows the authorization server supports.
         flows: OAuthFlows,
     },
-    /// OpenID Connect discovery.
+    /// `OpenID` Connect discovery.
     OpenIdConnect {
-        /// The OpenID Connect discovery document URL.
+        /// The `OpenID` Connect discovery document URL.
         url: &'static str,
     },
 }
 
 /// A scheme's runtime description: what `OpenAPI` exporters read.
+///
+/// Every [`Scheme`] has one as [`Scheme::META`]. A handled endpoint lists
+/// its security middleware's with
+/// [`ErasedEndpoint::security`](crate::ErasedEndpoint::security).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SchemeMeta {
     /// The key in `components.securitySchemes`.
@@ -255,8 +465,11 @@ pub struct SchemeMeta {
 
 /// A security scheme: how a credential is read from a request.
 ///
-/// Implemented by [`Bearer`], [`Basic`] and [`ApiKey`]. Users never
-/// implement it.
+/// Implemented by [`Bearer`], [`Basic`], [`ApiKey`], [`OAuth2`] and
+/// [`OpenIdConnect`]. It decodes the credential on the server (for a
+/// [`SecurityLayer`]) and sends it from the client (for
+/// [`Client::authenticate`](crate::client::Client::authenticate)). Users
+/// never implement it.
 pub trait Scheme: 'static {
     /// The scheme's description.
     const META: SchemeMeta;
@@ -264,6 +477,8 @@ pub trait Scheme: 'static {
     type Credential: Send + Sync + 'static;
 
     /// Reads the credential, or an empty one when it's missing or malformed.
+    ///
+    /// `Authorization` schemes are matched case-insensitively.
     fn decode(request: &LayerRequest) -> Self::Credential;
 
     /// Whether the request carried the credential.
@@ -280,34 +495,153 @@ fn set_authorization(request: &mut http::Request<Body>, scheme: &str, parameters
     }
 }
 
-/// `Authorization: Bearer <token>` (RFC 6750). The credential is the token.
+/// `Authorization: Bearer <token>` (RFC 6750). The credential is the token,
+/// as a [`Redacted<String>`](Redacted).
+///
+/// `N` names the scheme; see [`Name`]. A request without a bearer token
+/// decodes to an empty token. See the [module documentation](self) for a
+/// complete example.
 pub struct Bearer<N>(PhantomData<fn() -> N>);
 
 /// `Authorization: Basic <credentials>` (RFC 7617). The credential is
 /// [`Credentials`].
+///
+/// `N` names the scheme; see [`Name`]. The header's base64 is decoded and
+/// split at the first `:`; anything malformed decodes to empty
+/// [`Credentials`].
+///
+/// ```
+/// use http::Response as HttpResponse;
+/// use ruse::{
+///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With,
+///     client::Args,
+///     errors, response,
+///     security::{Basic, CredentialOf, Credentials, Name, Redacted, SecurityLayer},
+/// };
+///
+/// struct Admin;
+/// impl Name for Admin {
+///     const NAME: &'static str = "admin";
+/// }
+///
+/// struct AdminAuth;
+/// impl Middleware for AdminAuth {
+///     type Provides = ();
+///     type Requires = ();
+///     type Errors = response::Of<errors::Unauthorized>;
+///     type Security = (Basic<Admin>,);
+/// }
+///
+/// struct AdminAuthLayer;
+/// impl SecurityLayer for AdminAuthLayer {
+///     type Middleware = AdminAuth;
+///
+///     async fn authenticate(
+///         &self,
+///         credentials: CredentialOf<AdminAuth>,
+///         request: LayerRequest,
+///         next: Next<AdminAuth>,
+///     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
+///         if credentials.username != "admin" || credentials.password.expose() != "hunter2" {
+///             return Err(Errors::new(errors::Unauthorized));
+///         }
+///         Ok(next.run(request, ()).await)
+///     }
+/// }
+///
+/// const STATS: Endpoint<(), response::Ok<u32>, (), With<(), (AdminAuth,)>> =
+///     Endpoint::get("stats", "/stats");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new().with(STATS.handle_with((AdminAuthLayer,), |_req| async {
+///     Ok(Responses::new(42))
+/// }));
+/// let client = ruse::test::client(router).authenticate::<AdminAuth>(Credentials {
+///     username: "admin".to_owned(),
+///     password: Redacted::new("hunter2".to_owned()),
+/// });
+/// let stats = STATS.call(&client, Args::new((), (), (), ruse::NoPayload)).await.unwrap();
+/// assert_eq!(stats.take::<u32, _>().unwrap(), 42);
+/// # }
+/// ```
 pub struct Basic<N>(PhantomData<fn() -> N>);
 
-/// A key in a header, query parameter or cookie. The credential is the key.
+/// A key in a header, query parameter or cookie. The credential is the key,
+/// as a [`Redacted<String>`](Redacted).
+///
+/// `N` names the scheme and says where the key is sent; see
+/// [`ApiKeyName`] for an example. A request without the key decodes to an
+/// empty one.
 pub struct ApiKey<N>(PhantomData<fn() -> N>);
 
 /// Names an [`OAuth2`] security scheme and its flows.
+///
+/// ```
+/// use ruse::{
+///     Middleware,
+///     security::{Name, OAuth2, OAuth2Name, OAuthFlow, OAuthFlows},
+/// };
+///
+/// struct Oauth;
+/// impl Name for Oauth {
+///     const NAME: &'static str = "oauth";
+/// }
+/// impl OAuth2Name for Oauth {
+///     const FLOWS: OAuthFlows = OAuthFlows::authorization_code(
+///         OAuthFlow::authorization_code("/oauth/authorize", "/oauth/token")
+///             .refresh_url("/oauth/token")
+///             .scopes(&[("deployments:read", "Read deployments")]),
+///     );
+/// }
+///
+/// /// Requires a token with the `deployments:read` scope.
+/// struct ReadDeployments;
+/// impl Middleware for ReadDeployments {
+///     type Provides = ();
+///     type Requires = ();
+///     type Errors = ();
+///     type Security = (OAuth2<Oauth>,);
+///     const SCOPES: &'static [&'static str] = &["deployments:read"];
+/// }
+/// ```
 pub trait OAuth2Name: Name {
     /// The OAuth 2.0 flows the scheme advertises.
     const FLOWS: OAuthFlows;
 }
 
 /// Names an [`OpenIdConnect`] security scheme.
+///
+/// ```
+/// use ruse::security::{Name, OpenIdConnectName};
+///
+/// struct Oidc;
+/// impl Name for Oidc {
+///     const NAME: &'static str = "oidc";
+/// }
+/// impl OpenIdConnectName for Oidc {
+///     const URL: &'static str = "https://idp.example/.well-known/openid-configuration";
+/// }
+/// ```
 pub trait OpenIdConnectName: Name {
-    /// The OpenID Connect discovery document URL.
+    /// The `OpenID` Connect discovery document URL.
     const URL: &'static str;
 }
 
 /// An OAuth 2.0 bearer token scheme (RFC 6749). The credential is the token,
 /// extracted like [`Bearer`].
+///
+/// It differs from [`Bearer`] only in `OpenAPI`, where it advertises the
+/// flows of [`OAuth2Name::FLOWS`] and the scopes of the middleware's
+/// [`SCOPES`](crate::Middleware::SCOPES). Ruse doesn't validate the token or
+/// its scopes; the layer does.
 pub struct OAuth2<N>(PhantomData<fn() -> N>);
 
-/// An OpenID Connect bearer token scheme. The credential is the token,
+/// An `OpenID` Connect bearer token scheme. The credential is the token,
 /// extracted like [`Bearer`].
+///
+/// It differs from [`Bearer`] only in `OpenAPI`, where it points at the
+/// discovery document of [`OpenIdConnectName::URL`].
 pub struct OpenIdConnect<N>(PhantomData<fn() -> N>);
 
 macro_rules! debug_marker {
@@ -528,7 +862,26 @@ impl<N: ApiKeyName> ApiKey<N> {
     /// It's `HttpOnly` and `Secure`, so scripts can't read it and it's only
     /// sent over HTTPS; change either with the [`Cookie`] builder. Attach it
     /// to a response with
-    /// [`ResponseExt::set_cookie`](crate::ResponseExt::set_cookie).
+    /// [`ResponseExt::set_cookie`](crate::ResponseExt::set_cookie), for
+    /// example from a login handler.
+    ///
+    /// ```
+    /// use ruse::security::{ApiKey, ApiKeyIn, ApiKeyName, Name};
+    ///
+    /// struct SessionCookie;
+    /// impl Name for SessionCookie {
+    ///     const NAME: &'static str = "sessionCookie";
+    /// }
+    /// impl ApiKeyName for SessionCookie {
+    ///     const KEY: &'static str = "sid";
+    ///     const LOCATION: ApiKeyIn = ApiKeyIn::Cookie;
+    /// }
+    ///
+    /// let cookie = ApiKey::<SessionCookie>::cookie("abc123").path("/");
+    /// let header = cookie.to_string();
+    /// assert!(header.starts_with("sid=abc123"));
+    /// assert!(header.contains("HttpOnly") && header.contains("Secure"));
+    /// ```
     pub fn cookie(value: impl Into<String>) -> Cookie {
         Cookie::new(N::KEY, value).http_only(true).secure(true)
     }
@@ -536,6 +889,87 @@ impl<N: ApiKeyName> ApiKey<N> {
 
 /// The schemes a middleware accepts: `()` for none, or a tuple of up to four
 /// [`Scheme`]s, any one of which is enough.
+///
+/// With one scheme the credential is that scheme's; with several it's a
+/// [`one_of`](crate::one_of) enum (`Two`, `Three` or `Four`) with a variant
+/// per scheme, in order. Users never implement it.
+///
+/// # Examples
+///
+/// A middleware that accepts a bearer token or an API key. The client picks
+/// one by authenticating with the matching variant:
+///
+/// ```
+/// use http::Response as HttpResponse;
+/// use ruse::{
+///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With,
+///     client::Args,
+///     errors,
+///     one_of::Two,
+///     response,
+///     security::{ApiKey, ApiKeyIn, ApiKeyName, Bearer, CredentialOf, Name, Redacted, SecurityLayer},
+/// };
+///
+/// struct UserToken;
+/// impl Name for UserToken {
+///     const NAME: &'static str = "user";
+/// }
+///
+/// struct ServiceKey;
+/// impl Name for ServiceKey {
+///     const NAME: &'static str = "service";
+/// }
+/// impl ApiKeyName for ServiceKey {
+///     const KEY: &'static str = "x-api-key";
+///     const LOCATION: ApiKeyIn = ApiKeyIn::Header;
+/// }
+///
+/// struct Caller;
+/// impl Middleware for Caller {
+///     type Provides = (String,);
+///     type Requires = ();
+///     type Errors = response::Of<errors::Unauthorized>;
+///     type Security = (Bearer<UserToken>, ApiKey<ServiceKey>);
+/// }
+///
+/// struct CallerLayer;
+/// impl SecurityLayer for CallerLayer {
+///     type Middleware = Caller;
+///
+///     async fn authenticate(
+///         &self,
+///         credential: CredentialOf<Caller>,
+///         request: LayerRequest,
+///         next: Next<Caller>,
+///     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
+///         // A request with neither is `Two::A` with an empty token.
+///         let caller = match credential {
+///             Two::A(token) if !token.expose().is_empty() => format!("user {}", token.expose()),
+///             Two::B(key) => format!("service {}", key.expose()),
+///             Two::A(_) => return Err(Errors::new(errors::Unauthorized)),
+///         };
+///         Ok(next.run(request, (caller,)).await)
+///     }
+/// }
+///
+/// const WHOAMI: Endpoint<(), response::Ok<String>, (), With<(), (Caller,)>> =
+///     Endpoint::get("whoami", "/whoami");
+///
+/// fn app() -> Router {
+///     Router::new().with(WHOAMI.handle_with((CallerLayer,), |req| async move {
+///         let caller: &String = req.provided.get();
+///         Ok(Responses::new(caller.clone()))
+///     }))
+/// }
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let client = ruse::test::client(app())
+///     .authenticate::<Caller>(Two::B(Redacted::new("k-1".to_owned())));
+/// let caller = WHOAMI.call(&client, Args::new((), (), (), ruse::NoPayload)).await.unwrap();
+/// assert_eq!(caller.take::<String, _>().unwrap(), "service k-1");
+/// # }
+/// ```
 pub trait SchemeList: 'static {
     /// Each scheme's description, in order.
     const METAS: &'static [SchemeMeta];
@@ -617,20 +1051,41 @@ scheme_lists! {
     Four: A, B, C, D;
 }
 
-/// The credential a security middleware `M`'s layer receives.
+/// The credential a security middleware `M`'s layer receives, and what a
+/// client passes to
+/// [`Client::authenticate::<M>`](crate::client::Client::authenticate).
+///
+/// For `type Security = (Bearer<N>,)` it's [`Redacted<String>`](Redacted);
+/// for [`Basic`] it's [`Credentials`]; for several schemes it's a
+/// [`one_of`](crate::one_of) enum. Write it in a
+/// [`SecurityLayer::authenticate`] signature instead of spelling out the
+/// type.
 pub type CredentialOf<M> = <<M as Middleware>::Security as SchemeList>::Credential;
 
 /// The layer for a security middleware: [`Layer`] with the credential
 /// already decoded.
 ///
 /// Every `SecurityLayer` is a [`Layer`], so it's supplied like any other with
-/// `.middleware(layer)`.
+/// `.middleware(layer)` or [`Endpoint::handle_with`](crate::Endpoint::handle_with).
+/// Its declaration's [`Security`](crate::Middleware::Security) must not be
+/// `()` in practice: the credential would be `()`, and a plain [`Layer`]
+/// does the same job. A type can't implement both `SecurityLayer` and
+/// `Layer`.
+///
+/// The credential is decoded before `authenticate` runs; a missing or
+/// malformed one is empty, not an error. Reject it with one of the
+/// declaration's errors, typically
+/// [`errors::Unauthorized`](crate::errors::Unauthorized). See the
+/// [module documentation](self) for a complete example.
 pub trait SecurityLayer: Send + Sync + 'static {
     /// The declaration this layer implements. Its
     /// [`Security`](crate::Middleware::Security) lists the schemes.
     type Middleware: Middleware;
 
-    /// Handles one request with its decoded credential.
+    /// Handles one request with its decoded credential: fails with one of the
+    /// declaration's errors, or continues with [`Next::run`].
+    ///
+    /// Write it as an `async fn`; the returned future must be `Send`.
     fn authenticate(
         &self,
         credential: CredentialOf<Self::Middleware>,

@@ -4,13 +4,21 @@
 //! enabled. [`docs`] builds a [`Router`] that serves the UI; merge it into your
 //! router after adding the `OpenAPI` document endpoint:
 //!
-//! ```no_run
-//! # use ruse::Router;
-//! # fn run(router: Router) {
+//! ```
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() {
+//! # use ruse::{Endpoint, Responses, Router};
+//! # let router = Router::new()
+//! #     .with(Endpoint::<()>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
 //! let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
 //! let router = router
 //!     .with(ruse_openapi::json_endpoint("/openapi.json", spec))
 //!     .merge(ruse_openapi::swagger::docs("/docs", "/openapi.json"));
+//!
+//! let request = http::Request::get("/docs").body(ruse::Body::empty()).unwrap();
+//! let response = router.handle(request).await;
+//! assert_eq!(response.status(), http::StatusCode::OK);
+//! assert_eq!(response.headers()["content-type"], "text/html; charset=utf-8");
 //! # }
 //! ```
 //!
@@ -25,7 +33,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ruse-openapi = { version = "0.1.0", features = ["swagger-cdn"] }
+//! ruse-openapi = { version = "0.2", features = ["swagger-cdn"] }
 //! ```
 //!
 //! The CDN URLs are pinned to an exact version and carry SHA-384 subresource
@@ -63,18 +71,25 @@ const CSS: &str = include_str!("../../assets/swagger/swagger-ui.css");
 ///
 /// Add the `OpenAPI` document endpoint first, then merge this router:
 ///
-/// ```no_run
-/// # use ruse::Router;
-/// # fn run(router: Router, spec: ruse_openapi::Spec) {
+/// ```
+/// # use ruse::{Endpoint, Responses, Router};
+/// # let router = Router::new()
+/// #     .with(Endpoint::<()>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
+/// let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Health", "1.0.0")).unwrap();
 /// let router = router
 ///     .with(ruse_openapi::json_endpoint("/openapi.json", spec))
 ///     .merge(ruse_openapi::swagger::docs("/docs", "/openapi.json"));
-/// # }
+/// router.validate().unwrap();
 /// ```
 ///
+/// It is the short form of [`Docs::new`] followed by [`Docs::router`].
 /// `path` is the page's route and must start with `/`. In bundled mode the
 /// assets are served from `${path}/swagger-ui.js` and
 /// `${path}/swagger-ui.css`, and are kept out of the `OpenAPI` document.
+///
+/// # Panics
+///
+/// Panics if `path` does not start with `/` or contains a path parameter.
 #[must_use]
 pub fn docs(path: &'static str, spec_url: impl Into<String>) -> Router {
     Docs::new(path, spec_url).router()
@@ -85,8 +100,9 @@ pub fn docs(path: &'static str, spec_url: impl Into<String>) -> Router {
 /// [`docs`] is the short form; use this builder to change the page title,
 /// syntax-highlighting theme or Swagger UI's own configuration:
 ///
-/// ```no_run
-/// # fn run() {
+/// ```
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
 /// let router = ruse_openapi::swagger::Docs::new("/docs", "/openapi.json")
 ///     .title("Basic API")
 ///     .theme("monokai")
@@ -94,6 +110,12 @@ pub fn docs(path: &'static str, spec_url: impl Into<String>) -> Router {
 ///         "docExpansion": "none",
 ///     }))
 ///     .router();
+///
+/// let request = http::Request::get("/docs").body(ruse::Body::empty()).unwrap();
+/// let html = router.handle(request).await.into_body().collect().await.unwrap();
+/// let html = std::str::from_utf8(&html).unwrap();
+/// assert!(html.contains("<title>Basic API</title>"));
+/// assert!(html.contains(r#""docExpansion":"none""#));
 /// # }
 /// ```
 #[derive(Clone, Debug)]
@@ -127,7 +149,9 @@ impl Docs {
         }
     }
 
-    /// Sets the HTML page title.
+    /// Sets the HTML page title. Defaults to `"API Reference"`.
+    ///
+    /// The title is HTML-escaped.
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
@@ -151,8 +175,7 @@ impl Docs {
     /// `url` and `dom_id` defaults. Keys here take precedence, so a custom
     /// configuration can override any of them:
     ///
-    /// ```no_run
-    /// # fn run() {
+    /// ```
     /// let router = ruse_openapi::swagger::Docs::new("/docs", "/openapi.json")
     ///     .configuration(serde_json::json!({
     ///         "docExpansion": "none",
@@ -160,10 +183,12 @@ impl Docs {
     ///         "persistAuthorization": true,
     ///     }))
     ///     .router();
-    /// # }
+    /// # let _ = router;
     /// ```
     ///
-    /// The value must be a JSON object.
+    /// # Panics
+    ///
+    /// Panics if `configuration` is not a JSON object.
     #[must_use]
     pub fn configuration(mut self, configuration: Value) -> Self {
         assert!(
@@ -176,6 +201,18 @@ impl Docs {
 
     /// Builds the router that serves the page and, in bundled mode, the
     /// stylesheet and the script.
+    ///
+    /// Merge it into the application router with
+    /// [`Router::merge`](ruse::Router::merge). The page is served at the docs
+    /// path, with a trailing slash trimmed, and answers `If-None-Match` with
+    /// `304 Not Modified`. Every route is marked
+    /// [`OpenAPI::Exclude`](crate::OpenAPI::Exclude), and its operation ids
+    /// are namespaced by the docs path, so several docs routers can be
+    /// merged into one router.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the docs path does not start with `/`.
     #[must_use]
     pub fn router(self) -> Router {
         assert!(

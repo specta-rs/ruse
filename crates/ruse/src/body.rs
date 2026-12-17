@@ -13,6 +13,9 @@ use futures_core::Stream;
 use http_body::{Frame, SizeHint};
 
 /// A boxed error from a body or a stream.
+///
+/// [`Body`] reports read failures as it, and stream and codec errors are
+/// converted into it with `Into`.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// An HTTP body: empty, a single buffer, or a stream of chunks.
@@ -21,17 +24,64 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// writes responses with it, and it implements [`http_body::Body`], so
 /// adapters hand it to their server without copying.
 ///
-/// It is also a payload and a response body in its own right. As a payload,
-/// `Endpoint<Body, ..>`, the handler reads the request as it arrives.
-/// As a response, `response::Ok<Body>`, the handler returns a stream that is
-/// sent as it's produced:
+/// It is also a payload and a response body in its own right, documented as
+/// `application/octet-stream`. As a payload, `Endpoint<Body, ..>`, the
+/// handler reads the request as it arrives with [`chunk`](Self::chunk), as a
+/// [`Stream`], or all at once with [`collect`](Self::collect). As a
+/// response, `response::Ok<Body>`, the handler returns a stream that is sent
+/// as it's produced. Set another content type with
+/// [`Payload::content_type`](crate::Payload::content_type) or
+/// [`Response::content_type`](crate::Response::content_type).
 ///
-/// ```ignore
-/// Ok(Responses::new(Body::from_stream(file_chunks).with_length(size)))
-/// ```
+/// A streamed payload accepts any `Content-Type` unless one is declared, and
+/// has no size limit unless [`Payload::max_size`](crate::Payload::max_size)
+/// sets one; past it, the next chunk is an error rather than a `413`, since
+/// the handler is already running. Use [`Bytes`](crate::Bytes) for a body
+/// small enough to buffer.
 ///
 /// A buffered body never allocates beyond its single buffer, and a stream is
 /// boxed once.
+///
+/// # Examples
+///
+/// A streamed upload and a streamed download:
+///
+/// ```
+/// use std::convert::Infallible;
+///
+/// use futures_util::stream;
+/// use ruse::{Body, Endpoint, Responses, Router, response};
+///
+/// const UPLOAD: Endpoint<Body, response::Ok<u64>> = Endpoint::post("upload", "/upload");
+/// const DOWNLOAD: Endpoint<(), response::Ok<Body>> = Endpoint::get("download", "/download");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new()
+///     .with(UPLOAD.handle(|req| async move {
+///         let mut body: Body = req.payload;
+///         let mut bytes = 0;
+///         while let Some(Ok(chunk)) = body.chunk().await {
+///             // Write each chunk to storage here.
+///             bytes += chunk.len() as u64;
+///         }
+///         Ok(Responses::new(bytes))
+///     }))
+///     .with(DOWNLOAD.handle(|_req| async {
+///         let chunks = stream::iter((0..4).map(|_| Ok::<_, Infallible>(vec![0u8; 1024])));
+///         Ok(Responses::new(Body::from_stream(chunks).with_length(4 * 1024)))
+///     }));
+///
+/// let request = http::Request::post("/upload").body(Body::from(vec![1u8; 300])).unwrap();
+/// let response = router.handle(request).await;
+/// assert_eq!(response.into_body().collect().await.unwrap(), "300");
+///
+/// let request = http::Request::get("/download").body(Body::empty()).unwrap();
+/// let response = router.handle(request).await;
+/// assert_eq!(response.headers()["content-type"], "application/octet-stream");
+/// assert_eq!(response.into_body().collect().await.unwrap().len(), 4 * 1024);
+/// # }
+/// ```
 pub struct Body(Kind);
 
 enum Kind {
@@ -103,13 +153,36 @@ where
 
 impl Body {
     /// An empty body.
+    ///
+    /// This is also [`Body::default`] and `Body::from(())`.
+    ///
+    /// ```
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let body = ruse::Body::empty();
+    /// assert_eq!(body.size_hint().exact(), Some(0));
+    /// assert!(body.collect().await.unwrap().is_empty());
+    /// # }
+    /// ```
     pub const fn empty() -> Self {
         Self(Kind::Full(None))
     }
 
-    /// Wraps any [`http_body::Body`].
+    /// Wraps any [`http_body::Body`](https://docs.rs/http-body), such as a
+    /// server's incoming request body.
     ///
-    /// A `Body` passed in is returned as is rather than boxed again.
+    /// A `Body` passed in is returned as is rather than boxed again. Its
+    /// trailers are skipped by [`chunk`](Self::chunk) and
+    /// [`collect`](Self::collect).
+    ///
+    /// ```
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// // `String` is an `http_body::Body`.
+    /// let body = ruse::Body::new(String::from("hello"));
+    /// assert_eq!(body.collect().await.unwrap(), "hello");
+    /// # }
+    /// ```
     pub fn new<B>(body: B) -> Self
     where
         B: http_body::Body<Data = Bytes> + Send + 'static,
@@ -126,8 +199,28 @@ impl Body {
 
     /// A body that sends each chunk of `stream` as it's produced.
     ///
-    /// An `Err` item aborts the response mid-stream, which the client sees
-    /// as a truncated body.
+    /// Items are `Result<T, E>` where `T` converts into
+    /// [`bytes::Bytes`] (`Vec<u8>`, `String`, `&'static str`, ..) and `E`
+    /// into a [`BoxError`]; use [`Infallible`](std::convert::Infallible) for a
+    /// stream that can't fail. An `Err` item aborts the response mid-stream,
+    /// which the client sees as a truncated body.
+    ///
+    /// The length is unknown, so the response is sent without
+    /// `Content-Length` unless [`with_length`](Self::with_length) declares it.
+    ///
+    /// ```
+    /// use std::convert::Infallible;
+    ///
+    /// use futures_util::stream;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let chunks = stream::iter(["hello, ", "world"].map(Ok::<_, Infallible>));
+    /// let body = ruse::Body::from_stream(chunks);
+    /// assert_eq!(body.size_hint().exact(), None);
+    /// assert_eq!(body.collect().await.unwrap(), "hello, world");
+    /// # }
+    /// ```
     pub fn from_stream<S, T, E>(stream: S) -> Self
     where
         S: Stream<Item = Result<T, E>> + Send + 'static,
@@ -144,7 +237,18 @@ impl Body {
     ///
     /// Use it for downloads of a known size so clients can show progress. A
     /// stream that then yields a different number of bytes fails the response.
-    /// Buffered bodies already know their length, so this only affects streams.
+    /// Buffered bodies already know their length, so this only affects
+    /// bodies built with [`from_stream`](Self::from_stream).
+    ///
+    /// ```
+    /// use std::convert::Infallible;
+    ///
+    /// use futures_util::stream;
+    ///
+    /// let chunks = stream::iter([Ok::<_, Infallible>(vec![0u8; 512]), Ok(vec![0u8; 512])]);
+    /// let body = ruse::Body::from_stream(chunks).with_length(1024);
+    /// assert_eq!(body.size_hint().exact(), Some(1024));
+    /// ```
     #[must_use]
     pub fn with_length(mut self, length: u64) -> Self {
         if let Kind::Stream { length: slot, .. } = &mut self.0 {
@@ -163,6 +267,21 @@ impl Body {
     }
 
     /// The next chunk of data, skipping trailers. `None` once the body ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the underlying body or stream fails, or when a
+    /// streamed payload exceeds its
+    /// [`Payload::max_size`](crate::Payload::max_size).
+    ///
+    /// ```
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let mut body = ruse::Body::from("hello");
+    /// assert_eq!(body.chunk().await.unwrap().unwrap(), "hello");
+    /// assert!(body.chunk().await.is_none());
+    /// # }
+    /// ```
     pub async fn chunk(&mut self) -> Option<Result<Bytes, BoxError>> {
         poll_fn(|cx| Pin::new(&mut *self).poll_data(cx)).await
     }
@@ -170,6 +289,21 @@ impl Body {
     /// Reads the whole body into one buffer.
     ///
     /// A body that is already a single buffer is returned without copying.
+    /// There is no limit beyond the payload's own
+    /// [`max_size`](crate::Payload::max_size), if it set one, so prefer
+    /// [`chunk`](Self::chunk) for a body that may be large.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error a chunk fails with; see [`chunk`](Self::chunk).
+    ///
+    /// ```
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let body = ruse::Body::from(vec![1u8, 2, 3]);
+    /// assert_eq!(body.collect().await.unwrap(), [1u8, 2, 3].as_slice());
+    /// # }
+    /// ```
     pub async fn collect(self) -> Result<Bytes, BoxError> {
         self.collect_limited(None)
             .await

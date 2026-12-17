@@ -38,8 +38,16 @@ futures-sink.workspace = true
 futures-util.workspace = true
 serde = { workspace = true, features = ["derive"] }
 specta = { workspace = true, features = ["derive"] }
-tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 trybuild.workspace = true
+# Path-only, so they're stripped on publish: the crate docs show a complete
+# application served by `ruse-hyper` and documented by `ruse-openapi`.
+ruse-hyper = { path = "../ruse-hyper" }
+ruse-openapi = { path = "../ruse-openapi", features = ["scalar-cdn"] }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true

@@ -24,13 +24,26 @@ const DECODE_ERROR_COMPONENT: &str = "DecodeError";
 /// The component `ruse::multipart::File` registers.
 const FILE_COMPONENT: &str = "File";
 
-/// The document's `info.title` and `info.version`.
+/// The document's `info.title` and `info.version`, passed to [`generate`].
 ///
 /// These are the only fields taken from [`Info`]. A router's
 /// [`OpenAPI::Description`](crate::OpenAPI::Description),
 /// [`OpenAPI::Summary`](crate::OpenAPI::Summary) and
 /// [`OpenAPI::License`](crate::OpenAPI::License) annotations fill the rest of
-/// `info`, so there is only one way to set each field.
+/// `info`, so there is only one way to set each field. Other `info` fields,
+/// such as `contact` or `termsOfService`, are added with
+/// [`OpenAPI::Override`](crate::OpenAPI::Override) or
+/// [`OpenAPI::Transform`](crate::OpenAPI::Transform) on the router.
+///
+/// `version` is the version of *your* API, not of `OpenAPI`; the document
+/// is always `OpenAPI` 3.1.0.
+///
+/// ```
+/// use ruse_openapi::Info;
+///
+/// let info = Info::new("Users API", env!("CARGO_PKG_VERSION"));
+/// assert_eq!(info.title(), "Users API");
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
     title: String,
@@ -38,7 +51,8 @@ pub struct Info {
 }
 
 impl Info {
-    /// Creates the `info` object of the document.
+    /// Creates the `info` object of the document from a title and the API's
+    /// version.
     pub fn new(title: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
             title: title.into(),
@@ -46,18 +60,23 @@ impl Info {
         }
     }
 
-    /// The API's title.
+    /// Returns the API's title.
     pub fn title(&self) -> &str {
         &self.title
     }
 
-    /// The API's version.
+    /// Returns the API's version.
     pub fn version(&self) -> &str {
         &self.version
     }
 }
 
 /// Validates `router` and documents it as `OpenAPI` 3.1.
+///
+/// Call it once at startup, or in a test or build step that writes the
+/// document to a file, then serve the result with
+/// [`json_endpoint`](crate::json_endpoint). See the
+/// [crate documentation](crate) for a walkthrough.
 ///
 /// Every status, header, content type and schema comes from the endpoint
 /// definitions, so the document cannot drift from what the router serves.
@@ -83,11 +102,53 @@ impl Info {
 /// direction is used, that component keeps the type's name. This is the naming
 /// `specta-serde` produces for a split type.
 ///
+/// Every security scheme used by a documented endpoint's middleware becomes
+/// a `components.securitySchemes` entry, and the endpoint's operation lists
+/// the requirement.
+///
 /// # Errors
 ///
-/// Fails if the router is invalid, if two types want the same component name,
-/// if two endpoints document the same operation, if the license is invalid, or
-/// if a type cannot be represented as JSON Schema.
+/// Returns an [`Error`] if the router is invalid, if two types want the same
+/// component name, if two endpoints document the same operation, if two
+/// security schemes share a name, if the license or an `Override` is invalid,
+/// or if a type cannot be represented as JSON Schema.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Json, Responses, Router, response};
+/// use ruse_openapi::Info;
+///
+/// #[derive(serde::Deserialize, specta::Type)]
+/// struct CreateUser {
+///     /// The user's display name.
+///     name: String,
+/// }
+///
+/// #[derive(serde::Serialize, specta::Type)]
+/// struct User {
+///     id: u32,
+///     name: String,
+/// }
+///
+/// const CREATE_USER: Endpoint<Json<CreateUser>, response::Created<User>> =
+///     Endpoint::post("createUser", "/users");
+///
+/// let router = Router::new().with(CREATE_USER.handle(|req| async move {
+///     Ok(Responses::new(User { id: 1, name: req.payload.name }))
+/// }));
+///
+/// let spec = ruse_openapi::generate(&router, Info::new("Users", "1.0.0"))?;
+/// let operation = &spec.as_value()["paths"]["/users"]["post"];
+/// assert_eq!(
+///     operation["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+///     "#/components/schemas/CreateUser",
+/// );
+/// assert!(operation["responses"]["201"].is_object());
+/// // A request that does not decode gets a documented `400`.
+/// assert!(operation["responses"]["400"].is_object());
+/// # Ok::<(), ruse_openapi::Error>(())
+/// ```
 pub fn generate(router: &Router, info: Info) -> Result<Spec, Error> {
     let Info { title, version } = info;
     router.validate()?;

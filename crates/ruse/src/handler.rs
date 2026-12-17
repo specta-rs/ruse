@@ -41,6 +41,55 @@ pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>
 /// `P` lists the values the endpoint's middleware provide, read from
 /// [`provided`](Self::provided). It comes from the endpoint's type through
 /// [`RequestOf`](crate::RequestOf); an endpoint without middleware has none.
+///
+/// A closure handler never names this type: it takes it from the endpoint.
+/// A named handler function writes [`RequestOf<Api>`](crate::RequestOf), or
+/// `Request<In>` for an endpoint without middleware.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Headers, Json, Path, Query, Responses, Router, response};
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct UserPath {
+///     id: u32,
+/// }
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct NotifyQuery {
+///     dry_run: Option<bool>,
+/// }
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct TraceHeaders {
+///     #[serde(rename = "x-request-id")]
+///     request_id: Option<String>,
+/// }
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct Message {
+///     text: String,
+/// }
+///
+/// const NOTIFY_USER: Endpoint<
+///     (Path<UserPath>, Query<NotifyQuery>, Headers<TraceHeaders>, Json<Message>),
+///     response::Accepted,
+/// > = Endpoint::post("notifyUser", "/users/:id/notify");
+///
+/// let notify_user = NOTIFY_USER.handle(|req| async move {
+///     // Anything the typed parts don't cover is still available.
+///     let _user_agent = req.raw().headers.get("user-agent");
+///
+///     let id: u32 = req.path.id;
+///     let dry_run: bool = req.query.dry_run.unwrap_or(false);
+///     let request_id: Option<&str> = req.headers.request_id.as_deref();
+///     let text: String = req.payload.text;
+///     # let _ = (id, dry_run, request_id, text);
+///     Ok(Responses::new(()))
+/// });
+/// # Router::new().with(notify_user).validate().unwrap();
+/// ```
 pub struct Request<In: InputType, P = Nil> {
     /// The decoded path parameters.
     pub path: In::Path,
@@ -64,7 +113,10 @@ impl<In: InputType, P> Request<In, P> {
     /// and extensions.
     ///
     /// This is the escape hatch for anything the typed parts don't describe,
-    /// such as a header the endpoint doesn't declare.
+    /// such as a header the endpoint doesn't declare or an extension an
+    /// adapter inserted. The body isn't here: it's already been decoded into
+    /// [`payload`](Self::payload), or use [`Raw`](crate::Raw) to receive it
+    /// undecoded.
     pub fn raw(&self) -> &http::request::Parts {
         &self.raw
     }
@@ -73,7 +125,32 @@ impl<In: InputType, P> Request<In, P> {
     ///
     /// Cookies aren't an input part. This reads the `Cookie` headers, unquotes
     /// a quoted value and percent-decodes it, so a value set with
-    /// [`Cookie`](crate::Cookie) round-trips.
+    /// [`Cookie`](crate::Cookie) round-trips. When the same name is sent
+    /// more than once, the first value is returned.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Body, Endpoint, Responses, Router, StatusCode, response};
+    ///
+    /// const THEME: Endpoint<(), response::Ok<String>> = Endpoint::get("theme", "/theme");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(THEME.handle(|req| async move {
+    ///     let theme = req.cookie("theme").unwrap_or("light").to_owned();
+    ///     Ok(Responses::new(theme))
+    /// }));
+    ///
+    /// let request = http::Request::get("/theme")
+    ///     .header("cookie", "session=abc; theme=dark")
+    ///     .body(Body::empty())
+    ///     .unwrap();
+    /// let response = router.handle(request).await;
+    /// assert_eq!(response.status(), StatusCode::OK);
+    /// assert_eq!(response.into_body().collect().await.unwrap(), "\"dark\"");
+    /// # }
+    /// ```
     pub fn cookie(&self, name: &str) -> Option<&str> {
         cookie::find(&self.cookies, name)
     }
@@ -87,9 +164,43 @@ impl<In: InputType, P> fmt::Debug for Request<In, P> {
 
 /// An endpoint with its handler attached and its types erased.
 ///
-/// This is what [`Endpoint::handle`](crate::Endpoint::handle) returns and what
-/// [`Router::with`](crate::Router::with) accepts. The runtime metadata stays
-/// available for validation, routing and `OpenAPI` generation.
+/// This is what [`Endpoint::handle`](crate::Endpoint::handle) returns for an
+/// endpoint without a group and what [`Router::with`](crate::Router::with)
+/// accepts. A grouped endpoint is wrapped in a [`Handled<G>`](crate::Handled)
+/// instead, which only [`Group::with`](crate::Group::with) accepts; inside
+/// the router it is an `ErasedEndpoint` too.
+///
+/// The runtime metadata stays available for validation, routing and
+/// `OpenAPI` generation: [`Router::endpoints`](crate::Router::endpoints)
+/// lists them, which is what [`ruse-openapi`](https://docs.rs/ruse-openapi)
+/// and [`ServerLayer`](crate::ServerLayer)s read. The getters return the
+/// endpoint as the router serves it, so they reflect group, `nest` and
+/// `merge` once the endpoint is in a router.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Method, Path, Responses, Router, response};
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct UserPath {
+///     id: u32,
+/// }
+///
+/// const DELETE_USER: Endpoint<Path<UserPath>> = Endpoint::delete("deleteUser", "/users/:id");
+///
+/// let router = Router::new().nest(
+///     "/v1",
+///     Router::new().with(DELETE_USER.handle(|_req| async { Ok(Responses::empty()) })),
+/// );
+///
+/// let endpoint = &router.endpoints()[0];
+/// assert_eq!(endpoint.method(), Method::Delete);
+/// assert_eq!(endpoint.operation_id(), "deleteUser");
+/// assert_eq!(endpoint.path(), "/v1/users/:id");
+/// assert_eq!(endpoint.endpoint_path(), "/users/:id");
+/// assert_eq!(endpoint.path_params().collect::<Vec<_>>(), ["id"]);
+/// ```
 pub struct ErasedEndpoint {
     method: Method,
     id: &'static str,
@@ -186,16 +297,24 @@ impl ErasedEndpoint {
 
     /// The endpoint's full route pattern, including every prefix.
     ///
-    /// It has `:name` path parameters.
+    /// It has `:name` path parameters. This is what the router matches
+    /// requests against: the endpoint's path behind its own
+    /// [`prefix`](crate::Endpoint::prefix), its group's
+    /// [`PREFIX`](crate::GroupDef::PREFIX) and every
+    /// [`nest`](crate::Router::nest) prefix, outermost first.
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// The endpoint's own path, before group, `nest` or `merge` prefixes.
+    /// The endpoint's path as its type defines it, before `nest` prefixes.
     ///
-    /// This is the path written on the endpoint, including its
-    /// [`Endpoint::prefix`](crate::Endpoint::prefix), and it's what the
-    /// client and [`Routes`](crate::client::Routes) identify an endpoint by.
+    /// This is the path written on the endpoint with its
+    /// [`Endpoint::prefix`](crate::Endpoint::prefix) and its group's
+    /// [`GroupDef::PREFIX`](crate::GroupDef::PREFIX), which the endpoint's
+    /// type determines. Routers that adopt the endpoint with
+    /// [`nest`](crate::Router::nest) only change [`path`](Self::path). It's
+    /// what the client and [`Routes`](crate::client::Routes) identify an
+    /// endpoint by.
     pub fn endpoint_path(&self) -> &str {
         &self.endpoint_path
     }
@@ -211,6 +330,9 @@ impl ErasedEndpoint {
     }
 
     /// The group this endpoint belongs to, if any.
+    ///
+    /// It's set when the endpoint's [`Group`](crate::Group) is added to a
+    /// router, so it's `None` for an ungrouped endpoint.
     pub fn group(&self) -> Option<&GroupInfo> {
         self.group.as_deref()
     }
@@ -250,22 +372,32 @@ impl ErasedEndpoint {
         outer.chain(group).chain(std::iter::once(self.annotations))
     }
 
-    /// The request parts' runtime metadata.
+    /// The request parts' runtime metadata: the path, query and header
+    /// schemas and the payload's media types and limits.
     pub fn input(&self) -> InputMeta {
         self.handler.input()
     }
 
-    /// The declared success responses.
+    /// The declared success responses, in declaration order.
     pub fn responses(&self) -> &[ResponseMeta] {
         self.handler.responses()
     }
 
-    /// The declared errors.
+    /// The declared errors: the endpoint's own, then its middleware's,
+    /// outermost first.
+    ///
+    /// A router's or group's [`on_decode_error`](crate::Router::on_decode_error)
+    /// replacement isn't added here; the endpoint declares it itself.
     pub fn errors(&self) -> &[ResponseMeta] {
         self.handler.errors()
     }
 
-    /// The endpoint's annotations.
+    /// The endpoint's own annotations, attached with
+    /// [`Endpoint::annotate`](crate::Endpoint::annotate).
+    ///
+    /// Group and router defaults aren't included; use
+    /// [`annotation`](Self::annotation) or
+    /// [`annotation_scopes`](Self::annotation_scopes) to resolve them.
     pub fn annotations(&self) -> Annotations {
         self.annotations
     }
@@ -408,6 +540,9 @@ impl ErasedEndpoint {
 
     /// The OAuth scopes required by this endpoint's middleware, outermost
     /// first.
+    ///
+    /// They come from each middleware's
+    /// [`SCOPES`](crate::Middleware::SCOPES).
     pub fn scopes(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.middleware
             .iter()
@@ -436,6 +571,11 @@ impl ErasedEndpoint {
     }
 
     /// The names of the endpoint's middleware, outermost first.
+    ///
+    /// The API's middleware come first, then the group's, then the
+    /// endpoint's own. Each name is the declaration's
+    /// [`type_name`](std::any::type_name), so it's meant for diagnostics
+    /// rather than matching.
     pub fn middleware(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.middleware.iter().map(|slot| slot.name)
     }

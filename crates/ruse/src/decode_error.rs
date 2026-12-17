@@ -10,6 +10,11 @@
 //! Only the `400` decode failures are replaced. `413` (payload too large)
 //! and `415` (unsupported media type) are decided before the request is
 //! decoded and stay as they are.
+//!
+//! The replacement must be declared in the `Err` of every endpoint it applies
+//! to, so a client recognises it as an ordinary declared error; router
+//! validation rejects an endpoint that doesn't
+//! ([`UndeclaredDecodeError`](crate::ValidationErrorKind::UndeclaredDecodeError)).
 
 use http::{HeaderValue, Response as HttpResponse, StatusCode, header};
 use serde::Serialize;
@@ -27,11 +32,71 @@ use crate::{
 /// or [`Router::on_decode_error`](crate::Router::on_decode_error). The type
 /// `T` is converted from the [`DecodeError`] and encoded as JSON with its
 /// own [`HttpStatus`] status. A `204` or `304` status is sent with no body and
-/// no content type.
+/// no content type. Only the `400` decode failures are replaced; `413` and
+/// `415` are decided before decoding and stay as they are.
 ///
-/// The metadata is available for exporters such as `ruse-openapi` through
+/// Every endpoint the replacement applies to must declare it in its `Err`,
+/// such as `response::Of<ValidationError>`, so a client recognises it as an
+/// ordinary declared error. Router validation otherwise fails with
+/// [`UndeclaredDecodeError`](crate::ValidationErrorKind::UndeclaredDecodeError).
+///
+/// The metadata is available for exporters such as
+/// [`ruse-openapi`](https://docs.rs/ruse-openapi) through
 /// [`DecodeErrorResponse::status`], [`DecodeErrorResponse::body`] and
-/// [`DecodeErrorResponse::has_body`].
+/// [`DecodeErrorResponse::has_body`]. Read the one that applies to an
+/// endpoint with [`Router::on_decode_error_for`](crate::Router::on_decode_error_for)
+/// or [`ErasedEndpoint::on_decode_error`](crate::ErasedEndpoint::on_decode_error).
+///
+/// If `T` fails to serialize, the response is an empty `500`.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{DecodeError, DecodeLocation, Endpoint, HttpStatus, Path, Responses, Router, StatusCode, response};
+/// use serde::{Deserialize, Serialize};
+/// use specta::Type;
+///
+/// #[derive(Deserialize, Type)]
+/// struct UserPath { id: u32 }
+///
+/// #[derive(Deserialize, Serialize, Type)]
+/// struct User { id: u32 }
+///
+/// #[derive(Deserialize, Serialize, Type)]
+/// struct ValidationError { message: String, location: DecodeLocation }
+///
+/// impl HttpStatus for ValidationError {
+///     const STATUS: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
+/// }
+///
+/// impl From<DecodeError> for ValidationError {
+///     fn from(error: DecodeError) -> Self {
+///         Self { message: error.message, location: error.location }
+///     }
+/// }
+///
+/// // The replacement is declared like any other error.
+/// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<ValidationError>> =
+///     Endpoint::get("getUser", "/users/:id");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new()
+///     .with(GET_USER.handle(|req| async move { Ok(Responses::new(User { id: req.path.id })) }))
+///     .on_decode_error::<ValidationError>();
+/// router.validate().unwrap();
+///
+/// let replacement = router.on_decode_error_for(&router.endpoints()[0]).unwrap();
+/// assert_eq!(replacement.status(), StatusCode::UNPROCESSABLE_ENTITY);
+/// assert!(replacement.has_body());
+///
+/// // `abc` isn't a `u32`, so the path fails to decode.
+/// let request = http::Request::get("/users/abc").body(ruse::Body::empty()).unwrap();
+/// let response = router.handle(request).await;
+/// assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+/// assert_eq!(response.headers()["content-type"], "application/json");
+/// # }
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct DecodeErrorResponse {
     status: StatusCode,
@@ -60,12 +125,14 @@ impl DecodeErrorResponse {
         }
     }
 
-    /// The status the replacement is sent with.
+    /// The status the replacement is sent with, from `T`'s
+    /// [`HttpStatus`] impl.
     pub const fn status(&self) -> StatusCode {
         self.status
     }
 
-    /// The replacement's body, which is always JSON.
+    /// The replacement's body metadata: `T`'s schema, always encoded as
+    /// JSON.
     pub const fn body(&self) -> BodyMeta {
         self.body
     }

@@ -24,16 +24,86 @@ use crate::{
 /// [`Group`]'s: [`middleware`](Api::middleware) supplies one, and only a
 /// complete `Api<A>` becomes a [`Router`].
 ///
-/// ```ignore
+/// The result is an ordinary router: annotate it, add layers, merge or nest
+/// it as usual. Only a group whose [`GroupDef::Api`] is `()` can be added
+/// with [`Router::group`](crate::Router::group); every other group comes
+/// through its `Api`, even when the API has no middleware.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{
+///     Api, ApiDef, Endpoint, Group, GroupDef, NoPayload, Provide, Responses, Router,
+///     client::Args, response,
+/// };
+///
+/// #[derive(Clone)]
+/// struct Config {
+///     region: &'static str,
+/// }
+///
+/// /// Every endpoint of the API can read the `Config`.
+/// struct MyApi;
+/// impl ApiDef for MyApi {
+///     type Middleware = (Provide<Config>,);
+///     type Policy = ();
+/// }
+///
+/// struct Status;
+/// impl GroupDef for Status {
+///     const ID: &'static str = "status";
+///     const TOP_LEVEL: bool = true;
+///     type Api = MyApi;
+///     type Middleware = ();
+/// }
+///
+/// const REGION: Endpoint<(), response::Ok<String>, (), Status> =
+///     Endpoint::get("region", "/region");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let status = Group::<Status>::new().with(REGION.handle(|req| async move {
+///     let config: &Config = req.provided.get();
+///     Ok(Responses::new(config.region.to_owned()))
+/// }));
+///
 /// let router: Router = Api::<MyApi>::new()
-///     .middleware(RequestIdLayer)
-///     .group(users)
-///     .group(admin)
+///     .state(Config { region: "eu-west" })
+///     .group(status)
 ///     .into_router();
+///
+/// let client = ruse::test::client(router);
+/// let region = REGION.call(&client, Args::new((), (), (), NoPayload)).await.unwrap();
+/// assert_eq!(region.take::<String, _>().unwrap(), "eu-west");
+/// # }
 /// ```
 ///
-/// The result is an ordinary router: annotate it, add layers, merge or nest
-/// it as usual.
+/// # Compile errors
+///
+/// A group of an API can't be added to a router directly, because that
+/// would skip the API's middleware; add it with [`Api::group`]:
+///
+/// ```compile_fail
+/// use ruse::{ApiDef, Group, GroupDef, Provide, Router};
+///
+/// #[derive(Clone)]
+/// struct Config;
+///
+/// struct MyApi;
+/// impl ApiDef for MyApi {
+///     type Middleware = (Provide<Config>,);
+///     type Policy = ();
+/// }
+///
+/// struct Status;
+/// impl GroupDef for Status {
+///     const ID: &'static str = "status";
+///     type Api = MyApi;
+///     type Middleware = ();
+/// }
+///
+/// let router = Router::new().group(Group::<Status>::new());
+/// ```
 pub struct Api<A, Missing = Nil> {
     layers: Vec<Supplied>,
     groups: Vec<(GroupInfo, Vec<ErasedEndpoint>)>,
@@ -42,6 +112,11 @@ pub struct Api<A, Missing = Nil> {
 
 impl<A: ApiDef> Api<A> {
     /// Creates an API with no groups and no layers supplied yet.
+    ///
+    /// The returned API's `Missing` parameter lists every middleware in
+    /// [`ApiDef::Middleware`]; supply each one with
+    /// [`middleware`](Api::middleware) or [`state`](Api::state) before
+    /// calling [`into_router`](Api::into_router).
     #[allow(clippy::new_ret_no_self)]
     pub fn new() -> Api<A, <A::Middleware as TypeList>::List> {
         Api {
@@ -54,6 +129,9 @@ impl<A: ApiDef> Api<A> {
 
 impl<A: ApiDef, Missing: Complete> Api<A, Missing> {
     /// The router serving every group, with the API's layers supplied.
+    ///
+    /// Groups keep the order they were added in. It's only available once
+    /// every API middleware has a layer; `Router::from(api)` does the same.
     pub fn into_router(self) -> Router {
         let mut router = Router::new();
         for (info, mut endpoints) in self.groups {
@@ -68,6 +146,10 @@ impl<A: ApiDef, Missing: Complete> Api<A, Missing> {
 
 impl<A: ApiDef, Missing> Api<A, Missing> {
     /// Supplies the layer for one of the API's middleware.
+    ///
+    /// Works like [`Group::middleware`]: `L` must implement a middleware
+    /// the API declares and hasn't been given a layer yet. The API's
+    /// middleware run outside every group's.
     #[must_use]
     pub fn middleware<L, I>(mut self, layer: L) -> Api<A, Missing::Rest>
     where
@@ -94,6 +176,10 @@ impl<A: ApiDef, Missing> Api<A, Missing> {
     }
 
     /// Adds a complete group of this API.
+    ///
+    /// The group's [`GroupDef::Api`] must be `A`, and every one of the
+    /// group's own middleware must have its layer. Groups can be added
+    /// before or after the API's layers are supplied.
     #[must_use]
     pub fn group<G, GroupMissing>(mut self, group: Group<G, GroupMissing>) -> Self
     where

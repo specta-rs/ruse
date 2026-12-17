@@ -13,11 +13,41 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::{IntoListener, ws};
 
 /// A failure from [`serve`].
+///
+/// [`serve`] only returns when it can no longer accept connections, so every
+/// variant means the server has stopped. It implements
+/// [`std::error::Error`], with the underlying error as its
+/// [`source`](std::error::Error::source).
+///
+/// ```
+/// use ruse::{Endpoint, Request, Responses, Router};
+/// use ruse_hyper::ServeError;
+///
+/// async fn ok(_req: Request<()>) -> ruse::Result<Responses<()>> {
+///     Ok(Responses::empty())
+/// }
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// // Two endpoints on the same route fail validation before anything is bound.
+/// let router = Router::new()
+///     .with(Endpoint::<()>::get("first", "/same").handle(ok))
+///     .with(Endpoint::<()>::get("second", "/same").handle(ok));
+///
+/// let error = ruse_hyper::serve("127.0.0.1:0", router).await.unwrap_err();
+/// assert!(matches!(error, ServeError::Validation(_)));
+/// # }
+/// ```
 #[derive(Debug)]
 pub enum ServeError {
-    /// The router did not pass validation, so it was never served.
+    /// The router did not pass [`Router::validate`], so it was never served.
+    ///
+    /// No socket was opened.
     Validation(ValidationError),
-    /// The listener could not be bound or a connection could not be accepted.
+    /// The listener could not be bound, or accepting a connection failed.
+    ///
+    /// An accept failure stops the whole server, not only the one
+    /// connection.
     Io(io::Error),
 }
 
@@ -53,9 +83,15 @@ impl From<io::Error> for ServeError {
 
 /// Validates `router` and serves it on `listener`.
 ///
-/// The router is validated before the listener is bound, so an invalid router
-/// fails without opening a socket. Each connection is served by its own Tokio
-/// task.
+/// The router is checked with [`Router::validate`] before the listener is
+/// bound, so an invalid router fails without opening a socket. Each accepted
+/// connection is then served by its own Tokio task over HTTP/1.1; see the
+/// [crate documentation](crate) for streaming, `WebSocket`s, the
+/// [`Timer`] and [`Spawner`] every request receives, and shutdown.
+///
+/// Call it from inside a Tokio runtime with the time driver enabled. The
+/// returned future runs until the server fails; drop it to stop accepting
+/// connections.
 ///
 /// ```no_run
 /// # use ruse::Router;
@@ -63,6 +99,13 @@ impl From<io::Error> for ServeError {
 /// ruse_hyper::serve("0.0.0.0:3000", router).await.unwrap();
 /// # }
 /// ```
+///
+/// # Errors
+///
+/// Returns [`ServeError::Validation`] when the router is invalid,
+/// and [`ServeError::Io`] when the listener cannot be bound or accepting a
+/// connection fails. Errors on an individual connection are not reported;
+/// that connection is closed and the server keeps running.
 pub async fn serve<L>(listener: L, router: Router) -> Result<(), ServeError>
 where
     L: IntoListener,

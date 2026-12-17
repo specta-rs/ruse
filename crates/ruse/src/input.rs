@@ -14,6 +14,39 @@ use crate::{
 };
 
 /// The runtime metadata of an endpoint's four input parts.
+///
+/// [`ErasedEndpoint::input`](crate::ErasedEndpoint::input) returns it.
+/// Exporters such as [`ruse-openapi`](https://docs.rs/ruse-openapi) read it
+/// to document the path, query, headers and payload without knowing the
+/// endpoint's types. A part the endpoint doesn't declare is `None`.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Json, Path, Responses, response};
+///
+/// #[derive(serde::Deserialize, specta::Type)]
+/// struct UserPath {
+///     id: u32,
+/// }
+///
+/// #[derive(serde::Deserialize, specta::Type)]
+/// struct UpdateUser {
+///     name: String,
+/// }
+///
+/// const UPDATE_USER: Endpoint<(Path<UserPath>, Json<UpdateUser>), response::NoContent> =
+///     Endpoint::put("updateUser", "/users/:id");
+///
+/// let endpoint = UPDATE_USER.handle(|_req| async { Ok(Responses::new(())) });
+/// let input = endpoint.input();
+/// assert!(input.path().is_some());
+/// assert!(input.query().is_none());
+/// assert!(input.headers().is_none());
+/// let payload = input.payload().unwrap();
+/// assert_eq!(payload.body().media().next().unwrap().content_type(), "application/json");
+/// assert!(!input.raw());
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct InputMeta {
     pub(crate) path: Option<Schema>,
@@ -24,27 +57,35 @@ pub struct InputMeta {
 }
 
 impl InputMeta {
-    /// The path parameters, if the endpoint declares them.
+    /// The schema of the path parameters, if the endpoint declares
+    /// [`Path`](crate::Path).
     pub const fn path(self) -> Option<Schema> {
         self.path
     }
 
-    /// The query parameters, if the endpoint declares them.
+    /// The schema of the query parameters, if the endpoint declares
+    /// [`Query`](crate::Query).
     pub const fn query(self) -> Option<Schema> {
         self.query
     }
 
-    /// The typed headers, if the endpoint declares them.
+    /// The schema of the typed headers, if the endpoint declares
+    /// [`Headers`](crate::Headers).
     pub const fn headers(self) -> Option<Schema> {
         self.headers
     }
 
-    /// The payload, if the endpoint declares one.
+    /// The payload's metadata, if the endpoint declares one.
+    ///
+    /// `None` for an endpoint whose payload is [`NoPayload`].
     pub const fn payload(self) -> Option<PayloadMeta> {
         self.payload
     }
 
     /// Whether the payload is a [`Raw`] one, handed to the handler undecoded.
+    ///
+    /// [`payload`](Self::payload) still describes the declared payload, so
+    /// documentation is unchanged; only the server skips decoding.
     pub const fn raw(self) -> bool {
         self.raw
     }
@@ -54,7 +95,39 @@ impl InputMeta {
 ///
 /// This is the payload of an input without one, and what the handler
 /// receives in [`Request::payload`](crate::Request) for such an endpoint. The
-/// request body is never read.
+/// request body is never read, and the request's `Content-Type` is never
+/// checked.
+///
+/// It is never written in an endpoint's type: leave the payload out of the
+/// input instead. A client call passes it as the payload argument of
+/// [`Args::new`](crate::client::Args::new).
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, NoPayload, Path, Responses, Router, client::Args, response};
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct UserPath {
+///     id: u32,
+/// }
+///
+/// const GET_USER_NAME: Endpoint<Path<UserPath>, response::Ok<String>> =
+///     Endpoint::get("getUserName", "/users/:id/name");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new().with(GET_USER_NAME.handle(|req| async move {
+///     let NoPayload = req.payload;
+///     Ok(Responses::new(format!("user {}", req.path.id)))
+/// }));
+///
+/// let client = ruse::test::client(router);
+/// let args = Args::new(UserPath { id: 7 }, (), (), NoPayload);
+/// let reply = GET_USER_NAME.call(&client, args).await.unwrap();
+/// assert_eq!(reply.take::<String, _>().unwrap(), "user 7");
+/// # }
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct NoPayload;
 
@@ -133,8 +206,12 @@ pub trait PayloadPart: Sized + 'static {
 
 /// A payload that can be one alternative of a [`OneOf`](crate::OneOf).
 ///
-/// Every payload type except [`NoPayload`] and `OneOf` itself. Users never
-/// implement it by hand.
+/// Every payload type except [`NoPayload`], [`Raw`] and `OneOf` itself:
+/// a plain `T`, [`Encoded`](crate::Encoded) bodies such as
+/// [`Json`](crate::Json) and [`Form`](crate::Form), [`Body`],
+/// [`Multipart`](crate::Multipart) and
+/// [`MultipartStream`](crate::MultipartStream). Users never implement it by
+/// hand.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be an alternative of a `OneOf` payload",
@@ -237,21 +314,50 @@ impl Alternative for Body {
 /// annotations still reach `OpenAPI` and the clients — but hands the body to
 /// the handler undecoded, as a streamable [`Body`] in
 /// [`Request::payload`](crate::Request). The `Content-Type` is never checked
-/// and no size limit is applied, so a JSON payload accepts any media type.
+/// and no size limit is applied, even one set with
+/// [`Payload::max_size`](crate::Payload::max_size), so the server never
+/// answers `415` or `413` for it. Enforce a limit while reading if you need
+/// one.
 ///
 /// Use it for a webhook whose body is verified from its signature, a proxy, or
-/// a body in a format Ruse doesn't know:
+/// a body in a format Ruse doesn't know. Path, query and headers are decoded
+/// as usual, and [`Request::raw`](crate::Request::raw) reaches the request's
+/// untyped headers.
 ///
-/// ```ignore
-/// type WebhookApi = Endpoint<Raw<Json<Event>>, response::Ok<()>>;
+/// # Examples
 ///
-/// async fn webhook(req: RequestOf<WebhookApi>) -> ReplyOf<WebhookApi> {
-///     let bytes = req.payload.collect().await?;
-///     ...
-/// }
 /// ```
+/// use ruse::{Body, Endpoint, Json, Raw, Responses, Router, Text, response};
 ///
-/// Path, query and headers are decoded as usual.
+/// #[derive(serde::Deserialize, specta::Type)]
+/// struct Webhook {
+///     event: String,
+/// }
+///
+/// const WEBHOOK: Endpoint<Raw<Json<Webhook>>, response::Ok<Text>> =
+///     Endpoint::post("webhook", "/webhooks/github");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new().with(WEBHOOK.handle(|req| async move {
+///     let signed = req.raw().headers.contains_key("x-hub-signature-256");
+///     let body: Body = req.payload;
+///     let bytes = body.collect().await.unwrap_or_default();
+///     // Verify the signature over `bytes` here, then decode them.
+///     Ok(Responses::new(format!("{} bytes, signed: {signed}", bytes.len())))
+/// }));
+///
+/// // Any content type is accepted; the body arrives as it was sent.
+/// let request = http::Request::post("/webhooks/github")
+///     .header("content-type", "text/plain")
+///     .header("x-hub-signature-256", "sha256=...")
+///     .body(Body::from(r#"{"event":"push"}"#))
+///     .unwrap();
+/// let response = router.handle(request).await;
+/// assert_eq!(response.status(), 200);
+/// assert_eq!(response.into_body().collect().await.unwrap(), "16 bytes, signed: true");
+/// # }
+/// ```
 pub struct Raw<P>(PhantomData<fn() -> P>);
 
 impl<P> std::fmt::Debug for Raw<P> {
@@ -341,8 +447,11 @@ crate::parts::payload_part!([P] Raw<P>);
 
 /// Exposes an input's part types and runtime metadata.
 ///
-/// This is how [`Request`](crate::Request) names the decoded values. Users
-/// never implement it by hand.
+/// This is how [`Request`](crate::Request) and
+/// [`Args`](crate::client::Args) name the decoded values: an undeclared
+/// path, query or headers part is `()` and an undeclared payload is
+/// [`NoPayload`]. It is implemented for everything that implements
+/// [`InputParts`](crate::InputParts). Users never implement it by hand.
 ///
 /// Path, query and header parts are decoded with serde, so a type that
 /// doesn't implement `Deserialize` fails to compile when the endpoint is

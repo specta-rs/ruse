@@ -2,6 +2,11 @@
 //!
 //! An endpoint's types live in its type parameters; this is the type-erased
 //! copy that validation, routing and exporters such as `ruse-openapi` read.
+//!
+//! Reach it from a handled endpoint: [`ErasedEndpoint::input`](crate::ErasedEndpoint::input)
+//! for the request parts and payload, and
+//! [`ErasedEndpoint::responses`](crate::ErasedEndpoint::responses) and
+//! [`errors`](crate::ErasedEndpoint::errors) for the declared responses.
 
 use std::{
     any::{Any, TypeId},
@@ -13,7 +18,30 @@ use specta::{Type, Types, datatype::DataType};
 
 use crate::{annotation::Annotations, payload::Limits, response::ResponseEncoder};
 
-/// A type's identity and `specta` definition.
+/// A type's identity and [`specta`](https://docs.rs/specta) definition.
+///
+/// Every declared part, body and header type is carried as one, so an
+/// exporter can build the type's schema without naming it.
+///
+/// # Examples
+///
+/// ```
+/// use std::any::TypeId;
+///
+/// use ruse::Schema;
+///
+/// #[derive(specta::Type)]
+/// struct User {
+///     id: u32,
+/// }
+///
+/// let schema = Schema::of::<User>();
+/// assert_eq!(schema.type_id(), TypeId::of::<User>());
+///
+/// let mut types = specta::Types::default();
+/// schema.register(&mut types);
+/// let _definition = schema.data_type(&mut types);
+/// ```
 #[derive(Clone, Copy)]
 pub struct Schema {
     type_id: TypeId,
@@ -37,6 +65,8 @@ impl Schema {
     }
 
     /// Builds the type's `specta` definition.
+    ///
+    /// Named types it refers to are added to `types`.
     pub fn data_type(self, types: &mut Types) -> DataType {
         (self.definition)(types)
     }
@@ -60,6 +90,11 @@ impl fmt::Debug for Schema {
 }
 
 /// How a media type's bytes relate to the body's schema.
+///
+/// Exporters use it to describe a body: a structured body is documented with
+/// its schema, a binary one as opaque bytes. It also picks text or binary
+/// frames for a [`WebSocket`](crate::ws::WebSocket) codec, and a binary
+/// payload without a declared content type accepts any `Content-Type`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
     /// The bytes encode a value of the schema, as JSON, XML or a form.
@@ -71,6 +106,18 @@ pub enum Format {
 }
 
 /// A content type a body is sent or accepted as.
+///
+/// A [`Codec`](crate::codec::Codec) declares one as its
+/// [`MEDIA_TYPE`](crate::codec::Codec::MEDIA_TYPE), and
+/// [`BodyMeta::media`] lists a body's.
+///
+/// ```
+/// use ruse::{Format, MediaType};
+///
+/// const CSV: MediaType = MediaType::new("text/csv; charset=utf-8", Format::Text);
+/// assert_eq!(CSV.content_type(), "text/csv; charset=utf-8");
+/// assert_eq!(CSV.format(), Format::Text);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MediaType {
     content_type: &'static str,
@@ -98,10 +145,13 @@ impl MediaType {
 }
 
 /// What a payload or response body is, beyond its media types.
+///
+/// New kinds may be added, so match it with a wildcard arm.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum BodyKind {
-    /// A value encoded with one of the body's media types.
+    /// A value encoded with one of the body's media types: a plain body,
+    /// [`Encoded`](crate::Encoded) and its aliases.
     Encoded,
     /// A stream of raw bytes, [`Body`](crate::Body).
     Stream,
@@ -111,8 +161,10 @@ pub enum BodyKind {
         /// The typed failure sent as the stream's last event, if any.
         failure: Option<Schema>,
     },
-    /// A `multipart/form-data` payload. The body's schema describes the
-    /// form's fields.
+    /// A `multipart/form-data` payload,
+    /// [`Multipart`](crate::Multipart) or
+    /// [`MultipartStream`](crate::MultipartStream). The body's schema
+    /// describes the form's fields.
     Multipart {
         /// Whether the handler reads the parts as they arrive.
         streamed: bool,
@@ -127,12 +179,38 @@ pub enum BodyKind {
 
 impl BodyKind {
     /// Whether the body is produced or consumed incrementally.
+    ///
+    /// True for everything except [`Encoded`](Self::Encoded) and a buffered
+    /// [`Multipart`](Self::Multipart).
     pub const fn is_streaming(self) -> bool {
         !matches!(self, Self::Encoded | Self::Multipart { streamed: false })
     }
 }
 
 /// The runtime metadata of a payload or response body.
+///
+/// Read it from [`PayloadMeta::body`] or [`ResponseMeta::body`].
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Accepts, BodyKind, Endpoint, Responses, codec, response};
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct User {
+///     id: u32,
+/// }
+///
+/// const GET_USER: Endpoint<(), response::Ok<Accepts<User, (codec::Json, codec::Form)>>> =
+///     Endpoint::get("getUser", "/me");
+///
+/// let endpoint = GET_USER.handle(|_req| async { Ok(Responses::new(User { id: 1 })) });
+/// let body = endpoint.responses()[0].body();
+/// assert!(matches!(body.kind(), BodyKind::Encoded));
+/// assert_eq!(body.value_type(), std::any::TypeId::of::<User>());
+/// let media: Vec<_> = body.media().map(|media| media.content_type()).collect();
+/// assert_eq!(media, ["application/json", "application/x-www-form-urlencoded"]);
+/// ```
 #[derive(Clone, Copy)]
 pub struct BodyMeta {
     value_type: TypeId,
@@ -178,7 +256,10 @@ impl BodyMeta {
 
     /// The media types the body is sent or accepted as, in preference order.
     ///
-    /// A content type set on the declaration replaces them all.
+    /// A content type set on the declaration, with
+    /// [`Payload::content_type`](crate::Payload::content_type) or
+    /// [`Response::content_type`](crate::Response::content_type), replaces
+    /// them all; [`codec_media`](Self::codec_media) still lists the codecs'.
     pub fn media(self) -> impl Iterator<Item = MediaType> {
         let format = self
             .media
@@ -240,6 +321,9 @@ impl fmt::Debug for BodyMeta {
 }
 
 /// Runtime metadata for a request payload.
+///
+/// [`InputMeta::payload`](crate::InputMeta::payload) returns it, with the
+/// options [`Payload`](crate::Payload) set on the endpoint.
 #[derive(Clone, Copy, Debug)]
 pub struct PayloadMeta {
     pub(crate) body: BodyMeta,
@@ -263,12 +347,13 @@ impl PayloadMeta {
         single.into_iter().chain(self.alternatives.iter().copied())
     }
 
-    /// The payload's annotations.
+    /// The payload's annotations, set with
+    /// [`Payload::annotate`](crate::Payload::annotate).
     pub const fn annotations(self) -> Annotations {
         self.annotations
     }
 
-    /// The payload's size limits.
+    /// The payload's size limits, set with [`Payload`](crate::Payload).
     pub const fn limits(self) -> Limits {
         self.limits
     }
@@ -322,6 +407,30 @@ impl fmt::Debug for StaticHeaders {
 }
 
 /// The runtime metadata of one declared response or error.
+///
+/// [`ErasedEndpoint::responses`](crate::ErasedEndpoint::responses) and
+/// [`ErasedEndpoint::errors`](crate::ErasedEndpoint::errors) return them in
+/// declaration order.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Response, Responses, Text, response};
+///
+/// const EXPORT: Endpoint<(), response::Ok<Text>> = Endpoint::get("export", "/export.csv")
+///     .responses(
+///         Response::new()
+///             .content_type("text/csv")
+///             .header("content-disposition", "attachment"),
+///     );
+///
+/// let endpoint = EXPORT.handle(|_req| async { Ok(Responses::new(String::new())) });
+/// let ok = endpoint.responses()[0];
+/// assert_eq!(ok.status(), 200);
+/// assert!(ok.has_body());
+/// assert_eq!(ok.body().media().next().unwrap().content_type(), "text/csv");
+/// assert_eq!(ok.static_headers().collect::<Vec<_>>(), [("content-disposition", "attachment")]);
+/// ```
 #[derive(Clone, Copy)]
 pub struct ResponseMeta {
     pub(crate) status: StatusCode,
@@ -346,12 +455,13 @@ impl ResponseMeta {
         self.status
     }
 
-    /// The response's typed headers, if it declares any.
+    /// The schema of the response's typed headers, if it declares any.
     pub const fn headers(self) -> Option<Schema> {
         self.headers
     }
 
-    /// The response's fixed headers, in declaration order.
+    /// The response's fixed headers, set with
+    /// [`Response::header`](crate::Response::header), in declaration order.
     pub fn static_headers(self) -> impl Iterator<Item = (&'static str, &'static str)> {
         self.static_headers.into_iter()
     }

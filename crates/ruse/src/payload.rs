@@ -3,12 +3,49 @@ use std::marker::PhantomData;
 use crate::annotation::{Annotation, Annotations};
 
 /// The buffered payload limit when a declaration doesn't set one: 2 MiB.
+///
+/// It applies to every payload that is read into memory before the handler
+/// runs: plain and [`Json`](crate::Json) bodies, [`Form`](crate::Form),
+/// [`Text`](crate::Text), [`Bytes`](crate::Bytes), `Xml`,
+/// [`Accepts`](crate::Accepts) and a buffered
+/// [`Multipart`](crate::Multipart). A larger request is answered with
+/// `413 Payload Too Large` and the handler never runs. Streamed payloads
+/// ([`Body`](crate::Body), [`MultipartStream`](crate::MultipartStream))
+/// and [`Raw`](crate::Raw) ones have no default limit.
+///
+/// Raise or lower it per endpoint with [`Payload::max_size`].
+///
+/// ```
+/// assert_eq!(ruse::DEFAULT_MAX_SIZE, 2 * 1024 * 1024);
+/// ```
 pub const DEFAULT_MAX_SIZE: u64 = 2 * 1024 * 1024;
 
 /// Size limits for a payload.
 ///
-/// Set them through [`Payload`]. A request that exceeds one is answered with
-/// `413 Payload Too Large`.
+/// Set them through [`Payload`] on [`Endpoint::payload`](crate::Endpoint::payload);
+/// read them back from [`PayloadMeta::limits`](crate::PayloadMeta::limits).
+/// A request that exceeds one is answered with `413 Payload Too Large`, or,
+/// for a streamed payload, fails while the handler reads it.
+///
+/// Every limit is `None` unless set. An unset [`max_size`](Self::max_size)
+/// still means [`DEFAULT_MAX_SIZE`] for a buffered payload; the
+/// `multipart` limits have no default.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Json, Payload, Responses, response};
+/// # #[derive(serde::Deserialize, specta::Type)]
+/// # struct CreateUser { name: String }
+///
+/// const CREATE_USER: Endpoint<Json<CreateUser>, response::Created> =
+///     Endpoint::post("createUser", "/users").payload(Payload::new().max_size(64 * 1024));
+///
+/// let endpoint = CREATE_USER.handle(|_req| async { Ok(Responses::new(())) });
+/// let limits = endpoint.input().payload().unwrap().limits();
+/// assert_eq!(limits.max_size(), Some(64 * 1024));
+/// assert_eq!(limits.max_parts(), None);
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(clippy::struct_field_names)]
 pub struct Limits {
@@ -20,6 +57,8 @@ pub struct Limits {
 
 impl Limits {
     /// No limits set; buffered payloads still get [`DEFAULT_MAX_SIZE`].
+    ///
+    /// This is also [`Limits::default`].
     pub const NONE: Self = Self {
         max_size: None,
         max_parts: None,
@@ -27,22 +66,25 @@ impl Limits {
         max_file_size: None,
     };
 
-    /// The whole body's limit, if one is set.
+    /// The whole body's limit in bytes, if one is set.
+    ///
+    /// `None` means [`DEFAULT_MAX_SIZE`] for a buffered payload and no
+    /// limit for a streamed one.
     pub const fn max_size(self) -> Option<u64> {
         self.max_size
     }
 
-    /// The most `multipart` parts, if a limit is set.
+    /// The most parts a `multipart` form may have, if a limit is set.
     pub const fn max_parts(self) -> Option<usize> {
         self.max_parts
     }
 
-    /// The largest `multipart` text field, if a limit is set.
+    /// The largest `multipart` text field in bytes, if a limit is set.
     pub const fn max_field_size(self) -> Option<u64> {
         self.max_field_size
     }
 
-    /// The largest `multipart` file, if a limit is set.
+    /// The largest `multipart` file in bytes, if a limit is set.
     pub const fn max_file_size(self) -> Option<u64> {
         self.max_file_size
     }
@@ -81,8 +123,56 @@ impl PayloadOptions {
 /// the endpoint. The handler receives the decoded value in
 /// [`Request::payload`](crate::Request).
 ///
-/// ```ignore
-/// .payload(Payload::new().max_size(100 * 1024 * 1024).max_parts(4))
+/// Every method is a `const fn`, so the options are part of the endpoint's
+/// `const` definition. An endpoint without a payload has nothing to
+/// annotate, and calling [`Endpoint::payload`](crate::Endpoint::payload) on
+/// it fails to compile.
+///
+/// # Examples
+///
+/// A request over a limit is answered with `413` before the handler runs:
+///
+/// ```
+/// use ruse::{Body, Endpoint, Payload, Responses, Router, Text, response};
+///
+/// const NOTE: Endpoint<Text, response::Ok<Text>> =
+///     Endpoint::post("note", "/notes").payload(Payload::new().max_size(8));
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new()
+///     .with(NOTE.handle(|req| async move { Ok(Responses::new(req.payload)) }));
+///
+/// let send = |text: &'static str| {
+///     let request = http::Request::post("/notes")
+///         .header("content-type", "text/plain")
+///         .body(Body::from(text))
+///         .unwrap();
+///     router.handle(request)
+/// };
+/// assert_eq!(send("short").await.status(), 200);
+/// assert_eq!(send("far too long").await.status(), 413);
+/// # }
+/// ```
+///
+/// A multipart upload usually sets several limits at once:
+///
+/// ```
+/// use ruse::{Endpoint, File, Multipart, Payload, response};
+///
+/// #[derive(serde::Deserialize, specta::Type)]
+/// struct Upload {
+///     title: String,
+///     attachments: Vec<File>,
+/// }
+///
+/// const UPLOAD: Endpoint<Multipart<Upload>, response::Created> =
+///     Endpoint::post("upload", "/uploads").payload(
+///         Payload::new()
+///             .max_size(100 * 1024 * 1024)
+///             .max_parts(4)
+///             .max_file_size(25 * 1024 * 1024),
+///     );
 /// ```
 pub struct Payload<B> {
     options: PayloadOptions,
@@ -90,7 +180,7 @@ pub struct Payload<B> {
 }
 
 impl<B> Payload<B> {
-    /// No annotations and the default limits.
+    /// No annotations, the codec's own content type and the default limits.
     pub const fn new() -> Self {
         Self {
             options: PayloadOptions::EMPTY,
@@ -99,6 +189,10 @@ impl<B> Payload<B> {
     }
 
     /// Attaches an annotation to the payload.
+    ///
+    /// Annotations are metadata for exporters such as
+    /// [`ruse-openapi`](https://docs.rs/ruse-openapi); they don't change how
+    /// the payload is decoded. See [`Annotation`].
     #[must_use]
     pub const fn annotate(mut self, annotation: Annotation) -> Self {
         self.options.annotations = self.options.annotations.push(annotation);
@@ -107,7 +201,36 @@ impl<B> Payload<B> {
 
     /// Accepts `content_type` instead of the codec's own.
     ///
-    /// A binary payload accepts any content type until one is set here.
+    /// The body is still decoded with the payload's codec; only the
+    /// `Content-Type` the request must carry (and the one documented and sent
+    /// by clients) changes. A request with another content type is answered
+    /// with `415 Unsupported Media Type`.
+    ///
+    /// A binary payload ([`Bytes`](crate::Bytes), [`Body`](crate::Body))
+    /// accepts any content type until one is set here.
+    ///
+    /// ```
+    /// use ruse::{Body, Bytes, Endpoint, Payload, Responses, Router, response};
+    ///
+    /// const SET_AVATAR: Endpoint<Bytes, response::NoContent> =
+    ///     Endpoint::put("setAvatar", "/avatar").payload(Payload::new().content_type("image/png"));
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router =
+    ///     Router::new().with(SET_AVATAR.handle(|_req| async { Ok(Responses::new(())) }));
+    ///
+    /// let send = |content_type: &'static str| {
+    ///     let request = http::Request::put("/avatar")
+    ///         .header("content-type", content_type)
+    ///         .body(Body::from(&b"\x89PNG"[..]))
+    ///         .unwrap();
+    ///     router.handle(request)
+    /// };
+    /// assert_eq!(send("image/png").await.status(), 204);
+    /// assert_eq!(send("image/jpeg").await.status(), 415);
+    /// # }
+    /// ```
     #[must_use]
     pub const fn content_type(mut self, content_type: &'static str) -> Self {
         self.options.content_type = Some(content_type);
@@ -116,9 +239,12 @@ impl<B> Payload<B> {
 
     /// Limits the whole request body to `bytes`.
     ///
-    /// Buffered payloads default to [`DEFAULT_MAX_SIZE`]. A streamed
-    /// payload has no limit unless one is set here, and fails mid-stream
-    /// when it's exceeded.
+    /// Buffered payloads default to [`DEFAULT_MAX_SIZE`] and are answered
+    /// with `413` when they exceed it. A streamed payload has no limit unless
+    /// one is set here, and fails mid-stream when it's exceeded: the next
+    /// [`Body::chunk`](crate::Body::chunk) or
+    /// [`Part::chunk`](crate::multipart::Part::chunk) returns an error. A
+    /// [`Raw`](crate::Raw) payload ignores it.
     #[must_use]
     pub const fn max_size(mut self, bytes: u64) -> Self {
         self.options.limits.max_size = Some(bytes);
@@ -126,20 +252,32 @@ impl<B> Payload<B> {
     }
 
     /// Limits a `multipart` payload to `parts` parts.
+    ///
+    /// Only [`Multipart`](crate::Multipart) and
+    /// [`MultipartStream`](crate::MultipartStream) read it. Exceeding it is
+    /// `413` for a buffered form, and a
+    /// [`MultipartError::TooLarge`](crate::multipart::MultipartError::TooLarge)
+    /// from [`Parts::next_part`](crate::multipart::Parts::next_part) for a
+    /// streamed one.
     #[must_use]
     pub const fn max_parts(mut self, parts: usize) -> Self {
         self.options.limits.max_parts = Some(parts);
         self
     }
 
-    /// Limits each `multipart` text field to `bytes`.
+    /// Limits each `multipart` text field (a part without a file name) to
+    /// `bytes`.
+    ///
+    /// Exceeding it behaves like [`max_parts`](Self::max_parts).
     #[must_use]
     pub const fn max_field_size(mut self, bytes: u64) -> Self {
         self.options.limits.max_field_size = Some(bytes);
         self
     }
 
-    /// Limits each `multipart` file to `bytes`.
+    /// Limits each `multipart` file (a part with a file name) to `bytes`.
+    ///
+    /// Exceeding it behaves like [`max_parts`](Self::max_parts).
     #[must_use]
     pub const fn max_file_size(mut self, bytes: u64) -> Self {
         self.options.limits.max_file_size = Some(bytes);

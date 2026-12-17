@@ -4,28 +4,69 @@
 //! such as `{"_tag":"NotFound"}`, with the matching status. Use it as an
 //! ordinary error body:
 //!
-//! ```ignore
+//! ```
+//! use ruse::{Endpoint, Errors, Path, ReplyOf, RequestOf, Responses, Router, errors, response};
+//! use ruse::client::{Args, ClientError};
+//! # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+//! # struct UserPath { id: u32 }
+//! # #[derive(Debug, serde::Deserialize, serde::Serialize, specta::Type)]
+//! # struct User { id: u32 }
+//!
 //! type GetUserApi = Endpoint<
 //!     Path<UserPath>,
 //!     response::Ok<User>,
-//!     response::Of<errors::NotFound>,
+//!     (response::Of<errors::NotFound>, response::Of<errors::Forbidden>),
 //! >;
 //!
 //! const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
-//!     .errors(errors::NotFound::no_content());
+//!     // The 404 has no body; the 403 is sent as `{"_tag":"Forbidden"}`.
+//!     .errors((errors::NotFound::no_content(), ruse::Response::new()));
 //!
 //! async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
-//!     Err(Errors::new(errors::NotFound))
+//!     match req.path.id {
+//!         0 => Err(Errors::new(errors::NotFound)),
+//!         1 => Err(Errors::new(errors::Forbidden)),
+//!         id => Ok(Responses::new(User { id })),
+//!     }
 //! }
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() {
+//! let client = ruse::test::client(Router::new().with(GET_USER.handle(get_user)));
+//! let args = Args::new(UserPath { id: 1 }, (), (), ruse::NoPayload);
+//! let Err(ClientError::Declared(error)) = GET_USER.call(&client, args).await else {
+//!     panic!("expected a declared error");
+//! };
+//! assert!(error.is::<errors::Forbidden, _>());
+//! # }
 //! ```
 //!
 //! [`NotFound::no_content()`] declares the error without a body, so the
 //! response is just the status.
 //!
+//! On the wire each type is a JSON object with one `_tag` field, matching
+//! Effect's tagged errors, and its JSON Schema is that exact object. Any other
+//! field is ignored when decoding:
+//!
+//! ```
+//! use ruse::errors;
+//!
+//! assert_eq!(serde_json::to_string(&errors::NotFound).unwrap(), r#"{"_tag":"NotFound"}"#);
+//! let error: errors::Conflict = serde_json::from_str(r#"{"_tag":"Conflict"}"#).unwrap();
+//! assert_eq!(error, errors::Conflict);
+//! assert!(serde_json::from_str::<errors::Conflict>(r#"{"_tag":"NotFound"}"#).is_err());
+//! ```
+//!
 //! The status aliases in [`ruse::response`](crate::response) have the same
 //! names (`response::NotFound`, `response::Unauthorized`, ..) but they name
 //! a status, not a body. The types here are bodies, used as
 //! `response::Of<errors::NotFound>` or passed to `Errors::new`.
+//!
+//! Every type converts from [`DecodeError`], so it can also replace the
+//! default `400` with
+//! [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error); the
+//! message is dropped. For an error with fields, define your own type with an
+//! [`HttpStatus`] impl.
 
 use std::fmt;
 

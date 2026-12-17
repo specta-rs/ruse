@@ -67,7 +67,36 @@ impl<T: Any + Send + Sync, const N: usize> List for [T; N] {
 /// what makes annotations extension-safe.
 ///
 /// Annotations are built with the `const fn` constructors and stored in an
-/// [`Annotations`] array.
+/// [`Annotations`] array. They're attached with `annotate` on
+/// [`Endpoint`](crate::Endpoint::annotate), [`Payload`](crate::Payload),
+/// [`Response`](crate::Response), [`Group`](crate::Group::annotate) and
+/// [`Router`](crate::Router::annotate), and read back from
+/// [`ErasedEndpoint::annotation`](crate::ErasedEndpoint::annotation) and
+/// the other getters. Ruse itself never interprets them.
+///
+/// A crate that defines annotations usually wraps the constructors in its
+/// own `const fn`s, as [`ruse-openapi`](https://docs.rs/ruse-openapi)'s
+/// `OpenAPI::Summary` does.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Annotation, Annotations};
+///
+/// /// The marker types are the keys. Keep them private to own the key.
+/// struct Owner;
+/// struct Internal;
+///
+/// const OWNER: Annotation = Annotation::str::<Owner>("platform-team");
+/// const INTERNAL: Annotation = Annotation::bool::<Internal>(true);
+///
+/// const ANNOTATIONS: Annotations = Annotations::EMPTY.push(OWNER).push(INTERNAL);
+///
+/// assert_eq!(ANNOTATIONS.get::<Owner>().and_then(Annotation::as_str), Some("platform-team"));
+/// assert_eq!(ANNOTATIONS.get::<Internal>().and_then(Annotation::as_bool), Some(true));
+/// // A value of another kind reads as `None`.
+/// assert_eq!(ANNOTATIONS.get::<Owner>().and_then(Annotation::as_bool), None);
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct Annotation {
     key: TypeId,
@@ -76,6 +105,8 @@ pub struct Annotation {
 
 impl Annotation {
     /// Creates a string annotation for the marker type `K`.
+    ///
+    /// Read it back with [`Annotation::as_str`].
     pub const fn str<K: 'static>(value: &'static str) -> Self {
         Self {
             key: TypeId::of::<K>(),
@@ -84,6 +115,8 @@ impl Annotation {
     }
 
     /// Creates a boolean annotation for the marker type `K`.
+    ///
+    /// Read it back with [`Annotation::as_bool`].
     pub const fn bool<K: 'static>(value: bool) -> Self {
         Self {
             key: TypeId::of::<K>(),
@@ -92,6 +125,16 @@ impl Annotation {
     }
 
     /// Creates a string-list annotation for the marker type `K`.
+    ///
+    /// Read it back with [`Annotation::as_strs`].
+    ///
+    /// ```
+    /// # use ruse::Annotation;
+    /// struct Tags;
+    ///
+    /// const TAGS: Annotation = Annotation::strs::<Tags>(&["users", "admin"]);
+    /// assert_eq!(TAGS.as_strs(), Some(&["users", "admin"][..]));
+    /// ```
     pub const fn strs<K: 'static>(value: &'static [&'static str]) -> Self {
         Self {
             key: TypeId::of::<K>(),
@@ -116,6 +159,8 @@ impl Annotation {
     /// const LICENSE: License = License { name: "MIT" };
     ///
     /// const ANNOTATION: Annotation = Annotation::value::<Marker, _>(&LICENSE);
+    ///
+    /// assert_eq!(ANNOTATION.as_value::<License>().map(|license| license.name), Some("MIT"));
     /// ```
     ///
     /// Read it back with [`Annotation::as_value`]. The concrete type is part of
@@ -145,6 +190,9 @@ impl Annotation {
     ///
     /// // A `const`, a `static`, or an inline array promoted at the call site.
     /// const ANNOTATION: Annotation = Annotation::list::<Marker, _, 2>(&SERVERS);
+    ///
+    /// let servers: Vec<&str> = ANNOTATION.as_list::<&str>().unwrap().copied().collect();
+    /// assert_eq!(servers, SERVERS);
     /// ```
     ///
     /// The element type is part of the annotation's contract, exactly like
@@ -164,7 +212,7 @@ impl Annotation {
     ///
     /// This is [`Annotation::value`]'s list form: a slice is unsized, so it
     /// cannot be read back through `Any`. Exporters use it to name types that
-    /// no endpoint mentions.
+    /// no endpoint mentions. Read it back with [`Annotation::as_schemas`].
     pub const fn schemas<K: 'static>(value: &'static [Schema]) -> Self {
         Self {
             key: TypeId::of::<K>(),
@@ -177,7 +225,23 @@ impl Annotation {
     ///
     /// Exporters use it for a function that rewrites part of their output.
     /// The function is called with the output owned by the reader, so it can
-    /// change it in place.
+    /// change it in place. Read it back with
+    /// [`Annotation::as_json_transform`].
+    ///
+    /// ```
+    /// # use ruse::Annotation;
+    /// struct Transform;
+    ///
+    /// fn add_vendor_field(value: &mut serde_json::Value) {
+    ///     value["x-vendor"] = "acme".into();
+    /// }
+    ///
+    /// const TRANSFORM: Annotation = Annotation::json_transform::<Transform>(add_vendor_field);
+    ///
+    /// let mut document = serde_json::json!({});
+    /// (TRANSFORM.as_json_transform().unwrap())(&mut document);
+    /// assert_eq!(document["x-vendor"], "acme");
+    /// ```
     pub const fn json_transform<K: 'static>(transform: fn(&mut serde_json::Value)) -> Self {
         Self {
             key: TypeId::of::<K>(),
@@ -185,7 +249,7 @@ impl Annotation {
         }
     }
 
-    /// The value if this is a string annotation.
+    /// The value if this is a [`Annotation::str`] annotation.
     pub const fn as_str(self) -> Option<&'static str> {
         match self.value {
             Value::Str(value) => Some(value),
@@ -198,7 +262,7 @@ impl Annotation {
         }
     }
 
-    /// The value if this is a boolean annotation.
+    /// The value if this is a [`Annotation::bool`] annotation.
     pub const fn as_bool(self) -> Option<bool> {
         match self.value {
             Value::Bool(value) => Some(value),
@@ -211,7 +275,7 @@ impl Annotation {
         }
     }
 
-    /// The value if this is a string-list annotation.
+    /// The value if this is a [`Annotation::strs`] annotation.
     pub const fn as_strs(self) -> Option<&'static [&'static str]> {
         match self.value {
             Value::Strs(value) => Some(value),
@@ -251,6 +315,8 @@ impl Annotation {
     }
 
     /// The value if this is a [`Annotation::value`] annotation of type `T`.
+    ///
+    /// `None` for another kind of annotation or another value type.
     pub fn as_value<T: Any>(self) -> Option<&'static T> {
         match self.value {
             Value::Other(value) => value.downcast_ref::<T>(),
@@ -290,6 +356,34 @@ impl Annotation {
 /// insertion order. Pushing beyond the fixed capacity of 16 panics, with a
 /// message naming the limit: at compile time for a `const` endpoint, and at
 /// runtime otherwise.
+///
+/// The fixed capacity keeps [`push`](Self::push) a `const fn`, which is
+/// what lets builders such as [`Endpoint::annotate`](crate::Endpoint::annotate)
+/// run in a `const`. Readers usually get a list from a getter such as
+/// [`ErasedEndpoint::annotations`](crate::ErasedEndpoint::annotations) or
+/// [`Router::annotations`](crate::Router::annotations).
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Annotation, Annotations};
+///
+/// struct Tag;
+/// struct Summary;
+///
+/// const ANNOTATIONS: Annotations = Annotations::EMPTY
+///     .push(Annotation::str::<Tag>("users"))
+///     .push(Annotation::str::<Summary>("Old"))
+///     .push(Annotation::str::<Tag>("admin"))
+///     .push(Annotation::str::<Summary>("New"));
+///
+/// // Single-valued: the last one wins.
+/// assert_eq!(ANNOTATIONS.get::<Summary>().and_then(Annotation::as_str), Some("New"));
+/// // List-valued: every one, in insertion order.
+/// let tags: Vec<_> = ANNOTATIONS.get_all::<Tag>().filter_map(Annotation::as_str).collect();
+/// assert_eq!(tags, ["users", "admin"]);
+/// assert_eq!(ANNOTATIONS.iter().count(), 4);
+/// ```
 #[derive(Clone, Copy)]
 pub struct Annotations {
     items: [Option<Annotation>; CAPACITY],
@@ -297,7 +391,7 @@ pub struct Annotations {
 }
 
 impl Annotations {
-    /// No annotations.
+    /// No annotations. The starting point for [`push`](Self::push).
     pub const EMPTY: Self = Self {
         items: [None; CAPACITY],
         len: 0,

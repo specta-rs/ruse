@@ -56,6 +56,9 @@ jobs:
       - run: cargo build --all-features
       - run: cargo test --all-features
       - run: cargo build --all --no-default-features
+      - run: cargo doc --workspace --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   publish:
     name: Publish to crates.io

@@ -30,17 +30,69 @@ where
     /// Calls the endpoint, decodes a declared response, and returns it.
     ///
     /// The arguments have the endpoint's input types, exactly as a handler
-    /// reads them. A declared error comes back as
-    /// [`ClientError::Declared`], and `.take::<T, _>()` reads it:
+    /// reads them; see [`Args`]. The request goes to the endpoint's path,
+    /// resolved through the client's [`Routes`](crate::client::Routes) when it
+    /// has them, under [`Client::base_url`], with the credentials the client
+    /// was [`authenticate`](Client::authenticate)d with.
     ///
-    /// ```ignore
-    /// match GET_USER.call(&client, Args::new(UserPath { id: 7 }, (), (), ruse::NoPayload)).await {
-    ///     Ok(responses) => { let user = responses.get().expect("a user"); }
-    ///     Err(ClientError::Declared(errors)) => {
-    ///         let not_found = errors.take::<ruse::errors::NotFound, _>();
-    ///     }
-    ///     Err(error) => eprintln!("{error}"),
+    /// A declared response comes back as [`Responses`]; read it with
+    /// `.get::<T, _>()`, `.is::<T, _>()` or `.take::<T, _>()`. A declared
+    /// error, including one a middleware in the endpoint's stack declares,
+    /// comes back as [`ClientError::Declared`] holding [`Errors`], which reads
+    /// the same way:
+    ///
+    /// ```
+    /// use ruse::{
+    ///     Endpoint, Errors, Path, ReplyOf, RequestOf, Responses, Router,
+    ///     client::{Args, ClientError},
+    ///     response,
+    /// };
+    /// use serde::{Deserialize, Serialize};
+    /// use specta::Type;
+    ///
+    /// #[derive(Deserialize, Serialize, Type)]
+    /// struct UserPath {
+    ///     id: u32,
     /// }
+    ///
+    /// #[derive(Deserialize, Serialize, Type)]
+    /// struct User {
+    ///     id: u32,
+    ///     name: String,
+    /// }
+    ///
+    /// #[derive(Deserialize, Serialize, Type)]
+    /// struct NoSuchUser {
+    ///     id: u32,
+    /// }
+    ///
+    /// type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::NotFound<NoSuchUser>>;
+    /// const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id");
+    ///
+    /// async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
+    ///     match req.path.id {
+    ///         1 => Ok(Responses::new(User { id: 1, name: "ferris".to_owned() })),
+    ///         id => Err(Errors::new(NoSuchUser { id })),
+    ///     }
+    /// }
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let client = ruse::test::client(Router::new().with(GET_USER.handle(get_user)));
+    ///
+    /// let responses = GET_USER
+    ///     .call(&client, Args::new(UserPath { id: 1 }, (), (), ruse::NoPayload))
+    ///     .await
+    ///     .unwrap();
+    /// assert_eq!(responses.get::<User, _>().unwrap().name, "ferris");
+    ///
+    /// match GET_USER.call(&client, Args::new(UserPath { id: 7 }, (), (), ruse::NoPayload)).await {
+    ///     Err(ClientError::Declared(errors)) => {
+    ///         assert_eq!(errors.take::<NoSuchUser, _>().unwrap().id, 7);
+    ///     }
+    ///     other => panic!("expected a 404, got {other:?}"),
+    /// }
+    /// # }
     /// ```
     ///
     /// A response whose body can't be decoded, such as a stream or a
@@ -58,6 +110,25 @@ where
     /// [`Client::max_response_size`] is [`ClientError::TooLarge`]. A
     /// streamed [`Body`] response is returned with the limit applied, so
     /// reading past it fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ClientError`]: [`Declared`](ClientError::Declared) for a
+    /// declared error, [`DecodeFailed`](ClientError::DecodeFailed) when the
+    /// server couldn't decode the request,
+    /// [`Unexpected`](ClientError::Unexpected) for an undeclared status,
+    /// [`TooLarge`](ClientError::TooLarge), [`Decode`](ClientError::Decode)
+    /// for a body that doesn't match its declaration, and
+    /// [`Transport`](ClientError::Transport), [`Encode`](ClientError::Encode)
+    /// or [`Route`](ClientError::Route) when the request couldn't be sent.
+    ///
+    /// # Compile errors
+    ///
+    /// The call doesn't compile when the client hasn't
+    /// [`authenticate`](Client::authenticate)d for a security middleware in
+    /// the endpoint's stack, when a response can't be decoded (use
+    /// [`call_raw`](Self::call_raw)), or when the payload has no client
+    /// encoder (`Multipart`, `MultipartStream` and `OneOf` payloads).
     pub async fn call<T: Transport, A, Idx>(
         &self,
         client: &Client<T, A>,
@@ -88,10 +159,31 @@ where
     /// This is [`call`](Self::call) plus the response's status, headers and
     /// extensions, for a header no declaration describes:
     ///
-    /// ```ignore
-    /// let (responses, parts) = GET_USER.call_with_raw(&client, args).await?;
-    /// let trace = parts.headers.get("x-trace-id");
     /// ```
+    /// use ruse::{Endpoint, Responses, Router, client::Args, response};
+    ///
+    /// const PING: Endpoint<(), response::Ok<String>> = Endpoint::get("ping", "/ping");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new()
+    ///     .with(PING.handle(|_req| async { Ok(Responses::new("pong".to_owned())) }));
+    /// let client = ruse::test::client(router);
+    ///
+    /// let (responses, parts) = PING
+    ///     .call_with_raw(&client, Args::new((), (), (), ruse::NoPayload))
+    ///     .await
+    ///     .unwrap();
+    /// assert_eq!(responses.take::<String, _>().unwrap(), "pong");
+    /// assert_eq!(parts.status, 200);
+    /// assert_eq!(parts.headers["content-type"], "application/json");
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The same as [`call`](Self::call); the raw parts are only returned with
+    /// a decoded response.
     pub async fn call_with_raw<T: Transport, A, Idx>(
         &self,
         client: &Client<T, A>,
@@ -126,6 +218,33 @@ where
     /// The response is returned untouched:
     /// [`Client::max_response_size`] isn't applied, so this is the escape
     /// hatch for a response larger than the client's limit.
+    /// [`Client::map_response`] still runs.
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Responses, Router, client::Args, response};
+    ///
+    /// const EXPORT: Endpoint<(), response::Ok<String>> = Endpoint::get("export", "/export");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new()
+    ///     .with(EXPORT.handle(|_req| async { Ok(Responses::new("a,b,c".to_owned())) }));
+    /// let client = ruse::test::client(router);
+    ///
+    /// let response = EXPORT
+    ///     .call_raw(&client, Args::new((), (), (), ruse::NoPayload))
+    ///     .await
+    ///     .unwrap();
+    /// assert_eq!(response.status(), 200);
+    /// let bytes = response.into_body().collect().await.unwrap();
+    /// assert_eq!(&bytes[..], br#""a,b,c""#);
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Only [`ClientError::Transport`], [`ClientError::Encode`] and
+    /// [`ClientError::Route`]; every response the server sends is `Ok`.
     pub async fn call_raw<T: Transport, A, Idx>(
         &self,
         client: &Client<T, A>,

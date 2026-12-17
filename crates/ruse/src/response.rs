@@ -1,28 +1,96 @@
 //! Response declarations.
 //!
-//! A response is declared by its type, `Response<S, B, H>`: the status `S`
-//! (see [`crate::status`]), the body `B` and the typed headers `H`. The body
-//! picks the encoding too:
+//! A response is declared by its type, [`Response<S, B, H>`](Response): the
+//! status `S` (see [`crate::status`]), the body `B` and the typed headers
+//! `H`. The body picks the encoding too:
 //!
 //! | Body                         | The handler returns           |
 //! |------------------------------|-------------------------------|
-//! | `T` or `Json<T>`             | `T`, as JSON                  |
-//! | `Form<T>`, `Xml<T>`, `Text`  | `T` / a `String`              |
-//! | `Bytes<T>`                   | anything `Into<bytes::Bytes>` |
-//! | `Accepts<T, (Json, Xml)>`    | `T`, negotiated by `Accept`   |
+//! | `T` or [`Json<T>`](crate::Json) | `T`, as JSON             |
+//! | [`Form<T>`](crate::Form), `Xml<T>`, [`Text`](crate::Text) | `T` / a `String` |
+//! | [`Bytes<T>`](crate::Bytes)  | anything `Into<bytes::Bytes>` |
+//! | [`Accepts<T, (Json, Xml)>`](crate::Accepts) | `T`, negotiated by `Accept` |
 //! | [`Body`]                     | a streamed body               |
 //! | [`Sse<T, E>`](crate::sse::Sse) | a stream of events          |
 //! | [`WebSocket<In, Out>`](crate::ws::WebSocket) | an upgrade    |
 //!
 //! The aliases in this module name the common statuses, so
 //! `response::Created<User, Location>` is `Response<status::Code<201>, User, Location>`.
+//! [`Of<B>`] takes the status from the body's
+//! [`HttpStatus`](crate::HttpStatus) impl instead, which suits error types
+//! that always go with one status.
 //!
-//! Endpoints list their declarations in the `Out` and `Err` tuples of
-//! [`Endpoint`](crate::Endpoint). A `Response` value carries metadata that
-//! doesn't change the handler's types (annotations, fixed headers and the
-//! content type), passed to the endpoint with
+//! Endpoints list their declarations in the `Out` and `Err` type parameters
+//! of [`Endpoint`](crate::Endpoint): one declaration alone, or several in a
+//! tuple. A handler returns one of them with
+//! [`Responses::new`](crate::Responses::new) or
+//! [`Errors::new`](crate::Errors::new), which only accept a value a
+//! declaration takes. A `Response` value carries metadata that doesn't change
+//! the handler's types (annotations, fixed headers and the content type),
+//! passed to the endpoint with
 //! [`Endpoint::responses`](crate::Endpoint::responses) and
 //! [`Endpoint::errors`](crate::Endpoint::errors).
+//!
+//! # Examples
+//!
+//! A `POST` that answers `201` with a typed `Location` header, or `422`
+//! with an error whose status comes from its [`HttpStatus`](crate::HttpStatus)
+//! impl:
+//!
+//! ```
+//! use ruse::{Endpoint, Errors, HttpStatus, Json, Responses, Router, StatusCode, WithHeaders, response};
+//! use ruse::client::{Args, ClientError};
+//! use serde::{Deserialize, Serialize};
+//! use specta::Type;
+//!
+//! #[derive(Debug, PartialEq, Deserialize, Serialize, Type)]
+//! struct CreateUser { name: String }
+//!
+//! #[derive(Debug, PartialEq, Deserialize, Serialize, Type)]
+//! struct User { id: u32, name: String }
+//!
+//! /// Typed response headers: each field is one header.
+//! #[derive(Debug, PartialEq, Deserialize, Serialize, Type)]
+//! struct Location { location: String }
+//!
+//! #[derive(Debug, PartialEq, Deserialize, Serialize, Type)]
+//! struct InvalidName { message: String }
+//!
+//! impl HttpStatus for InvalidName {
+//!     const STATUS: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
+//! }
+//!
+//! const CREATE_USER: Endpoint<
+//!     Json<CreateUser>,
+//!     response::Created<User, Location>,
+//!     response::Of<InvalidName>,
+//! > = Endpoint::post("createUser", "/users");
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() {
+//! let router = Router::new().with(CREATE_USER.handle(|req| async move {
+//!     if req.payload.name.is_empty() {
+//!         return Err(Errors::new(InvalidName { message: "name is required".into() }));
+//!     }
+//!     let user = User { id: 1, name: req.payload.name };
+//!     let location = Location { location: "/users/1".into() };
+//!     Ok(Responses::new(WithHeaders(user, location)))
+//! }));
+//!
+//! let client = ruse::test::client(router);
+//! let args = Args::new((), (), (), CreateUser { name: "Ferris".into() });
+//! let created = CREATE_USER.call(&client, args).await.unwrap();
+//! let WithHeaders(user, location) = created.take::<WithHeaders<User, Location>, _>().unwrap();
+//! assert_eq!(user.name, "Ferris");
+//! assert_eq!(location.location, "/users/1");
+//!
+//! let args = Args::new((), (), (), CreateUser { name: String::new() });
+//! let Err(ClientError::Declared(errors)) = CREATE_USER.call(&client, args).await else {
+//!     panic!("expected the declared 422");
+//! };
+//! assert!(errors.is::<InvalidName, _>());
+//! # }
+//! ```
 
 use std::{
     any::{Any, TypeId},
@@ -47,19 +115,58 @@ use crate::{
 
 /// A response declaration.
 ///
-/// `S` is the status, `B` the body and `H` the typed headers. With headers,
-/// the handler supplies the body as [`WithHeaders<B, H>`].
+/// `S` is the status (a [`status::Code<N>`](crate::status::Code),
+/// [`status::Of`] or your own
+/// [`Status`](crate::status::Status)), `B` the body and `H` the typed
+/// headers, [`NoHeaders`] by default. The handler supplies a `B` value, or a
+/// [`WithHeaders<B, H>`] when the declaration has headers. The body type also
+/// picks the encoding; see the [module docs](self).
+///
+/// Most declarations use the aliases in this module, such as
+/// [`response::Ok<User>`](Ok) or [`response::Of<UserNotFound>`](Of), rather
+/// than naming `Response` directly.
 ///
 /// The type is the declaration. A value carries annotations, fixed headers
-/// and the content type, and its type is usually inferred from the endpoint:
+/// and the content type, and its type is usually inferred from the endpoint,
+/// so it is written `Response::new()`:
 ///
-/// ```ignore
+/// ```
+/// use ruse::{Endpoint, Response, response};
+/// use ruse_openapi::OpenAPI;
+/// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// # struct CreateUser { name: String }
+/// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// # struct User { id: u32, name: String }
+/// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// # struct Queued { job_id: u32 }
+///
+/// type CreateUserApi = Endpoint<
+///     ruse::Json<CreateUser>,
+///     (response::Created<User>, response::Accepted<Queued>),
+/// >;
+///
+/// // One value per declaration, in the same order as the `Out` tuple.
 /// pub const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
 ///     .responses((
 ///         Response::new().annotate(OpenAPI::Description("The new user")),
 ///         Response::new(),
 ///     ));
 /// ```
+///
+/// # Compile errors
+///
+/// - `Out` and `Err` list declarations, not bodies: `Endpoint<(), User>`
+///   fails with "`User` is not a response declaration". Write
+///   `response::Ok<User>`.
+/// - [`response::Of<B>`](Of) needs `B: HttpStatus`; see [`Of`].
+/// - A handler that returns a value no declaration takes fails with "`T` is
+///   not a declared response or error of this endpoint"; see
+///   [`Contains`](crate::Contains).
+///
+/// Router validation, not the compiler, rejects two declarations with the same
+/// status ([`DuplicateStatus`](crate::ValidationErrorKind::DuplicateStatus))
+/// or the same body type
+/// ([`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody)).
 pub struct Response<S, B = (), H = NoHeaders> {
     annotations: Annotations,
     headers: StaticHeaders,
@@ -71,7 +178,11 @@ pub struct Response<S, B = (), H = NoHeaders> {
 }
 
 impl<S, B, H> Response<S, B, H> {
-    /// A declaration with no annotations.
+    /// Creates a declaration with no annotations, fixed headers or content
+    /// type override.
+    ///
+    /// The type parameters are usually inferred from the endpoint the value
+    /// is passed to. [`Default`] does the same, but isn't `const`.
     pub const fn new() -> Self {
         Self {
             annotations: Annotations::EMPTY,
@@ -84,6 +195,20 @@ impl<S, B, H> Response<S, B, H> {
     }
 
     /// Attaches an annotation to this response.
+    ///
+    /// Annotations are metadata for exporters such as
+    /// [`ruse-openapi`](https://docs.rs/ruse-openapi), for example
+    /// `OpenAPI::Description`. They don't change what is sent.
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Response, response};
+    /// use ruse_openapi::OpenAPI;
+    /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// # struct User { id: u32 }
+    ///
+    /// const GET_USER: Endpoint<(), response::Ok<User>> = Endpoint::get("getUser", "/me")
+    ///     .responses(Response::new().annotate(OpenAPI::Description("The signed-in user")));
+    /// ```
     #[must_use]
     pub const fn annotate(self, annotation: Annotation) -> Self {
         Self {
@@ -94,8 +219,40 @@ impl<S, B, H> Response<S, B, H> {
 
     /// Adds a response header with a fixed value.
     ///
-    /// The header is sent alongside any typed headers. Up to 16 fixed headers
-    /// can be declared on one response.
+    /// The header is sent alongside any typed headers and is documented with
+    /// the response. Up to 16 fixed headers can be declared on one response.
+    /// Use [`WithHeaders`] for values the handler decides, and
+    /// [`ResponseExt::header`](crate::ResponseExt::header) for headers that
+    /// aren't part of the declaration.
+    ///
+    /// # Panics
+    ///
+    /// Panics, during `const` evaluation when used in a `const`, if more than
+    /// 16 fixed headers are added.
+    ///
+    /// An invalid header name or value isn't rejected here; router validation
+    /// reports it as
+    /// [`ValidationErrorKind::InvalidHeader`](crate::ValidationErrorKind::InvalidHeader).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Response, Responses, Router, client::Args, response};
+    /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// # struct User { id: u32 }
+    ///
+    /// const GET_USER: Endpoint<(), response::Ok<User>> = Endpoint::get("getUser", "/me")
+    ///     .responses(Response::new().header("cache-control", "no-store"));
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new()
+    ///     .with(GET_USER.handle(|_req| async { Ok(Responses::new(User { id: 1 })) }));
+    /// let client = ruse::test::client(router);
+    /// let (_, parts) = GET_USER.call_with_raw(&client, Args::default()).await.unwrap();
+    /// assert_eq!(parts.headers["cache-control"], "no-store");
+    /// # }
+    /// ```
     #[must_use]
     pub const fn header(self, name: &'static str, value: &'static str) -> Self {
         Self {
@@ -109,6 +266,24 @@ impl<S, B, H> Response<S, B, H> {
     ///
     /// The body is still encoded by its codec. On an
     /// [`Accepts`](crate::Accepts) body this replaces negotiation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Response, Responses, Router, Text, client::Args, response};
+    ///
+    /// const EXPORT: Endpoint<(), response::Ok<Text>> = Endpoint::get("exportUsers", "/users.csv")
+    ///     .responses(Response::new().content_type("text/csv"));
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new()
+    ///     .with(EXPORT.handle(|_req| async { Ok(Responses::new("id,name\n1,Ferris\n".to_owned())) }));
+    /// let client = ruse::test::client(router);
+    /// let response = EXPORT.call_raw(&client, Args::default()).await.unwrap();
+    /// assert_eq!(response.headers()["content-type"], "text/csv");
+    /// # }
+    /// ```
     #[must_use]
     pub const fn content_type(self, content_type: &'static str) -> Self {
         Self {
@@ -121,23 +296,68 @@ impl<S, B, H> Response<S, B, H> {
     /// body and no content type.
     ///
     /// The declaration still takes a value from the handler, which is what
-    /// makes the status reachable through a union. The value is not encoded.
-    /// Use it for an error that carries no information a client needs, such as
-    /// [`errors::NotFound::no_content()`](crate::errors::NotFound::no_content):
+    /// makes the status reachable through a union. The value is not encoded,
+    /// but typed headers still are. Use it for an error that carries no
+    /// information a client needs, such as
+    /// [`errors::NotFound::no_content()`](crate::errors::NotFound::no_content).
     ///
-    /// ```ignore
-    /// Endpoint::<Path<UserPath>, (), response::Of<errors::NotFound>>::get(..)
-    ///     .errors(errors::NotFound::no_content())
-    /// ```
-    ///
-    /// Requiring `B: Default` restricts it to bodies a future client could
-    /// recreate from nothing, such as a unit error type. A declaration with
-    /// typed headers needs `H: Default` too, so the client can rebuild
+    /// Requiring `B: Default` restricts it to bodies the client can recreate
+    /// from nothing, such as a unit error type: a client decoding the response
+    /// gets `B::default()` back. A declaration with typed headers needs
+    /// `H: Default` too, so the client can rebuild
     /// `WithHeaders(B::default(), H::default())`.
     ///
     /// A `204` or `304` response must either have a `()` body or be marked
     /// with this method; validation rejects a body type that would otherwise
-    /// be silently dropped.
+    /// be silently dropped
+    /// ([`BodylessStatus`](crate::ValidationErrorKind::BodylessStatus)).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Errors, Path, Responses, Router, errors, response};
+    /// use ruse::client::{Args, ClientError};
+    /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// # struct UserPath { id: u32 }
+    /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// # struct User { id: u32 }
+    ///
+    /// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<errors::NotFound>> =
+    ///     Endpoint::get("getUser", "/users/:id").errors(errors::NotFound::no_content());
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(GET_USER.handle(|_req| async {
+    ///     Err(Errors::new(errors::NotFound))
+    /// }));
+    /// let client = ruse::test::client(router);
+    ///
+    /// // On the wire the response is only the status.
+    /// let response = GET_USER.call_raw(&client, Args::new(UserPath { id: 0 }, (), (), ruse::NoPayload)).await.unwrap();
+    /// assert_eq!(response.status(), 404);
+    /// assert!(response.headers().get("content-type").is_none());
+    ///
+    /// // The client recreates the declared value.
+    /// let result = GET_USER.call(&client, Args::new(UserPath { id: 0 }, (), (), ruse::NoPayload)).await;
+    /// let Err(ClientError::Declared(error)) = result else { panic!("expected a 404") };
+    /// assert!(error.is::<errors::NotFound, _>());
+    /// # }
+    /// ```
+    ///
+    /// # Compile errors
+    ///
+    /// A body that isn't [`Default`] can't be recreated, so this fails with
+    /// "the trait bound `Body: Default` is not satisfied". Derive `Default`,
+    /// or keep the body:
+    ///
+    /// ```compile_fail,E0277
+    /// use ruse::{Response, response};
+    ///
+    /// #[derive(serde::Serialize, specta::Type)]
+    /// struct Body { value: String }
+    ///
+    /// const RESPONSE: response::Ok<Body> = Response::new().no_content();
+    /// ```
     #[must_use]
     pub const fn no_content(mut self) -> Self
     where
@@ -180,6 +400,17 @@ impl<S, B, H> fmt::Debug for Response<S, B, H> {
 }
 
 /// The default `H` of a [`Response`]: no typed headers.
+///
+/// A declaration without headers takes the bare body, never
+/// `WithHeaders(body, NoHeaders)`:
+///
+/// ```compile_fail,E0308
+/// use ruse::{NoHeaders, Responses, WithHeaders, response};
+/// # #[derive(serde::Serialize, specta::Type)]
+/// # struct User { id: u32 }
+///
+/// let _ = Responses::<response::Ok<User>>::new(WithHeaders(User { id: 1 }, NoHeaders));
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct NoHeaders;
 
@@ -187,7 +418,61 @@ pub struct NoHeaders;
 ///
 /// A response declared with headers, such as `response::Created<User,
 /// Location>`, takes this as its value. The body is encoded as usual and the
-/// headers come from the second field.
+/// headers come from the second field: a flat struct whose serialized field
+/// names are the header names (write them lowercase, using
+/// `#[serde(rename = "x-request-id")]` where needed) and whose values are
+/// strings, numbers or booleans. An `Option` field that is `None` sends no header.
+///
+/// The client decodes the same type back, so the headers type also derives
+/// `Deserialize` when the endpoint is called through
+/// [`ruse::client`](crate::client).
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Responses, Router, WithHeaders, client::Args, response};
+/// use serde::{Deserialize, Serialize};
+/// use specta::Type;
+///
+/// #[derive(Debug, PartialEq, Deserialize, Serialize, Type)]
+/// struct User { id: u32 }
+///
+/// #[derive(Debug, PartialEq, Deserialize, Serialize, Type)]
+/// struct RateLimit {
+///     #[serde(rename = "x-rate-limit-remaining")]
+///     remaining: u32,
+/// }
+///
+/// const GET_USER: Endpoint<(), response::Ok<User, RateLimit>> = Endpoint::get("getUser", "/me");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new().with(GET_USER.handle(|_req| async {
+///     Ok(Responses::new(WithHeaders(User { id: 1 }, RateLimit { remaining: 9 })))
+/// }));
+/// let client = ruse::test::client(router);
+///
+/// let (responses, parts) = GET_USER.call_with_raw(&client, Args::default()).await.unwrap();
+/// assert_eq!(parts.headers["x-rate-limit-remaining"], "9");
+/// let WithHeaders(user, limit) = responses.take::<WithHeaders<User, RateLimit>, _>().unwrap();
+/// assert_eq!((user.id, limit.remaining), (1, 9));
+/// # }
+/// ```
+///
+/// # Compile errors
+///
+/// A declaration with headers doesn't take the bare body. Returning
+/// `Responses::new(user)` fails with "`User` is not a declared response or
+/// error of this endpoint"; wrap it as `WithHeaders(user, headers)`.
+///
+/// ```compile_fail,E0277
+/// # use ruse::{Responses, response};
+/// # #[derive(serde::Serialize, specta::Type)]
+/// # struct User { id: u32 }
+/// # #[derive(serde::Serialize, specta::Type)]
+/// # struct Location { location: String }
+/// let _ = Responses::<response::Created<User, Location>>::new(User { id: 1 });
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WithHeaders<T, H>(
     /// The response body.
@@ -495,6 +780,43 @@ where
 }
 
 /// Any status code. `response::Of<B>` takes it from `B: HttpStatus`.
+///
+/// Implement [`HttpStatus`](crate::HttpStatus) on a type that always goes
+/// with the same status, usually an error, so endpoints don't repeat it. The
+/// predefined [`errors`](crate::errors) types implement it.
+///
+/// ```
+/// use ruse::{Endpoint, HttpStatus, Path, StatusCode, response};
+/// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// # struct UserPath { id: u32 }
+/// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// # struct User { id: u32 }
+///
+/// #[derive(serde::Serialize, specta::Type)]
+/// struct UserNotFound { id: u32 }
+///
+/// impl HttpStatus for UserNotFound {
+///     const STATUS: StatusCode = StatusCode::NOT_FOUND;
+/// }
+///
+/// // Sent with `404`, from `UserNotFound`'s `HttpStatus` impl.
+/// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
+///     Endpoint::get("getUser", "/users/:id");
+/// ```
+///
+/// # Compile errors
+///
+/// A body without an `HttpStatus` impl fails with "`Of` doesn't give a
+/// status to a `User` response". Implement `HttpStatus`, or name the status
+/// with an alias such as `response::NotFound<User>`:
+///
+/// ```compile_fail,E0277
+/// # use ruse::{Endpoint, response};
+/// #[derive(serde::Serialize, specta::Type)]
+/// struct User { id: u32 }
+///
+/// const GET_USER: Endpoint<(), response::Of<User>> = Endpoint::get("getUser", "/users");
+/// ```
 pub type Of<B, H = NoHeaders> = Response<status::Of, B, H>;
 /// `101 Switching Protocols`, for a [`WebSocket`](crate::ws::WebSocket).
 pub type SwitchingProtocols<B, H = NoHeaders> = Response<status::Code<101>, B, H>;
@@ -505,10 +827,19 @@ pub type Created<B = (), H = NoHeaders> = Response<status::Code<201>, B, H>;
 /// `202 Accepted`.
 pub type Accepted<B = (), H = NoHeaders> = Response<status::Code<202>, B, H>;
 /// `204 No Content`. The body is never sent.
+///
+/// A body other than `()` needs [`Response::no_content`]; otherwise router
+/// validation fails with
+/// [`BodylessStatus`](crate::ValidationErrorKind::BodylessStatus). An
+/// endpoint with no `Out` at all also answers `204`, with
+/// [`Responses::empty`](crate::Responses::empty).
 pub type NoContent<B = (), H = NoHeaders> = Response<status::Code<204>, B, H>;
 /// `206 Partial Content`.
 pub type PartialContent<B = (), H = NoHeaders> = Response<status::Code<206>, B, H>;
 /// `304 Not Modified`. The body is never sent.
+///
+/// As with [`NoContent`], a body other than `()` needs
+/// [`Response::no_content`].
 pub type NotModified<B = (), H = NoHeaders> = Response<status::Code<304>, B, H>;
 /// `400 Bad Request`.
 pub type BadRequest<B = (), H = NoHeaders> = Response<status::Code<400>, B, H>;

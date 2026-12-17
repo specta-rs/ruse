@@ -11,6 +11,26 @@
 //! inferred. The index is what makes a type that appears twice an error:
 //! with two matching positions, rustc can't pick one and reports "type
 //! annotations needed". See [`AllUnique`].
+//!
+//! These types appear in compile errors about middleware, such as
+//! "`Tenant` is not in the list `Cons<Session, Nil>`", and in the
+//! [`Provided`](crate::Provided) values a handler receives. Application code
+//! rarely names them, except to match an endpoint's own middleware in an
+//! [`Admits`](crate::Admits) policy.
+//!
+//! ```
+//! use ruse::middleware::list::{Cons, Has, Nil, Remove, TypeList};
+//!
+//! let list = (1_u8, "two").into_list();
+//! assert_eq!(list, Cons(1, Cons("two", Nil)));
+//!
+//! // Lookups are by type; the index is inferred.
+//! let two: &&str = Has::<&str, _>::get(&list);
+//! assert_eq!(*two, "two");
+//!
+//! let (one, rest) = Remove::<u8, _>::remove(list);
+//! assert_eq!((one, rest), (1, Cons("two", Nil)));
+//! ```
 
 use std::{fmt, marker::PhantomData};
 
@@ -48,6 +68,12 @@ mod sealed {
 }
 
 /// A cons list: [`Nil`] or a [`Cons`] cell. Users never implement it.
+///
+/// ```
+/// use ruse::middleware::list::{List, TypeList};
+///
+/// assert_eq!(<<(u8, bool) as TypeList>::List as List>::LEN, 2);
+/// ```
 pub trait List: sealed::Sealed + 'static {
     /// The number of elements.
     const LEN: usize;
@@ -63,9 +89,14 @@ impl<H: 'static, T: List> List for Cons<H, T> {
 
 /// A flat tuple of types, as written in a middleware declaration.
 ///
-/// Implemented for `()` and tuples of up to eight elements. [`List`] is the
-/// same elements as a cons list, and [`into_list`](Self::into_list) converts
-/// a value.
+/// Implemented for `()` and tuples of up to eight elements, and for cons
+/// lists themselves. [`List`](Self::List) is the same elements as a cons
+/// list, and [`into_list`](Self::into_list) converts a value.
+///
+/// # Compile errors
+///
+/// A tuple of more than eight types fails with "`…` is not a list of
+/// types". Group related values into one struct.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a list of types",
     label = "expected a tuple such as `()`, `(Session,)` or `(Session, Tenant)`",
@@ -125,6 +156,13 @@ type_list!(A0, A1, A2, A3, A4, A5, A6);
 type_list!(A0, A1, A2, A3, A4, A5, A6, A7);
 
 /// Appends the list `R` to `Self`.
+///
+/// ```
+/// use ruse::middleware::list::{Concat, Cons, Nil, TypeList};
+///
+/// let list = (1_u8,).into_list().concat(("two",).into_list());
+/// assert_eq!(list, Cons(1, Cons("two", Nil)));
+/// ```
 pub trait Concat<R: List>: List {
     /// `Self`'s elements followed by `R`'s.
     type Output: List;
@@ -152,7 +190,10 @@ impl<H: 'static, T: Concat<R>, R: List> Concat<R> for Cons<H, T> {
 /// The list contains `T` at index `I`.
 ///
 /// `I` is always inferred. When `T` appears more than once, more than one
-/// index matches and rustc reports "type annotations needed".
+/// index matches and rustc reports "type annotations needed". It's the bound
+/// behind [`Provided::get`](crate::Provided::get) and
+/// [`Next::get`](crate::Next::get), so a missing type is reported as
+/// "`T` is not in the list `…`".
 #[diagnostic::on_unimplemented(
     message = "`{T}` is not in the list `{Self}`",
     label = "not provided here"
@@ -188,6 +229,11 @@ impl<T, H, Rest: Has<T, I>, I> Has<T, There<I>> for Cons<H, Rest> {
 }
 
 /// Removes `T`, found at index `I`, from the list.
+///
+/// `I` is always inferred. It's the bound behind
+/// [`Provided::take`](crate::Provided::take), and how
+/// [`Group`](crate::Group) and [`Api`](crate::Api) cross off a middleware
+/// once its layer is supplied.
 #[diagnostic::on_unimplemented(
     message = "`{T}` is not in the list `{Self}`",
     label = "nothing to remove"
@@ -220,6 +266,10 @@ impl<T, H, Rest: Remove<T, I>, I> Remove<T, There<I>> for Cons<H, Rest> {
 }
 
 /// Every element of `Sub` is in `Self`; `Idx` is the list of their indices.
+///
+/// It checks a middleware's `Requires` against what outer middleware
+/// provide, and a client's credentials against an endpoint's security
+/// middleware.
 pub trait Subset<Sub, Idx> {}
 
 impl<L> Subset<Nil, Nil> for L {}

@@ -1,43 +1,105 @@
-//! Automatic [`tracing`] spans for [Ruse](https://crates.io/crates/ruse) requests.
+//! Automatic [`tracing`](https://docs.rs/tracing) spans for
+//! [Ruse](https://docs.rs/ruse) requests.
 //!
 //! [`Tracing`] is a [`ServerLayer`]: add it with
 //! [`Router::layer`](ruse::Router::layer) and every request gets one span,
-//! including `404`s and fallbacks. Handlers don't need
+//! including `404`s, `405`s and fallbacks. Handlers don't need
 //! `#[tracing::instrument]`; their events are recorded inside the request
 //! span because the handler future is instrumented.
 //!
-//! ```no_run
-//! # use ruse::Router;
-//! # fn build() -> Router { Router::new() }
-//! tracing_subscriber::fmt().init();
+//! # Getting started
 //!
-//! let router = build().layer(ruse_tracing::Tracing::new());
-//! # let _ = router;
+//! The layer only creates spans. To see them, install a subscriber, such as
+//! [`tracing-subscriber`](https://docs.rs/tracing-subscriber)'s `fmt`
+//! subscriber, once at startup:
+//!
+//! ```toml
+//! [dependencies]
+//! ruse-tracing = "0.2"
+//! tracing = "0.1"
+//! tracing-subscriber = "0.3"
 //! ```
 //!
-//! The span is named `request` and carries the fields
+//! ```
+//! use ruse::{Endpoint, ErasedEndpoint, NoPayload, Responses, Router, client::Args, response};
+//!
+//! const HELLO: Endpoint<(), response::Ok<String>> = Endpoint::get("hello", "/hello");
+//!
+//! fn hello() -> ErasedEndpoint {
+//!     HELLO.handle(|_req| async {
+//!         // Recorded inside the request span.
+//!         tracing::info!("saying hello");
+//!         Ok(Responses::new("Hello".to_owned()))
+//!     })
+//! }
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() {
+//! tracing_subscriber::fmt().init();
+//!
+//! let router = Router::new().with(hello()).layer(ruse_tracing::Tracing::new());
+//!
+//! // Logs `INFO request{http.request.method=GET url.path=/hello ...}: saying hello`.
+//! let client = ruse::test::client(router);
+//! let reply = HELLO.call(&client, Args::new((), (), (), NoPayload)).await.unwrap();
+//! assert_eq!(reply.take::<String, _>().unwrap(), "Hello");
+//! # }
+//! ```
+//!
+//! The layer works the same under every adapter, such as
+//! [`ruse-hyper`](https://docs.rs/ruse-hyper) and
+//! [`ruse-workers`](https://docs.rs/ruse-workers), and with the in-memory
+//! [`ruse::test::client`].
+//!
+//! # The request span
+//!
+//! The span is named `request`, has the target `ruse_tracing` (filter it with
+//! a directive such as `ruse_tracing=info`) and is created at
+//! [`Tracing::level`], `INFO` by default. Its fields follow
 //! [OpenTelemetry's HTTP semantic conventions](https://opentelemetry.io/docs/specs/semconv/http/)
-//! use where they fit:
+//! where they fit:
 //!
 //! | Field | Value |
 //! | --- | --- |
-//! | `http.request.method` | the request method |
-//! | `url.path` | the request path |
-//! | `http.route` | the full route pattern, when an endpoint matched |
-//! | `ruse.operation_id` | the endpoint's operation id |
-//! | `ruse.group` | the endpoint's group id |
-//! | `ruse.summary` | the endpoint's `OpenAPI` summary (the `openapi` feature) |
-//! | `otel.name` | `"{METHOD} {route}"`, or the path for an unmatched request |
-//! | `http.response.status_code` | recorded once the response is ready |
+//! | `http.request.method` | the request method, such as `GET` |
+//! | `url.path` | the request path, without the query string |
+//! | `otel.name` | `"{METHOD} {route}"`, such as `"GET /users/:id"`, or `"{METHOD} {path}"` when no endpoint matched |
+//! | `http.route` | the endpoint's full route pattern with every prefix, such as `/users/:id`; empty when no endpoint matched |
+//! | `ruse.operation_id` | the endpoint's [operation id](ruse::ErasedEndpoint::operation_id), such as `getUser` or `users.get`; empty when no endpoint matched |
+//! | `ruse.group` | the endpoint's [group id](ruse::GroupInfo::id); empty outside a group |
+//! | `ruse.summary` | the endpoint's `OpenAPI` summary; empty without one or without the `openapi` feature |
+//! | `http.response.status_code` | the response status, such as `200`, recorded once the response is ready |
+//! | `http.request.headers` | the request headers, redacted; only with [`Tracing::headers`] |
+//! | `http.response.headers` | the response headers, redacted; only with [`Tracing::headers`] |
 //!
-//! The default level is `INFO`, and request and response headers are not
-//! recorded. [`Tracing::level`] and [`Tracing::headers`] change that; headers
-//! pass through the same redaction of `Authorization`, `Cookie`, `Set-Cookie`
-//! and similar sensitive names.
+//! Fields with no value are declared on the span but left empty, so
+//! subscribers that skip empty fields omit them. Path parameters appear in
+//! `url.path` but not in `http.route` or `otel.name` for a matched endpoint,
+//! which keeps those suitable for grouping. The status code is recorded when
+//! the response head is ready, before a streamed body has been sent.
+//!
+//! `otel.name` sets the span's name when it is exported through
+//! [`tracing-opentelemetry`](https://docs.rs/tracing-opentelemetry).
+//!
+//! # Headers
+//!
+//! Request and response headers are not recorded by default.
+//! [`Tracing::headers`] turns them on; the values of `Authorization`,
+//! `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `X-Api-Key` are replaced
+//! with `<redacted>`, and values that aren't valid UTF-8 with `<binary>`.
+//!
+//! # Feature flags
+//!
+//! - `openapi` (default): records the endpoint's
+//!   [`OpenAPI::Summary`](https://docs.rs/ruse-openapi/latest/ruse_openapi/struct.OpenAPI.html)
+//!   annotation from [`ruse-openapi`](https://docs.rs/ruse-openapi) as
+//!   `ruse.summary`. Disable default features to drop the dependency; the
+//!   field is then always empty.
 //!
 //! The layer is server-only: it never appears in an endpoint's type, the
 //! client or the `OpenAPI` document.
 #![forbid(unsafe_code)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 use std::fmt;
 
@@ -47,7 +109,21 @@ use tracing::{Level, field, instrument::Instrument};
 
 /// A [`ServerLayer`] opening one `tracing` span per request.
 ///
-/// See the [crate documentation](crate) for the span's name and fields.
+/// Add it with [`Router::layer`](ruse::Router::layer). It applies to every
+/// endpoint of the router whatever the builder order, and to the router's own
+/// `404`, `405` and fallback responses. See the [crate documentation](crate)
+/// for the span's name and fields.
+///
+/// ```
+/// use ruse::Router;
+/// use ruse_tracing::Tracing;
+/// use tracing::Level;
+///
+/// let router = Router::new().layer(Tracing::new().level(Level::DEBUG).headers(true));
+/// # let _ = router;
+/// ```
+///
+/// [`Tracing::default`] is the same as [`Tracing::new`].
 #[derive(Clone, Debug)]
 pub struct Tracing {
     level: Level,
@@ -62,6 +138,11 @@ impl Default for Tracing {
 
 impl Tracing {
     /// Creates a layer that opens `INFO` spans and doesn't record headers.
+    ///
+    /// ```
+    /// let router = ruse::Router::new().layer(ruse_tracing::Tracing::new());
+    /// # let _ = router;
+    /// ```
     pub fn new() -> Self {
         Self {
             level: Level::INFO,
@@ -70,6 +151,16 @@ impl Tracing {
     }
 
     /// Sets the level the request span is created at.
+    ///
+    /// Defaults to [`Level::INFO`]. A subscriber or filter that disables the
+    /// level disables the span, and the fields are not recorded. Events from
+    /// handlers keep their own levels and are still parented to the span when
+    /// it is enabled.
+    ///
+    /// ```
+    /// let layer = ruse_tracing::Tracing::new().level(tracing::Level::DEBUG);
+    /// # let _ = ruse::Router::new().layer(layer);
+    /// ```
     #[must_use]
     pub fn level(mut self, level: Level) -> Self {
         self.level = level;
@@ -78,8 +169,18 @@ impl Tracing {
 
     /// Records the request and response headers as span fields.
     ///
-    /// Off by default. Sensitive headers are redacted, but header values are
-    /// still request data: only enable this where that is acceptable.
+    /// Off by default. When on, the request headers are recorded as
+    /// `http.request.headers` when the span opens and the response headers as
+    /// `http.response.headers` once the response is ready, each formatted as
+    /// a map. The values of `Authorization`, `Proxy-Authorization`,
+    /// `Cookie`, `Set-Cookie` and `X-Api-Key` are replaced with
+    /// `<redacted>`, but other header values are still request data: only
+    /// enable this where that is acceptable.
+    ///
+    /// ```
+    /// let layer = ruse_tracing::Tracing::new().headers(true);
+    /// # let _ = ruse::Router::new().layer(layer);
+    /// ```
     #[must_use]
     pub fn headers(mut self, headers: bool) -> Self {
         self.headers = headers;

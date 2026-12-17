@@ -12,7 +12,9 @@ use http::{HeaderMap, HeaderValue, header};
 
 /// How a cookie is attached to cross-site requests.
 ///
-/// It maps to the `SameSite` attribute of `Set-Cookie`.
+/// It maps to the `SameSite` attribute of `Set-Cookie`; set it with
+/// [`Cookie::same_site`]. Without one, browsers apply their own default,
+/// usually `Lax`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SameSite {
     /// Sent only in same-site requests: `SameSite=Strict`.
@@ -46,23 +48,95 @@ impl fmt::Display for SameSite {
 /// A `Set-Cookie` value.
 ///
 /// Build one in a handler and attach it with
-/// [`ResponseExt::set_cookie`](crate::ResponseExt::set_cookie):
+/// [`ResponseExt::set_cookie`](crate::ResponseExt::set_cookie). Its
+/// [`Display`](std::fmt::Display) impl is the header value:
 ///
-/// ```ignore
-/// Ok(Responses::new(user).set_cookie(
-///     Cookie::new("session", token)
-///         .path("/")
-///         .http_only(true)
-///         .secure(true)
-///         .same_site(SameSite::Lax)
-///         .max_age(Duration::from_secs(60 * 60)),
-/// ))
+/// ```
+/// use std::time::Duration;
+///
+/// use ruse::{Cookie, SameSite};
+///
+/// let cookie = Cookie::new("session", "abc")
+///     .path("/")
+///     .http_only(true)
+///     .secure(true)
+///     .same_site(SameSite::Lax)
+///     .max_age(Duration::from_secs(60 * 60));
+/// assert_eq!(
+///     cookie.to_string(),
+///     "session=abc; Path=/; Max-Age=3600; Secure; HttpOnly; SameSite=Lax",
+/// );
 /// ```
 ///
 /// The name must be an RFC 6265 token; an invalid name is a programming
 /// error and panics. The value and the `Path` and `Domain` attributes are
 /// percent-encoded where they contain bytes a cookie can't carry, so untrusted
 /// values can't break out of the value or inject another header.
+/// [`Request::cookie`](crate::Request::cookie) decodes them again:
+///
+/// ```
+/// use ruse::Cookie;
+///
+/// let cookie = Cookie::new("greeting", "hello; world");
+/// assert_eq!(cookie.to_string(), "greeting=hello%3B%20world");
+/// ```
+///
+/// To remove a cookie, send it again with the same name, path and domain and
+/// a zero [`max_age`](Self::max_age).
+///
+/// Cookies aren't an endpoint input part: a handler reads the request's
+/// with [`Request::cookie`](crate::Request::cookie).
+///
+/// # Examples
+///
+/// Setting a session cookie, then reading it back on a later request:
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use ruse::{Cookie, Endpoint, ResponseExt, Responses, Router, SameSite, client::Args, response};
+/// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// # struct Session { user_id: u32 }
+///
+/// const SIGN_IN: Endpoint<(), response::Ok<Session>> = Endpoint::post("signIn", "/session");
+/// const WHO_AM_I: Endpoint<(), response::Ok<Session>> = Endpoint::get("whoAmI", "/session");
+///
+/// fn router() -> Router {
+///     Router::new()
+///         .with(SIGN_IN.handle(|_req| async {
+///             let cookie = Cookie::new("session", "42")
+///                 .path("/")
+///                 .http_only(true)
+///                 .same_site(SameSite::Lax)
+///                 .max_age(Duration::from_secs(60 * 60));
+///             Ok(Responses::new(Session { user_id: 42 }).set_cookie(cookie))
+///         }))
+///         .with(WHO_AM_I.handle(|req| async move {
+///             let user_id = req.cookie("session").and_then(|id| id.parse().ok()).unwrap_or(0);
+///             Ok(Responses::new(Session { user_id }))
+///         }))
+/// }
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let client = ruse::test::client(router());
+///
+/// let (_, parts) = SIGN_IN.call_with_raw(&client, Args::default()).await.unwrap();
+/// assert_eq!(
+///     parts.headers["set-cookie"],
+///     "session=42; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax",
+/// );
+///
+/// // A browser sends it back in the `Cookie` header.
+/// let request = http::Request::get("/session")
+///     .header("cookie", "theme=dark; session=42")
+///     .body(ruse::Body::empty())
+///     .unwrap();
+/// let response = router().handle(request).await;
+/// let body = response.into_body().collect().await.unwrap();
+/// assert_eq!(&body[..], br#"{"user_id":42}"#);
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cookie {
     name: String,
@@ -82,7 +156,11 @@ impl Cookie {
     /// # Panics
     ///
     /// Panics if `name` is empty or contains a byte that isn't allowed in an
-    /// RFC 6265 cookie name.
+    /// RFC 6265 cookie name, such as a space, `=` or `;`:
+    ///
+    /// ```should_panic
+    /// ruse::Cookie::new("my session", "abc");
+    /// ```
     #[must_use]
     pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
         let name = name.into();
@@ -104,20 +182,36 @@ impl Cookie {
     }
 
     /// Sets the `Path` attribute, such as `/`.
+    ///
+    /// Without it, browsers scope the cookie to the request path's directory.
     #[must_use]
     pub fn path(mut self, path: impl Into<String>) -> Self {
         self.path = Some(path.into());
         self
     }
 
-    /// Sets the `Domain` attribute.
+    /// Sets the `Domain` attribute, which also sends the cookie to
+    /// subdomains.
+    ///
+    /// Without it, the cookie is sent only to the host that set it.
     #[must_use]
     pub fn domain(mut self, domain: impl Into<String>) -> Self {
         self.domain = Some(domain.into());
         self
     }
 
-    /// Sets the `Max-Age` attribute in seconds.
+    /// Sets the `Max-Age` attribute in seconds. Sub-second precision is
+    /// dropped.
+    ///
+    /// Without `Max-Age` or `Expires` the cookie lasts until the browser
+    /// session ends. `Duration::ZERO` deletes the cookie.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// let signed_out = ruse::Cookie::new("session", "").path("/").max_age(Duration::ZERO);
+    /// assert_eq!(signed_out.to_string(), "session=; Path=/; Max-Age=0");
+    /// ```
     #[must_use]
     pub fn max_age(mut self, max_age: Duration) -> Self {
         self.max_age = Some(max_age);
@@ -125,6 +219,14 @@ impl Cookie {
     }
 
     /// Sets the `Expires` attribute from a Unix timestamp in seconds.
+    ///
+    /// The date is written in the HTTP date format, in GMT. Browsers prefer
+    /// [`max_age`](Self::max_age) when both are set.
+    ///
+    /// ```
+    /// let cookie = ruse::Cookie::new("id", "1").expires_unix(784_111_777);
+    /// assert_eq!(cookie.to_string(), "id=1; Expires=Sun, 06 Nov 1994 08:49:37 GMT");
+    /// ```
     #[must_use]
     pub fn expires_unix(mut self, seconds: i64) -> Self {
         self.expires = Some(seconds);
@@ -151,6 +253,13 @@ impl Cookie {
     ///
     /// [`SameSite::None`] also adds `Secure`, because browsers reject
     /// `SameSite=None` without it.
+    ///
+    /// ```
+    /// use ruse::{Cookie, SameSite};
+    ///
+    /// let cookie = Cookie::new("id", "1").same_site(SameSite::None);
+    /// assert_eq!(cookie.to_string(), "id=1; Secure; SameSite=None");
+    /// ```
     #[must_use]
     pub fn same_site(mut self, same_site: SameSite) -> Self {
         self.same_site = Some(same_site);
@@ -160,7 +269,8 @@ impl Cookie {
     /// The cookie as a `Set-Cookie` header value.
     ///
     /// This is what [`ResponseExt::set_cookie`](crate::ResponseExt::set_cookie)
-    /// sends.
+    /// sends. It is the same text as the [`Display`](std::fmt::Display)
+    /// impl, and it never fails because every unsafe byte is percent-encoded.
     #[must_use]
     pub fn to_header_value(&self) -> HeaderValue {
         HeaderValue::from_str(&self.to_string()).expect("an escaped cookie is a valid header value")

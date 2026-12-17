@@ -21,6 +21,18 @@ use crate::{
 ///
 /// [`ReplyOf`](crate::ReplyOf) uses it for an endpoint with middleware, so a
 /// handler can return a middleware's error too. Users rarely name it.
+///
+/// ```
+/// use ruse::{Errors, Merge, errors, response};
+///
+/// type EndpointErrors = response::Of<errors::NotFound>;
+/// type MiddlewareErrors = response::Of<errors::Unauthorized>;
+///
+/// // Either side's value is accepted.
+/// let error: Errors<Merge<EndpointErrors, MiddlewareErrors>> = Errors::new(errors::Unauthorized);
+/// assert!(error.is::<errors::Unauthorized, _>());
+/// assert!(!error.is::<errors::NotFound, _>());
+/// ```
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Merge<A, B>(
     /// The first set's declarations.

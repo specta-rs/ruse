@@ -1,4 +1,23 @@
 /// The HTTP method an endpoint responds to.
+///
+/// Each variant has a constructor on [`Endpoint`](crate::Endpoint), such as
+/// [`Endpoint::get`](crate::Endpoint::get), and
+/// [`ErasedEndpoint::method`](crate::ErasedEndpoint::method) reads it back.
+/// Requests with any other method, such as `TRACE` or `CONNECT`, never
+/// match an endpoint.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Method, Responses};
+///
+/// const PING: Endpoint = Endpoint::head("ping", "/ping");
+///
+/// let ping = PING.handle(|_req| async { Ok(Responses::empty()) });
+/// assert_eq!(ping.method(), Method::Head);
+/// assert_eq!(ping.method().as_str(), "HEAD");
+/// assert!(ping.method().is_bodyless());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Method {
     /// `GET`.
@@ -34,7 +53,8 @@ impl Method {
     /// Whether the method must not have a request body.
     ///
     /// `GET`, `HEAD` and `OPTIONS` take their input from the query string
-    /// instead of a payload.
+    /// instead of a payload. [`Router::validate`](crate::Router::validate)
+    /// rejects an endpoint with one of these methods that declares a payload.
     pub const fn is_bodyless(self) -> bool {
         match self {
             Self::Get | Self::Head | Self::Options => true,

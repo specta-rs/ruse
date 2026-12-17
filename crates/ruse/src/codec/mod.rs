@@ -11,8 +11,24 @@
 //! returns the plain value, so a `Form<CreateUser>` payload arrives as a
 //! `CreateUser` and a `response::Ok<Xml<User>>` is answered with a `User`.
 //!
+//! | Codec | Content type | Wrapper | Feature |
+//! |---|---|---|---|
+//! | [`Json`] | `application/json` | [`Json<T>`](crate::Json), or no wrapper | |
+//! | [`Form`] | `application/x-www-form-urlencoded` | [`Form<T>`](crate::Form) | |
+//! | [`Text`] | `text/plain; charset=utf-8` | [`Text<T>`](crate::Text) | |
+//! | [`Binary`] | `application/octet-stream` | [`Bytes<T>`](crate::Bytes) | |
+//! | `Xml` | `application/xml` | `Xml<T>` | `xml` |
+//!
+//! A payload's codec is picked by the request's `Content-Type`, and a
+//! request no codec matches is answered with `415 Unsupported Media Type`.
+//! A response's codec is picked by the request's `Accept` header, falling
+//! back to the first codec, so Ruse never answers `406 Not Acceptable`. A
+//! payload that fails to decode is answered with `400 Bad Request` and a
+//! [`DecodeError`].
+//!
 //! Implement [`Codec`], [`Encoder`] and [`Decoder`] to add your own, then use
-//! it as [`Encoded<YourCodec, T>`](crate::Encoded).
+//! it as [`Encoded<YourCodec, T>`](crate::Encoded); [`Codec`] has an example.
+//! Codecs also encode [`WebSocket`](crate::ws::WebSocket) messages.
 
 mod pairs;
 
@@ -36,6 +52,10 @@ pub(crate) use pairs::{
 };
 
 /// Where a request part failed to decode.
+///
+/// It is serialized lowercase (`"path"`, `"query"`, `"headers"`,
+/// `"body"`) as the `location` of a [`DecodeError`], and its
+/// [`Display`](fmt::Display) is the same word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum DecodeLocation {
@@ -63,10 +83,49 @@ impl fmt::Display for DecodeLocation {
 /// A request that could not be decoded.
 ///
 /// It is sent as a `400 Bad Request` JSON body, with `location` naming the
-/// part that failed.
+/// part that failed: `{"message": "...", "location": "query"}`. The path,
+/// query and headers are decoded before the payload, so a bad path or query
+/// is reported without reading the body.
+///
+/// An endpoint, group or router can send its own type instead with
+/// [`Endpoint::on_decode_error`](crate::Endpoint::on_decode_error). A client
+/// call reports the default body as
+/// [`ClientError::DecodeFailed`](crate::client::ClientError::DecodeFailed).
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Body, DecodeError, DecodeLocation, Endpoint, Json, Responses, Router, response};
+///
+/// #[derive(serde::Deserialize, specta::Type)]
+/// struct CreateUser {
+///     name: String,
+/// }
+///
+/// const CREATE_USER: Endpoint<Json<CreateUser>, response::Created> =
+///     Endpoint::post("createUser", "/users");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router =
+///     Router::new().with(CREATE_USER.handle(|_req| async { Ok(Responses::new(())) }));
+///
+/// let request = http::Request::post("/users")
+///     .header("content-type", "application/json")
+///     .body(Body::from(r#"{"nmae":"Ferris"}"#))
+///     .unwrap();
+/// let response = router.handle(request).await;
+/// assert_eq!(response.status(), 400);
+///
+/// let body = response.into_body().collect().await.unwrap();
+/// let error: DecodeError = serde_json::from_slice(&body).unwrap();
+/// assert_eq!(error.location, DecodeLocation::Body);
+/// assert!(error.message.contains("missing field `name`"));
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecodeError {
-    /// What went wrong.
+    /// What went wrong, as the decoder reported it.
     pub message: String,
     /// The part of the request that failed.
     pub location: DecodeLocation,
@@ -92,7 +151,57 @@ impl std::error::Error for DecodeError {}
 /// A content type and the rules for turning values into it.
 ///
 /// Implement it on a marker type, together with [`Encoder`] for responses
-/// and [`Decoder`] for payloads.
+/// and [`Decoder`] for payloads, then name it in an endpoint as
+/// [`Encoded<YourCodec, T>`](crate::Encoded), or in a tuple of codecs with
+/// [`Accepts`](crate::Accepts). A typed client decoding the response needs
+/// both [`Encoder`] and [`Decoder`].
+///
+/// # Examples
+///
+/// A `text/csv` codec for rows of strings:
+///
+/// ```
+/// use ruse::{
+///     BoxError, Encoded, Endpoint, MediaType, Responses, Router, bytes::Bytes, client::Args,
+///     codec::{Codec, Decoder, Encoder},
+///     response,
+/// };
+///
+/// struct Csv;
+///
+/// impl Codec for Csv {
+///     const MEDIA_TYPE: MediaType = MediaType::new("text/csv", ruse::Format::Text);
+/// }
+///
+/// impl Encoder<Vec<Vec<String>>> for Csv {
+///     fn encode(rows: Vec<Vec<String>>) -> Result<Bytes, BoxError> {
+///         let lines = rows.iter().map(|row| row.join(",") + "\n").collect::<String>();
+///         Ok(Bytes::from(lines))
+///     }
+/// }
+///
+/// impl Decoder<Vec<Vec<String>>> for Csv {
+///     fn decode(body: Bytes) -> Result<Vec<Vec<String>>, String> {
+///         let text = std::str::from_utf8(&body).map_err(|error| error.to_string())?;
+///         Ok(text.lines().map(|line| line.split(',').map(str::to_owned).collect()).collect())
+///     }
+/// }
+///
+/// const EXPORT: Endpoint<(), response::Ok<Encoded<Csv, Vec<Vec<String>>>>> =
+///     Endpoint::get("export", "/export.csv");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new().with(EXPORT.handle(|_req| async {
+///     Ok(Responses::new(vec![vec!["id".to_owned(), "name".to_owned()], vec!["1".to_owned(), "Ferris".to_owned()]]))
+/// }));
+///
+/// let client = ruse::test::client(router);
+/// let reply = EXPORT.call(&client, Args::default()).await.unwrap();
+/// let rows = reply.take::<Vec<Vec<String>>, _>().unwrap();
+/// assert_eq!(rows[1], ["1", "Ferris"]);
+/// # }
+/// ```
 pub trait Codec: Send + 'static {
     /// The content type the codec produces and accepts.
     ///
@@ -100,26 +209,46 @@ pub trait Codec: Send + 'static {
     /// same, ignoring case. `application/json` also accepts any
     /// `application/*+json`, and `application/xml` accepts `text/xml` and
     /// any `+xml`.
+    ///
+    /// Its [`Format`] tells exporters how the bytes relate to
+    /// the schema, and picks text or binary frames for a
+    /// [`WebSocket`](crate::ws::WebSocket).
     const MEDIA_TYPE: MediaType;
 }
 
 /// Encodes values of type `T`.
+///
+/// Used for response bodies, client payloads and outgoing
+/// [`WebSocket`](crate::ws::WebSocket) messages. See [`Codec`] for an
+/// example.
 pub trait Encoder<T>: Codec {
     /// Encodes `value` into the response body.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `value` can't be represented. On the server
+    /// the response then fails with `500 Internal Server Error`.
     fn encode(value: T) -> Result<Bytes, BoxError>;
 }
 
 /// Decodes values of type `T`.
+///
+/// Used for request payloads, client responses and incoming
+/// [`WebSocket`](crate::ws::WebSocket) messages. See [`Codec`] for an
+/// example.
 pub trait Decoder<T>: Codec {
     /// Decodes a buffered request body.
     ///
-    /// The error message is sent back in the `400` response's
-    /// [`DecodeError`].
+    /// # Errors
+    ///
+    /// Returns a message when `body` isn't a valid `T`. The message is sent
+    /// back in the `400` response's [`DecodeError`].
     fn decode(body: Bytes) -> Result<T, String>;
 }
 
-/// One codec or a tuple of codecs, as an [`Encoded`](crate::Encoded) body's
-/// first parameter. Users never implement it by hand.
+/// One codec or a tuple of two to five codecs, as an
+/// [`Encoded`](crate::Encoded) body's first parameter. Users never implement
+/// it by hand: every [`Codec`] and every tuple of them is one.
 #[doc(hidden)]
 pub trait Codecs: Send + 'static {
     /// Every codec's media type, in order.
@@ -189,7 +318,20 @@ codec_tuples! {
     (A 0, B 1, C 2, D 3, E 4);
 }
 
-/// `application/json`, with `serde_json`.
+/// `application/json`, with [`serde_json`](https://docs.rs/serde_json).
+///
+/// Encodes any `T: Serialize` and decodes any `T: DeserializeOwned`. A
+/// payload also accepts `application/*+json` content types. It is the codec
+/// of a body type with no wrapper and of [`Json<T>`](crate::Json).
+///
+/// ```
+/// use ruse::codec::{Decoder, Encoder, Json};
+///
+/// let bytes = <Json as Encoder<_>>::encode(vec![1, 2]).unwrap();
+/// assert_eq!(bytes, "[1,2]");
+/// let numbers: Vec<u8> = <Json as Decoder<_>>::decode(bytes).unwrap();
+/// assert_eq!(numbers, [1, 2]);
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct Json;
 
@@ -219,8 +361,27 @@ pub(crate) fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<Bytes, BoxErro
 /// `application/x-www-form-urlencoded`.
 ///
 /// Decoding follows the same rules as the query string: a repeated key fills
-/// a `Vec`, and scalars are parsed from their text. Encoding needs a struct
-/// of scalars or lists of scalars.
+/// a `Vec`, an absent list is empty, and scalars are parsed from their text.
+/// Encoding needs a struct of scalars or lists of scalars: a list is sent as
+/// a repeated key and `None` as no key, and a nested struct fails to encode.
+/// It is the codec of [`Form<T>`](crate::Form).
+///
+/// ```
+/// use ruse::codec::{Decoder, Encoder, Form};
+///
+/// #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct Search {
+///     q: String,
+///     tag: Vec<String>,
+///     page: Option<u32>,
+/// }
+///
+/// let search = Search { q: "red crab".into(), tag: vec!["rust".into(), "sea".into()], page: None };
+/// let bytes = <Form as Encoder<_>>::encode(&search).unwrap();
+/// assert_eq!(bytes, "q=red+crab&tag=rust&tag=sea");
+/// let decoded: Search = <Form as Decoder<_>>::decode(bytes).unwrap();
+/// assert_eq!(decoded, search);
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct Form;
 
@@ -289,7 +450,16 @@ pub(crate) fn form_encode(value: &str, out: &mut String) {
 /// `text/plain; charset=utf-8`.
 ///
 /// Encodes anything that converts into a `String` and decodes into anything
-/// that converts from one. The request body must be UTF-8.
+/// that converts from one. The request body must be UTF-8. It is the codec
+/// of [`Text<T>`](crate::Text).
+///
+/// ```
+/// use ruse::codec::{Decoder, Text};
+///
+/// let text: String = <Text as Decoder<_>>::decode("hello".into()).unwrap();
+/// assert_eq!(text, "hello");
+/// assert!(<Text as Decoder<String>>::decode(vec![0xff].into()).is_err());
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct Text;
 
@@ -318,7 +488,8 @@ impl<T: From<String>> Decoder<T> for Text {
 /// that converts from it.
 ///
 /// A binary payload accepts any request content type unless the declaration
-/// sets one.
+/// sets one with [`Payload::content_type`](crate::Payload::content_type). It
+/// is the codec of [`Bytes<T>`](crate::Bytes).
 #[derive(Clone, Copy, Debug)]
 pub struct Binary;
 
@@ -338,12 +509,36 @@ impl<T: From<Bytes>> Decoder<T> for Binary {
     }
 }
 
-/// `application/xml`, with `quick-xml`'s serde support.
+/// `application/xml`, with [`quick-xml`](https://docs.rs/quick-xml)'s serde
+/// support.
 ///
 /// The root element is named after the type. Attributes and text content
 /// follow `quick-xml`'s conventions: rename a field `@name` to make it an
-/// attribute and `$text` to make it the element's text.
+/// attribute and `$text` to make it the element's text. A payload also
+/// accepts `text/xml` and any `+xml` content type. It is the codec of
+/// [`Xml<T>`](crate::Xml).
+///
+/// # Feature flags
+///
+/// Only available with the `xml` feature, which is off by default.
+///
+/// ```
+/// use ruse::codec::{Encoder, Xml};
+///
+/// #[derive(serde::Serialize)]
+/// #[serde(rename = "user")]
+/// struct User {
+///     #[serde(rename = "@id")]
+///     id: u32,
+///     #[serde(rename = "$text")]
+///     name: String,
+/// }
+///
+/// let bytes = <Xml as Encoder<_>>::encode(User { id: 7, name: "Ferris".into() }).unwrap();
+/// assert_eq!(bytes, r#"<user id="7">Ferris</user>"#);
+/// ```
 #[cfg(feature = "xml")]
+#[cfg_attr(docsrs, doc(cfg(feature = "xml")))]
 #[derive(Clone, Copy, Debug)]
 pub struct Xml;
 

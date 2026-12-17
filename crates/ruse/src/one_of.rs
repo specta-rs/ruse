@@ -4,25 +4,59 @@
 //! encoding. The request's `Content-Type` picks one, and the handler
 //! receives a positional enum ([`Two`], [`Three`] or [`Four`]):
 //!
-//! ```ignore
-//! type CreatePostApi = Endpoint<
-//!     OneOf<(Json<NewPost>, Multipart<PostWithImage>)>,
-//!     response::Created<Post>,
-//! >;
+//! ```
+//! use ruse::{Endpoint, Json, OneOf, ReplyOf, RequestOf, Responses, Router, Text, one_of::Two, response};
+//! # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+//! # struct NewPost { title: String, body: String }
+//! # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+//! # struct Post { title: String }
+//!
+//! type CreatePostApi = Endpoint<OneOf<(Json<NewPost>, Text)>, response::Created<Post>>;
+//! const CREATE_POST: CreatePostApi = Endpoint::post("createPost", "/posts");
 //!
 //! async fn create_post(req: RequestOf<CreatePostApi>) -> ReplyOf<CreatePostApi> {
-//!     let post = match req.payload {
-//!         Two::A(post) => save(post),
-//!         Two::B(upload) => save_with_image(upload),
+//!     let title = match req.payload {
+//!         // `Content-Type: application/json`
+//!         Two::A(post) => post.title,
+//!         // `Content-Type: text/plain`: the first line is the title.
+//!         Two::B(text) => text.lines().next().unwrap_or_default().to_owned(),
 //!     };
-//!     Ok(Responses::new(post))
+//!     Ok(Responses::new(Post { title }))
 //! }
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() {
+//! let router = Router::new().with(CREATE_POST.handle(create_post));
+//! router.validate().unwrap();
+//!
+//! let request = http::Request::post("/posts")
+//!     .header("content-type", "text/plain")
+//!     .body(ruse::Body::from("Hello\nFirst post"))
+//!     .unwrap();
+//! let response = router.handle(request).await;
+//! assert_eq!(response.status(), 201);
+//! let body = response.into_body().collect().await.unwrap();
+//! assert_eq!(&body[..], br#"{"title":"Hello"}"#);
+//!
+//! // A content type no alternative accepts is `415 Unsupported Media Type`.
+//! let request = http::Request::post("/posts")
+//!     .header("content-type", "image/png")
+//!     .body(ruse::Body::empty())
+//!     .unwrap();
+//! assert_eq!(router.handle(request).await.status(), 415);
+//! # }
 //! ```
 //!
 //! Use [`Accepts`](crate::Accepts) instead when every content type decodes
 //! into the same type. The endpoint's [`Payload`](crate::Payload) limits apply
 //! to every alternative; a content type set there is ignored, so set it on
 //! the alternatives' codecs instead.
+//!
+//! Each alternative must accept different content types; router validation
+//! rejects an overlap such as two JSON bodies
+//! ([`AmbiguousPayload`](crate::ValidationErrorKind::AmbiguousPayload)).
+//! The typed [`client`](crate::client) can't send a `OneOf` payload yet;
+//! send the request through its transport directly.
 
 use std::{convert::Infallible, fmt, marker::PhantomData};
 
@@ -35,8 +69,12 @@ use crate::{
 
 /// A payload that is one of the alternatives in the tuple `L`.
 ///
-/// It only appears in endpoint types; the handler receives [`Two`],
-/// [`Three`] or [`Four`].
+/// It only appears in endpoint types and can't be constructed; the handler
+/// receives [`Two`], [`Three`] or [`Four`] as `req.payload`, with one
+/// variant per alternative in the same order. `L` is a tuple of two to four
+/// payload types such as [`Json<T>`](crate::Json), [`Form<T>`](crate::Form),
+/// [`Text`](crate::Text), [`Bytes`](crate::Bytes) or
+/// [`Multipart<T>`](crate::Multipart). See the [module docs](self).
 pub struct OneOf<L> {
     never: Infallible,
     _marker: PhantomData<fn() -> L>,
@@ -53,7 +91,7 @@ impl<L> DeclaredPayload for OneOf<L> {}
 
 crate::parts::payload_part!([L] OneOf<L>);
 
-/// One of two payloads.
+/// One of two payloads: the value of a `OneOf<(A, B)>` payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Two<A, B> {
     /// The first alternative.
@@ -62,7 +100,7 @@ pub enum Two<A, B> {
     B(B),
 }
 
-/// One of three payloads.
+/// One of three payloads: the value of a `OneOf<(A, B, C)>` payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Three<A, B, C> {
     /// The first alternative.
@@ -73,7 +111,7 @@ pub enum Three<A, B, C> {
     C(C),
 }
 
-/// One of four payloads.
+/// One of four payloads: the value of a `OneOf<(A, B, C, D)>` payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Four<A, B, C, D> {
     /// The first alternative.

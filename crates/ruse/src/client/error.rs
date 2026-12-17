@@ -12,6 +12,39 @@ use crate::{DecodeError, body::BoxError};
 /// A response with a declared error is [`Declared`](Self::Declared);
 /// everything else that stops a call from returning the endpoint's typed
 /// result is one of the other variants.
+///
+/// `E` is the endpoint's [`Errors`](crate::Errors): its own declared errors
+/// plus those of the middleware in its stack. Read it with
+/// `.get::<T, _>()`, `.is::<T, _>()` or `.take::<T, _>()`.
+///
+/// [`Display`](std::fmt::Display) gives a one-line description, and
+/// [`Error::source`](std::error::Error::source) returns the underlying
+/// [`DecodeError`] or transport error. `Debug` doesn't print a declared
+/// error's value, so `E` needn't be `Debug`.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Errors, Responses, Router, client::{Args, ClientError}, errors, response};
+///
+/// const ME: Endpoint<(), response::Ok<String>, response::Of<errors::Unauthorized>> =
+///     Endpoint::get("me", "/me");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new()
+///     .with(ME.handle(|_req| async { Err(Errors::new(errors::Unauthorized)) }));
+/// let client = ruse::test::client(router);
+///
+/// match ME.call(&client, Args::new((), (), (), ruse::NoPayload)).await {
+///     Ok(responses) => println!("signed in as {:?}", responses.get::<String, _>()),
+///     Err(ClientError::Declared(errors)) if errors.is::<errors::Unauthorized, _>() => {
+///         // Sign in again.
+///     }
+///     Err(other) => panic!("unexpected failure: {other}"),
+/// }
+/// # }
+/// ```
 pub enum ClientError<E> {
     /// The server returned one of the endpoint's declared errors.
     Declared(E),
@@ -28,6 +61,10 @@ pub enum ClientError<E> {
     /// [`Declared`](Self::Declared) instead.
     DecodeFailed(DecodeError),
     /// The server answered with a status no declaration covers.
+    ///
+    /// Also returned for a `404` from a route the server doesn't have, such
+    /// as when the client is missing [`Routes`](crate::client::Routes) for a
+    /// nested endpoint.
     Unexpected {
         /// The status the server sent.
         status: StatusCode,
@@ -48,9 +85,12 @@ pub enum ClientError<E> {
     /// The transport failed, such as a connection error or a body that
     /// failed while being read.
     Transport(BoxError),
-    /// The arguments couldn't be encoded into a request.
+    /// The arguments couldn't be encoded into a request, such as a path or
+    /// query value that isn't a scalar, a header value that isn't valid, or a
+    /// [`base_url`](crate::client::Client::base_url) that makes an invalid URL.
     Encode(String),
-    /// A declared response couldn't be decoded.
+    /// A response with a declared status couldn't be decoded into its
+    /// declaration, such as a body that doesn't match the declared type.
     Decode(String),
     /// The endpoint isn't part of the client's [`Routes`](crate::client::Routes),
     /// or it is mounted more than once and the client can't choose.

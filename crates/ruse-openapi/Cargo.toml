@@ -42,5 +42,9 @@ insta.workspace = true
 jsonschema.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [lints]
 workspace = true

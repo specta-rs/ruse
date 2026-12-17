@@ -18,6 +18,13 @@ specta = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
+# Path-only, so it is stripped on publish: the `bundled!` docs show a build
+# script that calls it.
+ruse-static-build = { path = "../ruse-static-build" }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true

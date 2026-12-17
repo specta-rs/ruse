@@ -18,5 +18,9 @@ http.workspace = true
 ruse.workspace = true
 worker = { workspace = true, features = ["http"] }
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [lints]
 workspace = true

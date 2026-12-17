@@ -4,12 +4,18 @@
 //! An endpoint's `In` can be a single part or a tuple of parts, so only the
 //! parts the endpoint has are written, in any order:
 //!
-//! ```ignore
-//! Endpoint<Path<UserPath>, ..>
-//! Endpoint<(Path<UserPath>, Headers<CommonHeaders>), ..>
-//! Endpoint<(Query<Search>, Json<CreateUser>), ..>
-//! Endpoint<Form<Signup>, ..>
-//! Endpoint<(), ..>                // no input at all
+//! ```
+//! # use ruse::{Endpoint, Form, Headers, Json, Path, Query, response};
+//! # #[derive(serde::Deserialize, specta::Type)] struct UserPath { id: u32 }
+//! # #[derive(serde::Deserialize, specta::Type)] struct CommonHeaders { authorization: String }
+//! # #[derive(serde::Deserialize, specta::Type)] struct Search { q: String }
+//! # #[derive(serde::Deserialize, specta::Type)] struct CreateUser { name: String }
+//! # #[derive(serde::Deserialize, specta::Type)] struct Signup { email: String }
+//! type GetUser = Endpoint<Path<UserPath>, response::Ok>;
+//! type GetUserAuthed = Endpoint<(Path<UserPath>, Headers<CommonHeaders>), response::Ok>;
+//! type CreateInSearch = Endpoint<(Query<Search>, Json<CreateUser>), response::Ok>;
+//! type SignupForm = Endpoint<Form<Signup>, response::Ok>;
+//! type Health = Endpoint<(), response::Ok>; // no input at all
 //! ```
 //!
 //! A payload is any payload type ([`Json<T>`](crate::Json),
@@ -54,27 +60,168 @@ macro_rules! part {
 part! {
     /// The path parameters, decoded into `T`.
     ///
-    /// `T`'s fields name the route's `:params`. The handler reads `req.path`.
+    /// `T`'s fields name the route's `:params`, and
+    /// [`Router::validate`](crate::Router::validate) checks that they match.
+    /// The handler reads `req.path`. Each segment is percent-decoded and
+    /// parsed from its text, so a field can be a number, a `bool` or an enum
+    /// of unit variants as well as a `String`.
+    ///
+    /// A segment that doesn't parse is answered with `400 Bad Request` and a
+    /// [`DecodeError`](crate::DecodeError) whose location is `path`.
+    ///
+    /// It only appears in endpoint types and has no values.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Path, Responses, Router, client::Args, response};
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct PostPath {
+    ///     user: String,
+    ///     post: u64,
+    /// }
+    ///
+    /// const GET_POST: Endpoint<Path<PostPath>, response::Ok<String>> =
+    ///     Endpoint::get("getPost", "/users/:user/posts/:post");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(GET_POST.handle(|req| async move {
+    ///     let PostPath { user, post } = req.path;
+    ///     Ok(Responses::new(format!("{user}#{post}")))
+    /// }));
+    ///
+    /// let client = ruse::test::client(router);
+    /// let path = PostPath { user: "ferris crab".into(), post: 3 };
+    /// let reply = GET_POST.call(&client, Args::new(path, (), (), ruse::NoPayload)).await.unwrap();
+    /// assert_eq!(reply.take::<String, _>().unwrap(), "ferris crab#3");
+    ///
+    /// // A segment that isn't a `u64` is a 400.
+    /// let request = http::Request::get("/users/ferris/posts/latest").body(ruse::Body::empty()).unwrap();
+    /// assert_eq!(client.transport().router().handle(request).await.status(), 400);
+    /// # }
+    /// ```
     Path
 }
 
 part! {
     /// The query string, decoded into `T`. The handler reads `req.query`.
+    ///
+    /// `T` is a struct whose fields are scalars, `Option`s or lists of
+    /// scalars. Values are percent-decoded (`+` is a space) and parsed from
+    /// their text. A repeated key fills a `Vec`, an absent list is empty, and
+    /// an absent `Option` is `None`; use `#[serde(default)]` for other
+    /// defaults. Nested structs aren't supported.
+    ///
+    /// A query string that doesn't decode is answered with
+    /// `400 Bad Request` and a [`DecodeError`](crate::DecodeError) whose
+    /// location is `query`.
+    ///
+    /// It only appears in endpoint types and has no values.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Body, Endpoint, Query, Responses, Router, response};
+    ///
+    /// #[derive(serde::Deserialize, specta::Type)]
+    /// struct Search {
+    ///     q: String,
+    ///     tag: Vec<String>,
+    ///     page: Option<u32>,
+    /// }
+    ///
+    /// const SEARCH: Endpoint<Query<Search>, response::Ok<String>> =
+    ///     Endpoint::get("search", "/search");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(SEARCH.handle(|req| async move {
+    ///     let Search { q, tag, page } = req.query;
+    ///     Ok(Responses::new(format!("{q} {tag:?} {}", page.unwrap_or(1))))
+    /// }));
+    ///
+    /// let get = |uri: &'static str| router.handle(http::Request::get(uri).body(Body::empty()).unwrap());
+    ///
+    /// let response = get("/search?q=red+crab&tag=rust&tag=sea").await;
+    /// let body = response.into_body().collect().await.unwrap();
+    /// assert_eq!(body, r#""red crab [\"rust\", \"sea\"] 1""#);
+    ///
+    /// // `q` is required and `page` must be a number.
+    /// assert_eq!(get("/search").await.status(), 400);
+    /// assert_eq!(get("/search?q=crab&page=two").await.status(), 400);
+    /// # }
+    /// ```
     Query
 }
 
 part! {
     /// Typed request headers, decoded into `T`. The handler reads
-    /// `req.headers`. Header names are matched lowercase.
+    /// `req.headers`.
+    ///
+    /// `T` is a struct whose field names are the lowercase header names, so
+    /// a field for `X-Request-Id` is spelled with
+    /// `#[serde(rename = "x-request-id")]` (or `rename_all = "kebab-case"`).
+    /// [`Router::validate`](crate::Router::validate) rejects an uppercase
+    /// name. Only the declared headers are read, so other headers never fail
+    /// the request, even with `#[serde(deny_unknown_fields)]`.
+    ///
+    /// Values are parsed from their text. A repeated header is joined with
+    /// `, `; a list field reads every comma-separated element, and an absent
+    /// list is empty. An absent `Option` is `None`.
+    ///
+    /// A missing required header, a value that doesn't parse or isn't UTF-8
+    /// is answered with `400 Bad Request` and a
+    /// [`DecodeError`](crate::DecodeError) whose location is `headers`.
+    ///
+    /// For a header no declaration describes, read
+    /// [`Request::raw`](crate::Request::raw) instead; for cookies,
+    /// [`Request::cookie`](crate::Request::cookie).
+    ///
+    /// It only appears in endpoint types and has no values.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Headers, Responses, Router, client::Args, response};
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// #[serde(rename_all = "kebab-case")]
+    /// struct TraceHeaders {
+    ///     x_request_id: String,
+    ///     x_retry: Option<u32>,
+    /// }
+    ///
+    /// const PING: Endpoint<Headers<TraceHeaders>, response::Ok<String>> =
+    ///     Endpoint::get("ping", "/ping");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(PING.handle(|req| async move {
+    ///     let TraceHeaders { x_request_id, x_retry } = req.headers;
+    ///     Ok(Responses::new(format!("{x_request_id} retry {}", x_retry.unwrap_or(0))))
+    /// }));
+    ///
+    /// let client = ruse::test::client(router);
+    /// let headers = TraceHeaders { x_request_id: "abc".into(), x_retry: Some(2) };
+    /// let reply = PING.call(&client, Args::new((), (), headers, ruse::NoPayload)).await.unwrap();
+    /// assert_eq!(reply.take::<String, _>().unwrap(), "abc retry 2");
+    /// # }
+    /// ```
     Headers
 }
 
 /// A slot no part has filled.
+///
+/// One of the two states of an [`InputParts`] slot; see [`Set`].
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct Unset;
 
 /// A slot filled with `T`.
+///
+/// One of the two states of an [`InputParts`] slot; see [`Unset`].
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct Set<T>(PhantomData<fn() -> T>);
@@ -94,6 +241,51 @@ impl<T> Sealed for Set<T> {}
 ///
 /// Implemented by [`Path`], [`Query`], [`Headers`], every payload type, `()`
 /// and tuples of up to four parts, which may nest. It is sealed.
+///
+/// A tuple merges its parts slot by slot with [`MergePath`], [`MergeQuery`],
+/// [`MergeHeaders`] and [`MergePayload`], so the order doesn't matter and
+/// shared parts can live in an alias:
+///
+/// ```
+/// use ruse::{Endpoint, Headers, Json, Path, response};
+/// # #[derive(serde::Deserialize, specta::Type)] struct UserPath { id: u32 }
+/// # #[derive(serde::Deserialize, specta::Type)] struct AuthHeaders { authorization: String }
+/// # #[derive(serde::Deserialize, specta::Type)] struct UpdateUser { name: String }
+///
+/// type UserScope = (Path<UserPath>, Headers<AuthHeaders>);
+/// type UpdateUserApi = Endpoint<(UserScope, Json<UpdateUser>), response::NoContent>;
+/// ```
+///
+/// # Compile errors
+///
+/// Declaring a part twice has no merge, and fails to compile with a message
+/// naming the part. Merge the fields into one type instead:
+///
+/// ```compile_fail
+/// use ruse::{Endpoint, Path, Responses, response};
+/// # #[derive(serde::Deserialize, specta::Type)] struct UserPath { id: u32 }
+/// # #[derive(serde::Deserialize, specta::Type)] struct PostPath { post: u32 }
+///
+/// const GET_POST: Endpoint<(Path<UserPath>, Path<PostPath>), response::Ok> =
+///     Endpoint::get("getPost", "/users/:id/posts/:post");
+///
+/// // error: the endpoint's input declares `Path` twice
+/// let _ = GET_POST.handle(|_req| async { Ok(Responses::new(())) });
+/// ```
+///
+/// A plain body type isn't a part on its own inside a tuple; wrap it in
+/// [`Json`](crate::Json):
+///
+/// ```compile_fail
+/// use ruse::{Endpoint, Path, Responses, response};
+/// # #[derive(serde::Deserialize, specta::Type)] struct UserPath { id: u32 }
+/// # #[derive(serde::Deserialize, specta::Type)] struct UpdateUser { name: String }
+///
+/// // error: `UpdateUser` is not an input part
+/// const UPDATE_USER: Endpoint<(Path<UserPath>, UpdateUser), response::NoContent> =
+///     Endpoint::put("updateUser", "/users/:id");
+/// let _ = UPDATE_USER.handle(|_req| async { Ok(Responses::new(())) });
+/// ```
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an input part",
@@ -115,7 +307,10 @@ pub trait InputParts: Sealed {
 // One merge trait per slot, so a duplicate names the part that's repeated.
 macro_rules! merge {
     ($trait:ident, $message:literal) => {
-        /// Combines one slot from two parts. Sealed.
+        /// Combines one slot from two parts of a tuple input. Sealed.
+        ///
+        /// Implemented when at most one side is [`Set`], so a part declared
+        /// twice fails to compile. See [`InputParts`].
         #[doc(hidden)]
         #[diagnostic::on_unimplemented(
                     message = $message,
@@ -156,6 +351,9 @@ merge!(
 );
 
 /// Resolves a slot to its type, `D` when it's unset. Sealed.
+///
+/// [`Request`](crate::Request) sees `()` for an unset path, query or
+/// headers slot and [`NoPayload`] for an unset payload.
 #[doc(hidden)]
 pub trait Slot<D>: Sealed {
     /// The slot's type.

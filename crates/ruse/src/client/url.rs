@@ -13,11 +13,34 @@ where
 {
     /// The endpoint's relative URL with `path` and `query` filled in.
     ///
-    /// This is the URL the client requests, without a base URL:
+    /// This is the URL the client requests, without a base URL. Use it for
+    /// links, redirects and `Location` headers, so they stay in step with
+    /// the route:
     ///
-    /// ```ignore
-    /// let url = GET_USER.url(&UserPath { id: 7 }, &());
-    /// assert_eq!(url, "/users/7");
+    /// ```
+    /// use ruse::{Endpoint, Path, Query, response};
+    /// use serde::{Deserialize, Serialize};
+    /// use specta::Type;
+    ///
+    /// #[derive(Deserialize, Serialize, Type)]
+    /// struct UserPath {
+    ///     id: String,
+    /// }
+    ///
+    /// #[derive(Deserialize, Serialize, Type)]
+    /// struct Fields {
+    ///     field: Vec<String>,
+    ///     limit: Option<u32>,
+    /// }
+    ///
+    /// const GET_USER: Endpoint<(Path<UserPath>, Query<Fields>), response::Ok<String>> =
+    ///     Endpoint::get("getUser", "/users/:id");
+    ///
+    /// let url = GET_USER.url(
+    ///     &UserPath { id: "a b".to_owned() },
+    ///     &Fields { field: vec!["name".to_owned(), "email".to_owned()], limit: None },
+    /// );
+    /// assert_eq!(url, "/users/a%20b?field=name&field=email");
     /// ```
     ///
     /// Path parameters are percent-encoded, and a `Vec` in the query becomes a
@@ -48,6 +71,36 @@ where
     /// # Errors
     ///
     /// Fails when a path or query value isn't a scalar the URL can encode.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Path, response};
+    /// use serde::{Deserialize, Serialize};
+    /// use specta::Type;
+    ///
+    /// #[derive(Deserialize, Serialize, Type)]
+    /// struct FilePath {
+    ///     name: String,
+    /// }
+    ///
+    /// #[derive(Deserialize, Serialize, Type)]
+    /// struct ListPath {
+    ///     names: Vec<String>,
+    /// }
+    ///
+    /// const GET_FILE: Endpoint<Path<FilePath>, response::Ok<String>> =
+    ///     Endpoint::get("getFile", "/files/:name");
+    /// const BAD: Endpoint<Path<ListPath>, response::Ok<String>> =
+    ///     Endpoint::get("bad", "/lists/:names");
+    ///
+    /// // `..` stays one literal segment.
+    /// let url = GET_FILE.try_url(&FilePath { name: "..".to_owned() }, &());
+    /// assert_eq!(url.unwrap(), "/files/%2E%2E");
+    ///
+    /// // A list can't be one path segment.
+    /// assert!(BAD.try_url(&ListPath { names: vec!["a".to_owned()] }, &()).is_err());
+    /// ```
     pub fn try_url(&self, path: &In::Path, query: &In::Query) -> Result<String, String> {
         let (pattern, _) = self.resolved_path();
         let path_pairs = path_pairs(path)?;

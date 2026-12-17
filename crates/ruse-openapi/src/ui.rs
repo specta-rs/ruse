@@ -38,6 +38,10 @@ impl From<Asset> for ruse::bytes::Bytes {
 }
 
 /// An endpoint serving one [`Asset`].
+#[cfg(any(
+    all(feature = "scalar-bundled", not(feature = "scalar-cdn")),
+    all(feature = "swagger-bundled", not(feature = "swagger-cdn")),
+))]
 type AssetApi = Endpoint<(), response::Ok<ruse::Bytes<Asset>>>;
 
 /// An endpoint serving one revalidatable HTML page.
@@ -54,6 +58,10 @@ type PageApi = Endpoint<
 ///
 /// Its operation id is `"{docs}.{id}"`, namespaced by the docs path so
 /// several docs routers can be merged into one router.
+#[cfg(any(
+    all(feature = "scalar-bundled", not(feature = "scalar-cdn")),
+    all(feature = "swagger-bundled", not(feature = "swagger-cdn")),
+))]
 pub(crate) fn asset_endpoint(
     docs: &'static str,
     id: &'static str,

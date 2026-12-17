@@ -1442,6 +1442,8 @@ dependencies = [
  "http-body",
  "multer",
  "quick-xml",
+ "ruse-hyper",
+ "ruse-openapi",
  "serde",
  "serde_json",
  "specta",
@@ -1589,6 +1591,7 @@ version = "0.2.4"
 dependencies = [
  "http",
  "ruse",
+ "ruse-static-build",
  "serde",
  "sha2",
  "specta",

@@ -1,0 +1,112 @@
+# Servers, Workers, OpenAPI, clients, tracing and static files
+
+## Tokio + hyper (`ruse-hyper`)
+
+```rust
+ruse_hyper::serve("0.0.0.0:3000", router).await?;          // &str, SocketAddr, (IpAddr, u16)
+ruse_hyper::serve(tokio::net::TcpListener::bind(addr).await?, router).await?; // or a listener
+```
+
+`serve` validates the router first (`ServeError::Validation`), then serves
+HTTP/1.1 with streaming bodies and WebSocket upgrades, and runs until an I/O
+error (`ServeError::Io`). There is no graceful shutdown: drop the future
+(for example in `tokio::select!`) to stop. Build the router however you like, including `async` setup, before
+calling it. Docs: <https://docs.rs/ruse-hyper>, <https://hyper.rs>.
+
+## Cloudflare Workers (`ruse-workers`)
+
+```toml
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ruse = "0.2"
+ruse-workers = "0.2"
+ruse-openapi = { version = "0.2", features = ["scalar-cdn"] } # keep the bundle out of the wasm
+worker = { version = "0.9", features = ["http"] }
+```
+
+```rust
+use std::sync::OnceLock;
+
+static APP: OnceLock<ruse_workers::App> = OnceLock::new();
+
+#[worker::event(fetch)]
+async fn fetch(
+    request: worker::HttpRequest,
+    env: worker::Env,
+    ctx: worker::Context,
+) -> worker::Result<ruse_workers::HttpResponse> {
+    APP.get_or_init(|| {
+        // Runs once per isolate; may read `env` bindings (the future may be !Send).
+        ruse_workers::App::lazy(|env| async move {
+            let greeting = env.var("GREETING").map_or("Hello".to_owned(), |v| v.to_string());
+            router(greeting)
+        })
+    })
+    .handle(request, &env, &ctx)
+    .await
+}
+```
+
+Use `App::new(router)?` (validates, returns `Result`) when nothing needs `Env`. Build with
+`worker-build` and run with `wrangler dev`; see
+<https://github.com/specta-rs/ruse/tree/main/examples/workers>,
+<https://docs.rs/worker> and
+<https://developers.cloudflare.com/workers/languages/rust/>.
+Timers inside handlers must be Workers-compatible (`worker::Delay`), not
+`tokio::time`.
+
+## OpenAPI (`ruse-openapi`)
+
+```rust
+use ruse_openapi::{Info, OpenAPI, generate, json_endpoint};
+
+let spec = generate(&router, Info::new("My API", "1.0.0"))?;    // validates too
+let router = router
+    .with(json_endpoint("/openapi.json", spec))                   // add AFTER generate
+    .merge(ruse_openapi::scalar::docs("/docs", "/openapi.json"))  // feature scalar-bundled | scalar-cdn
+    .merge(ruse_openapi::swagger::docs("/swagger", "/openapi.json")); // swagger-bundled | swagger-cdn
+```
+
+Annotations (`OpenAPI::Summary`, `Description`, `Tags`, `Deprecated`,
+`Exclude`, `ExternalDocs`, `License`, `Servers`, `Override`, `Transform`,
+`AdditionalSchemas`) go on endpoints, `Response::new()`/`Payload::new()`
+declarations, `Group::annotate` (the tag) / `Group::annotate_endpoints`, and
+`Router::annotate` (the document). Each has a table of valid levels on
+<https://docs.rs/ruse-openapi>. TypeScript clients: generate from the document
+with an OpenAPI generator such as Hey API
+(<https://github.com/specta-rs/ruse/blob/main/docs/typescript.md>).
+
+## Rust HTTP client (`ruse-client`)
+
+```rust
+let client = ruse_client::client("https://api.example.com")
+    .routes(ruse_client::Routes::of(&router())); // applies group/nest prefixes
+let user = GET_USER.call(&client, Args::new(UserPath { id: 1 }, (), (), ruse::NoPayload)).await?;
+```
+
+Uses `reqwest`; `ruse_client::client_with(reqwest_client, base_url)` takes your
+own. Same API as `ruse::test::client`.
+
+## Tracing (`ruse-tracing`)
+
+```rust
+tracing_subscriber::fmt().init();
+let router = router.layer(ruse_tracing::Tracing::new());
+```
+
+One span per request (including 404s), with the endpoint's operation id and
+route; see <https://docs.rs/ruse-tracing> for the exact fields and options
+(`.level(..)`, `.headers(..)`).
+
+## Static files (`ruse-static`, `ruse-static-build`)
+
+Serve a directory at run time: `StaticAssets::disk("public").attach(router)`.
+Embed a build output: in `build.rs`, `ruse_static_build::bundle!(web, "web/dist")`;
+in code, `ruse_static::bundled!(web).spa_index("index.html").attach(router)`.
+`attach` installs the site as the router's root fallback, so endpoints always
+win and a router can have only one attached site (use `into_router()` +
+`Router::nest` for several). Assets get `ETag`s and answer conditional
+`GET`/`HEAD` with `304`. Use `.exclude_prefix("/api")` so unknown API paths
+404 instead of getting the SPA index.

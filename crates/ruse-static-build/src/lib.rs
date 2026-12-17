@@ -1,29 +1,77 @@
 //! Build-script helper for embedding static assets with `ruse-static`.
 //!
 //! Declare each asset set with [`bundle!`] in `build.rs` and load only the
-//! sets your binary uses with [`ruse_static::bundled!`]:
+//! sets your binary uses with [`ruse_static::bundled!`]. The result is a
+//! [`ruse_static::StaticAssets`] that serves the directory from disk in debug
+//! builds and from bytes embedded in the binary in release builds, so the same
+//! code works for local development and for a self-contained release binary.
 //!
-//! ```ignore
-//! // build.rs
+//! # Examples
+//!
+//! `Cargo.toml`:
+//!
+//! ```toml
+//! [dependencies]
+//! ruse = "0.2"
+//! ruse-static = "0.2"
+//!
+//! [build-dependencies]
+//! ruse-static-build = "0.2"
+//! ```
+//!
+//! `build.rs`, bundling two directories:
+//!
+//! ```no_run
+//! # #![allow(clippy::needless_doctest_main)]
 //! fn main() {
 //!     if let Err(error) = ruse_static_build::bundle!(web, "web/dist") {
 //!         panic!("could not bundle the web UI: {error}");
 //!     }
-//! }
-//!
-//! // src/main.rs
-//! fn assets() -> ruse_static::StaticAssets {
-//!     ruse_static::bundled!(web)
+//!     if let Err(error) = ruse_static_build::bundle!(docs, "docs/build") {
+//!         panic!("could not bundle the docs: {error}");
+//!     }
 //! }
 //! ```
 //!
-//! Paths are resolved relative to `CARGO_MANIFEST_DIR`. Debug builds may omit
-//! the directory and serve it from disk at runtime without depending on its
-//! contents at compile time; release builds fail clearly when it is missing
-//! and embed every file at compile time. Each named bundle is written to its
-//! own generated file, so a bundle that is not referenced by
+//! `src/main.rs`, serving `web` at the root and `docs` under `/docs`:
+//!
+//! ```
+//! # // This crate does not depend on `ruse` or `ruse-static`, and doctests
+//! # // have no `OUT_DIR`, so this is only parsed.
+//! # #[cfg(any())]
+//! fn router() -> ruse::Router {
+//!     let docs = ruse_static::bundled!(docs).into_router();
+//!     ruse_static::bundled!(web).attach(ruse::Router::new().nest("/docs", docs))
+//! }
+//! ```
+//!
+//! # Debug and release builds
+//!
+//! Paths are resolved relative to `CARGO_MANIFEST_DIR` (the directory of the
+//! package's `Cargo.toml`). The profile is read from Cargo's `PROFILE`
+//! variable, so it is `debug` for the `dev` and `test` profiles and
+//! `release` for `release` and custom profiles inheriting from it.
+//!
+//! - **Debug**: the generated code is
+//!   [`StaticAssets::disk`](https://docs.rs/ruse-static/latest/ruse_static/struct.StaticAssets.html#method.disk)
+//!   with the absolute directory path. The directory may be missing, and its
+//!   contents never cause a Rust rebuild, so a frontend dev server or watcher
+//!   can rewrite it freely.
+//! - **Release**: every file below the directory is embedded with
+//!   [`include_bytes!`] through
+//!   [`StaticAssets::embedded`](https://docs.rs/ruse-static/latest/ruse_static/struct.StaticAssets.html#method.embedded),
+//!   and each file and directory is tracked with `cargo:rerun-if-changed`.
+//!   A missing directory is an error: build the frontend before
+//!   `cargo build --release`.
+//!
+//! Each named bundle is written to its own generated file,
+//! `$OUT_DIR/ruse-static-<name>.rs`, so a bundle that is not referenced by
 //! `bundled!` never contributes bytes to the binary.
+//!
+//! [`ruse_static::bundled!`]: https://docs.rs/ruse-static/latest/ruse_static/macro.bundled.html
+//! [`ruse_static::StaticAssets`]: https://docs.rs/ruse-static/latest/ruse_static/struct.StaticAssets.html
 #![forbid(unsafe_code)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 use std::env;
 use std::fmt::{self, Write as _};
@@ -34,6 +82,11 @@ const PREFIX: &str = "ruse-static-";
 const SUFFIX: &str = ".rs";
 
 /// An error generating the embedded asset bundle.
+///
+/// Returned by [`bundle()`] and [`bundle!`]. It carries a human-readable
+/// message (via [`Display`](fmt::Display)) naming the problem and the path
+/// involved; a build script should usually `panic!` with it so Cargo shows it
+/// and fails the build.
 #[derive(Debug)]
 pub struct Error {
     message: String,
@@ -57,7 +110,22 @@ impl std::error::Error for Error {}
 
 /// Bundles a named asset set, using `$name` as both the name and Rust ident.
 ///
-/// This is equivalent to `ruse_static_build::bundle(stringify!($name), $directory)`.
+/// This is equivalent to `ruse_static_build::bundle(stringify!($name), $directory)`,
+/// and evaluates to its `Result<(), Error>`. Taking an identifier means the
+/// name is checked by the compiler and reads the same as the matching
+/// [`ruse_static::bundled!($name)`](https://docs.rs/ruse-static/latest/ruse_static/macro.bundled.html)
+/// call. Use [`bundle()`] directly when the name is computed at build time.
+///
+/// # Examples
+///
+/// In `build.rs`:
+///
+/// ```no_run
+/// # #![allow(clippy::needless_doctest_main)]
+/// fn main() {
+///     ruse_static_build::bundle!(web, "web/dist").expect("bundle the web UI");
+/// }
+/// ```
 #[macro_export]
 macro_rules! bundle {
     ($name:ident, $directory:expr $(,)?) => {
@@ -66,12 +134,55 @@ macro_rules! bundle {
 }
 
 /// Bundles `directory` as the asset set named `name` for
-/// `ruse_static::bundled!(name)`.
+/// [`ruse_static::bundled!(name)`](https://docs.rs/ruse-static/latest/ruse_static/macro.bundled.html).
 ///
-/// Call this from a Cargo build script. Every file below the directory is
-/// embedded into release builds and tracked with `cargo:rerun-if-changed`.
-/// Debug builds read the directory from disk at runtime, so they neither
-/// require it to exist nor depend on its contents at compile time.
+/// Call this from a Cargo build script. A relative `directory` is resolved
+/// against `CARGO_MANIFEST_DIR`; an absolute one is used as-is. Every file
+/// below the directory is embedded into release builds and tracked with
+/// `cargo:rerun-if-changed`; files are keyed by their path relative to the
+/// directory, with `/` separators, and hidden files are included. Debug
+/// builds read the directory from disk at runtime, so they neither require it
+/// to exist nor depend on its contents at compile time. See the
+/// [crate docs](crate#debug-and-release-builds) for details.
+///
+/// Calling it again with the same `name` overwrites the earlier bundle.
+///
+/// # Errors
+///
+/// Returns an [`Error`] when:
+///
+/// - `name` is not a plain Rust identifier (ASCII letters, digits and `_`,
+///   not starting with a digit), since it must match the `bundled!` ident;
+/// - `CARGO_MANIFEST_DIR` or `OUT_DIR` is unset, which means it was not
+///   called from a build script;
+/// - in a release build, the directory is missing, is not a directory, or
+///   cannot be read;
+/// - the generated file cannot be written to `OUT_DIR`.
+///
+/// # Examples
+///
+/// In `build.rs`, with the name chosen at build time:
+///
+/// ```no_run
+/// # #![allow(clippy::needless_doctest_main)]
+/// fn main() {
+///     let theme = std::env::var("APP_THEME").unwrap_or_else(|_| "light".to_owned());
+///     println!("cargo:rerun-if-env-changed=APP_THEME");
+///     if let Err(error) = ruse_static_build::bundle("theme", format!("themes/{theme}")) {
+///         panic!("could not bundle the theme: {error}");
+///     }
+/// }
+/// ```
+///
+/// The name is checked before anything else:
+///
+/// ```
+/// let error = ruse_static_build::bundle("web-ui", "web/dist").unwrap_err();
+/// assert_eq!(
+///     error.to_string(),
+///     "`web-ui` is not a valid Rust identifier for an asset bundle name",
+/// );
+/// ```
 pub fn bundle(name: &str, directory: impl AsRef<Path>) -> Result<(), Error> {
     validate_name(name)?;
     let manifest_dir = env::var_os("CARGO_MANIFEST_DIR").ok_or_else(|| {
