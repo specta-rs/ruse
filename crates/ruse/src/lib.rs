@@ -447,6 +447,8 @@ pub use parts::{
     Headers, InputParts, MergeHeaders, MergePath, MergePayload, MergeQuery, Path, Query, Set, Slot,
     Unset,
 };
+#[doc(hidden)]
+pub use parts::{MergeSlots, ResolveSlots, SlotMarkers};
 pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
 pub use response::{NoHeaders, Response, WithHeaders};
 pub use router::Router;

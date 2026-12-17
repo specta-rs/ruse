@@ -1,3 +1,11 @@
+error[E0046]: not all trait items implemented, missing: `Slots`
+  --> tests/ui/sealed_parts.rs:13:1
+   |
+13 | impl InputParts for Cookies {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `Slots` in implementation
+   |
+   = help: implement the missing item: `type Slots = /* Type */;`
+
 error[E0277]: the trait bound `Cookies: ruse::parts::sealed::Sealed` is not satisfied
   --> tests/ui/sealed_parts.rs:13:21
    |

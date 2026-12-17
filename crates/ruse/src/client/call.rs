@@ -15,6 +15,7 @@ use crate::{
     union::{DecodeResponses, Errors, ResponseSet, Responses},
 };
 
+use std::{future::Future, pin::Pin};
 use serde::Serialize;
 
 impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
@@ -129,28 +130,31 @@ where
     /// the endpoint's stack, when a response can't be decoded (use
     /// [`call_raw`](Self::call_raw)), or when the payload has no client
     /// encoder (`Multipart`, `MultipartStream` and `OneOf` payloads).
-    pub async fn call<T: Transport, A, Idx>(
-        &self,
-        client: &Client<T, A>,
+    pub fn call<'a, T: Transport + Sync, A, Idx>(
+        &'a self,
+        client: &'a Client<T, A>,
         args: Args<In>,
-    ) -> Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>
+    ) -> Pin<Box<dyn Future<Output = Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>> + Send + 'a>>
     where
         A: Authenticated<SecuredOf<G>, Idx>,
-        Out: ResponseSet + DecodeResponses + DecodeBodyless,
-        ErrorsWith<G, Err>: DecodeResponses + DecodeBodyless,
+        Out: ResponseSet + DecodeResponses + DecodeBodyless + Send + Sync,
+        ErrorsWith<G, Err>: DecodeResponses + DecodeBodyless + Send + Sync,
+        Err: Send + Sync,
     {
-        let response = self.send(client, args).await?;
-        let (parts, body) = response.into_parts();
-        decode::decode_response(
-            self.response_values(),
-            self.merged_error_values(),
-            parts.status,
-            &parts.headers,
-            body,
-            self.method() == Method::Head,
-            client.response_limit(),
-        )
-        .await
+        Box::pin(async move {
+            let response = self.send(client, args).await?;
+            let (parts, body) = response.into_parts();
+            decode::decode_response(
+                self.response_values(),
+                self.merged_error_values(),
+                parts.status,
+                &parts.headers,
+                body,
+                self.method() == Method::Head,
+                client.response_limit(),
+            )
+            .await
+        })
     }
 
     /// Calls the endpoint and returns the decoded response with its raw

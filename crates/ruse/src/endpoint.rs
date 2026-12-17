@@ -13,7 +13,7 @@ use crate::{
     meta::ResponseMeta,
     method::Method,
     middleware::{
-        Admits, Chain, ErrorsWith, Layers, Level, Membership, Middlewares, NoOwnMiddleware,
+        Admits, ErrorsWith, Layers, Level, NoOwnMiddleware,
         ProvidesOf, Stack, Supplied, TakeValues,
         list::{Exactly, Nil, TypeList},
         supply,
@@ -797,15 +797,15 @@ where
     pub fn handle<F, Fut, HIn, HP, HOut, HErr, Idx>(
         self,
         handler: F,
-    ) -> <G::Group as Membership>::Handled
+    ) -> G::Handled
     where
         G::Own: NoOwnMiddleware,
-        <G::Group as Membership>::Policy: Admits<G::Own>,
-        G::Middleware: Chain<Nil, Idx>,
+        G::Policy: Admits<G::Own>,
+        G::Middleware: crate::middleware::ValidStack<Nil, Idx>,
         In: Specifies<HIn>,
-        ProvidesOf<Self>: Specifies<HP>,
+        G::Provides: Specifies<HP>,
         Out: Specifies<HOut>,
-        MergedErrors<Self>: Specifies<HErr>,
+        G::WithErrors<Err>: Specifies<HErr>,
         HIn: InputType + 'static,
         HP: TakeValues,
         HOut: 'static,
@@ -885,16 +885,16 @@ where
         self,
         layers: L,
         handler: F,
-    ) -> <G::Group as Membership>::Handled
+    ) -> G::Handled
     where
         L: TypeList<List: Layers>,
         G::Own: Exactly<<L::List as Layers>::Middleware, LI>,
-        <G::Group as Membership>::Policy: Admits<G::Own>,
-        G::Middleware: Chain<Nil, Idx>,
+        G::Policy: Admits<G::Own>,
+        G::Middleware: crate::middleware::ValidStack<Nil, Idx>,
         In: Specifies<HIn>,
-        ProvidesOf<Self>: Specifies<HP>,
+        G::Provides: Specifies<HP>,
         Out: Specifies<HOut>,
-        MergedErrors<Self>: Specifies<HErr>,
+        G::WithErrors<Err>: Specifies<HErr>,
         HIn: InputType + 'static,
         HP: TakeValues,
         HOut: 'static,
@@ -935,13 +935,13 @@ where
         raw: bool,
         has_payload: bool,
         own: &[Supplied],
-    ) -> <G::Group as Membership>::Handled {
+    ) -> G::Handled {
         let (path, invalid_prefix) = self.resolved_path();
         let mut slots = Vec::new();
         G::slots(&mut slots);
         supply(&mut slots, Level::Endpoint, own);
         let handler = make(self.responses.metas(), self.merged_error_values().metas());
-        <G::Group as Membership>::wrap(ErasedEndpoint::new(
+        G::wrap(ErasedEndpoint::new(
             self.method,
             self.id,
             path.clone(),
@@ -999,11 +999,11 @@ impl<In, Out, Err, G: Stack> Endpoint<In, Out, Err, G> {
     }
 
     /// The endpoint's error declarations followed by its middleware's.
-    pub(crate) fn merged_error_values(&self) -> MergedErrors<Self>
+    pub(crate) fn merged_error_values(&self) -> G::WithErrors<Err>
     where
         Err: ResponseSet,
     {
-        <G::Middleware as Middlewares>::with_errors(self.errors)
+        G::with_errors(self.errors)
     }
 }
 

@@ -946,6 +946,29 @@ pub trait Stack: sealed::Sealed + 'static {
     /// The endpoint's own middleware, from [`With`], whose layers are
     /// supplied with [`Endpoint::handle_with`](crate::Endpoint::handle_with).
     type Own: Middlewares;
+    /// What handling an endpoint in this stack returns.
+    #[doc(hidden)]
+    type Handled;
+    /// The API policy that admits this stack's own middleware.
+    #[doc(hidden)]
+    type Policy: 'static;
+    /// The values the effective middleware provide, outermost first.
+    #[doc(hidden)]
+    type Provides: List;
+    /// The middleware with security schemes, outermost first.
+    #[doc(hidden)]
+    type Secured: List;
+    /// The endpoint's errors followed by the effective middleware's.
+    #[doc(hidden)]
+    type WithErrors<Err: ResponseSet>: ResponseSet;
+
+    /// Appends the effective middleware's errors to `errors`.
+    #[doc(hidden)]
+    fn with_errors<Err: ResponseSet>(errors: Err) -> Self::WithErrors<Err>;
+
+    /// Tags an endpoint with this stack's group.
+    #[doc(hidden)]
+    fn wrap(endpoint: crate::ErasedEndpoint) -> Self::Handled;
 
     /// The slots of the effective middleware, outermost first.
     #[doc(hidden)]
@@ -958,6 +981,19 @@ impl Stack for () {
     type Group = ();
     type Middleware = Nil;
     type Own = Nil;
+    type Handled = crate::ErasedEndpoint;
+    type Policy = ();
+    type Provides = Nil;
+    type Secured = Nil;
+    type WithErrors<Err: ResponseSet> = Err;
+
+    fn with_errors<Err: ResponseSet>(errors: Err) -> Err {
+        errors
+    }
+
+    fn wrap(endpoint: crate::ErasedEndpoint) -> Self::Handled {
+        endpoint
+    }
 
     #[allow(private_interfaces)]
     fn slots(_: &mut Vec<Slot>) {}
@@ -977,6 +1013,22 @@ where
         <G::Middleware as TypeList>::List,
     >>::Output;
     type Own = Nil;
+    type Handled = Handled<G>;
+    type Policy = <G::Api as ApiDef>::Policy;
+    type Provides = <Self::Middleware as Middlewares>::Provides;
+    type Secured = <Self::Middleware as Middlewares>::Secured;
+    type WithErrors<Err: ResponseSet> = <Self::Middleware as Middlewares>::WithErrors<Err>;
+
+    fn with_errors<Err: ResponseSet>(errors: Err) -> Self::WithErrors<Err> {
+        <Self::Middleware as Middlewares>::with_errors(errors)
+    }
+
+    fn wrap(endpoint: crate::ErasedEndpoint) -> Self::Handled {
+        Handled {
+            endpoint,
+            _marker: PhantomData,
+        }
+    }
 
     #[allow(private_interfaces)]
     fn slots(out: &mut Vec<Slot>) {
@@ -998,6 +1050,19 @@ where
     type Group = S::Group;
     type Middleware = <S::Middleware as Concat<M::List>>::Output;
     type Own = <S::Own as Concat<M::List>>::Output;
+    type Handled = S::Handled;
+    type Policy = S::Policy;
+    type Provides = <Self::Middleware as Middlewares>::Provides;
+    type Secured = <Self::Middleware as Middlewares>::Secured;
+    type WithErrors<Err: ResponseSet> = <Self::Middleware as Middlewares>::WithErrors<Err>;
+
+    fn with_errors<Err: ResponseSet>(errors: Err) -> Self::WithErrors<Err> {
+        <Self::Middleware as Middlewares>::with_errors(errors)
+    }
+
+    fn wrap(endpoint: crate::ErasedEndpoint) -> Self::Handled {
+        S::wrap(endpoint)
+    }
 
     #[allow(private_interfaces)]
     fn slots(out: &mut Vec<Slot>) {
@@ -1165,13 +1230,12 @@ impl<G> std::fmt::Debug for Handled<G> {
 /// # type GetUserApi = Endpoint<(), response::Ok<String>, response::Of<errors::NotFound>, Users>;
 /// let _: ReplyOf<GetUserApi> = Err(Errors::new(errors::Conflict));
 /// ```
-pub type ErrorsWith<S, Err> = <<S as Stack>::Middleware as Middlewares>::WithErrors<Err>;
+pub type ErrorsWith<S, Err> = <S as Stack>::WithErrors<Err>;
 
 /// The values an endpoint's middleware provide, outermost first, as a cons
 /// list: the `P` of the [`Provided<P>`] a handler of the endpoint `E`
 /// receives.
-pub type ProvidesOf<E> =
-    <<<E as EndpointTypes>::Group as Stack>::Middleware as Middlewares>::Provides;
+pub type ProvidesOf<E> = <<E as EndpointTypes>::Group as Stack>::Provides;
 
 /// The values an endpoint's middleware provide, on
 /// [`Request::provided`](crate::Request::provided).
@@ -1306,7 +1370,7 @@ impl<P> std::fmt::Debug for Provided<P> {
 /// The security middleware of the group slot `S`, outermost first: the ones
 /// a client must [`authenticate`](crate::client::Client::authenticate) for
 /// to call an endpoint in it.
-pub type SecuredOf<S> = <<S as Stack>::Middleware as Middlewares>::Secured;
+pub type SecuredOf<S> = <S as Stack>::Secured;
 
 /// A client authenticated for `Self` (a list of security middleware) can
 /// call an endpoint whose stack has the security middleware `Required`.
@@ -1473,6 +1537,40 @@ where
     T: Chain<<Outer as Concat<<M::Provides as TypeList>::List>>::Output, Is>,
 {
 }
+
+/// Diagnostic uniqueness via head removal ambiguity.
+/// The provided types of a middleware stack each occur once, found by removing
+/// each head from the list: a duplicate leaves two removal indices and is
+/// ambiguous.
+#[doc(hidden)]
+pub trait UniqueProviders<Idx> {}
+impl UniqueProviders<Nil> for Nil {}
+impl<H, T, I, Is> UniqueProviders<Cons<I, Is>> for Cons<H, T>
+where
+    Cons<H, T>: Remove<H, I>,
+    T: UniqueProviders<Is>,
+{}
+
+/// Checks a middleware stack's requirements in order and that its provided
+/// types are unique.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the endpoint's middleware stack is not well formed",
+    label = "not well formed",
+    note = "each middleware's Requires must be provided outside it and no value may be provided twice"
+)]
+pub trait ValidStack<Outer, Idx> {}
+impl<Outer: List, Idx> ValidStack<Outer, Idx> for Nil
+where
+    Outer: UniqueProviders<Idx>,
+{}
+impl<Outer, M, T, I, Is> ValidStack<Outer, Cons<I, Is>> for Cons<M, T>
+where
+    Outer: List + Subset<<M::Requires as TypeList>::List, I>,
+    M: Middleware,
+    Outer: Concat<<M::Provides as TypeList>::List>,
+    T: ValidStack<<Outer as Concat<<M::Provides as TypeList>::List>>::Output, Is>,
+{}
 
 #[cfg(test)]
 mod tests {
