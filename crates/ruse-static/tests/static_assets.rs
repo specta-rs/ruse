@@ -234,7 +234,7 @@ async fn does_not_swallow_protocol_404s() {
 
     let response = call(site.assets(), request(Method::POST, "/api/missing", &[])).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert!(body(response).await.is_empty());
+    assert_eq!(body(response).await, b"");
 
     let response = call(
         site.assets().exclude_prefix("/oauth"),
@@ -409,9 +409,35 @@ async fn mounts_multiple_asset_sets_under_prefixes() {
         .handle(request(Method::GET, "/docs/api/missing", &[]))
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert!(body(response).await.is_empty());
+    assert_eq!(body(response).await, b"");
 
     let response = router.handle(request(Method::GET, "/login", &[])).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body(response).await, b"<html>web</html>");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn does_not_follow_symlinks_out_of_the_root() {
+    let outside = TempSite::new(&[("secret.txt", "secret")]);
+    let site = TempSite::new(&[
+        ("index.html", "<html>root</html>"),
+        ("assets/app.js", "app"),
+    ]);
+    std::os::unix::fs::symlink(outside.root.join("secret.txt"), site.root.join("leak.txt"))
+        .unwrap();
+    std::os::unix::fs::symlink(&outside.root, site.root.join("outside")).unwrap();
+    std::os::unix::fs::symlink(site.root.join("assets/app.js"), site.root.join("alias.js"))
+        .unwrap();
+
+    for path in ["/leak.txt", "/outside/secret.txt"] {
+        let assets = site.assets().without_spa_fallback();
+        let response = call(assets, request(Method::GET, path, &[])).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+
+    // A symlink that stays inside the root is still served.
+    let response = call(site.assets(), request(Method::GET, "/alias.js", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, b"app");
 }

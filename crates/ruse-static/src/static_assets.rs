@@ -133,8 +133,10 @@ impl StaticAssets {
     /// A relative `root` is resolved against the process's working directory.
     ///
     /// The `ETag` is recomputed from the file's bytes on every request. Only
-    /// regular files are served (symlinks are followed); I/O errors other than
-    /// "not found" produce an empty `500 Internal Server Error`.
+    /// regular files are served. Symlinks are followed as long as the file
+    /// they resolve to is inside `root`; one that leads outside it is a
+    /// `404`. I/O errors other than "not found" produce an empty
+    /// `500 Internal Server Error`.
     ///
     /// # Examples
     ///
@@ -455,9 +457,8 @@ impl StaticAssets {
         };
         let excluded = self.is_excluded(&normalized_path(&segments));
 
-        let resolved = match self.resolve(&segments, trailing_slash) {
-            Ok(resolved) => resolved,
-            Err(_) => return server_error(),
+        let Ok(resolved) = self.resolve(&segments, trailing_slash) else {
+            return server_error();
         };
 
         let method = request.method();
@@ -557,7 +558,17 @@ impl StaticAssets {
                 if !metadata.is_file() {
                     return Ok(None);
                 }
-                match std::fs::read(&path) {
+                // A symlink may point anywhere; only serve files whose real
+                // path is still inside the root.
+                let real = match (root.canonicalize(), path.canonicalize()) {
+                    (Ok(root), Ok(real)) if real.starts_with(&root) => real,
+                    (Ok(_), Ok(_)) => return Ok(None),
+                    (Err(error), _) | (_, Err(error)) if is_missing_file(&error) => {
+                        return Ok(None);
+                    }
+                    (Err(error), _) | (_, Err(error)) => return Err(error),
+                };
+                match std::fs::read(&real) {
                     Ok(bytes) => Ok(Some(Resource {
                         bytes: Cow::Owned(bytes),
                         etag: None,
