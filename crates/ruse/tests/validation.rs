@@ -41,6 +41,18 @@ struct PlainQuery {
 }
 
 #[derive(Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+enum DeviceMode {
+    DeviceOwner,
+    WorkProfile,
+}
+
+#[derive(Deserialize, Type)]
+struct EnumQuery {
+    mode: Option<DeviceMode>,
+}
+
+#[derive(Deserialize, Type)]
 struct CreateUser {
     name: String,
 }
@@ -70,6 +82,10 @@ async fn renamed_path_handler(_req: Request<Path<RenamedPath>>) -> Result<Respon
 }
 
 async fn query_handler(_req: Request<Query<PlainQuery>>) -> Result<Responses<()>> {
+    Ok(Responses::empty())
+}
+
+async fn enum_query_handler(_req: Request<Query<EnumQuery>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -279,6 +295,14 @@ fn a_valid_router_passes() {
         .with(Endpoint::<Path<UserPath>>::get("getUser", "/users/:id").handle(path_handler))
         .with(Endpoint::<Query<PlainQuery>>::get("listUsers", "/users").handle(query_handler))
         .with(Endpoint::<CreateUserIn>::post("createUser", "/users").handle(payload_handler));
+    router.validate().unwrap();
+}
+
+#[test]
+fn a_query_with_a_renamed_enum_is_valid() {
+    let router = Router::new().with(
+        Endpoint::<Query<EnumQuery>>::get("listByMode", "/devices").handle(enum_query_handler),
+    );
     router.validate().unwrap();
 }
 

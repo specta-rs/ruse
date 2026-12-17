@@ -716,10 +716,26 @@ fn is_string_decodable(data_type: &DataType, types: &Types) -> bool {
         DataType::Primitive(_) => true,
         DataType::Nullable(inner) => is_string_decodable(inner, types),
         DataType::List(list) => is_string_decodable(&list.ty, types),
-        DataType::Enum(data) => data
-            .variants
-            .iter()
-            .all(|(_, variant)| matches!(variant.fields, Fields::Unit)),
+        DataType::Enum(data) => {
+            // `specta_serde` rewrites an enum's unit variants into a single
+            // unnamed field wrapping the original enum variant so the exported
+            // shape keeps serde's renaming. Unwrap those when checking whether
+            // the enum is a string value.
+            let rewritten = data
+                .attributes
+                .contains_key("specta_serde:enum_repr_rewritten");
+            data.variants
+                .iter()
+                .all(|(_, variant)| match &variant.fields {
+                    Fields::Unit => true,
+                    Fields::Unnamed(fields) if rewritten && fields.fields.len() == 1 => fields
+                        .fields
+                        .first()
+                        .and_then(|field| field.ty.as_ref())
+                        .is_some_and(|ty| is_string_decodable(ty, types)),
+                    Fields::Named(_) | Fields::Unnamed(_) => false,
+                })
+        }
         DataType::Reference(Reference::Named(reference)) => match &reference.inner {
             NamedReferenceType::Inline { dt, .. } => is_string_decodable(dt, types),
             _ => types
