@@ -196,9 +196,46 @@ where
     L: IntoListener,
     F: Future<Output = ()> + Send,
 {
+    serve_with_graceful_shutdown_options(listener, router, shutdown, UpgradeDrain::Wait).await
+}
+
+/// How upgraded connections (currently `WebSocket`s) are handled during
+/// [`serve_with_graceful_shutdown_options`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpgradeDrain {
+    /// Wait for upgraded connections to close on their own.
+    #[default]
+    Wait,
+    /// Close upgraded connections as soon as shutdown begins.
+    Immediate,
+    /// Close upgraded connections if they are still open after this duration.
+    Timeout(std::time::Duration),
+}
+
+/// Like [`serve_with_graceful_shutdown`], with control over upgraded
+/// connections.
+///
+/// [`UpgradeDrain::Wait`] behaves like [`serve_with_graceful_shutdown`].
+/// [`UpgradeDrain::Immediate`] closes upgraded handlers as soon as `shutdown`
+/// resolves. [`UpgradeDrain::Timeout`] lets them run for the given duration
+/// after `shutdown` resolves and then closes them.
+///
+/// # Errors
+///
+/// Same as [`serve_with_graceful_shutdown`].
+pub async fn serve_with_graceful_shutdown_options<L, F>(
+    listener: L,
+    router: Router,
+    shutdown: F,
+    upgrade_drain: UpgradeDrain,
+) -> Result<(), ServeError>
+where
+    L: IntoListener,
+    F: Future<Output = ()> + Send,
+{
     router.validate()?;
     let listener = listener.into_listener().await?;
-    serve_listener_graceful(listener, router, shutdown).await
+    serve_listener_graceful(listener, router, shutdown, upgrade_drain).await
 }
 
 async fn serve_listener(listener: TcpListener, router: Router) -> Result<(), ServeError> {
@@ -230,6 +267,7 @@ async fn serve_listener_graceful<F>(
     listener: TcpListener,
     router: Router,
     shutdown: F,
+    upgrade_drain: UpgradeDrain,
 ) -> Result<(), ServeError>
 where
     F: Future<Output = ()> + Send,
@@ -261,11 +299,26 @@ where
         shards.assign(stream, &router);
     }
     drop(listener);
+    if matches!(upgrade_drain, UpgradeDrain::Immediate) {
+        tasks.close_upgraded();
+    }
     let _ = drain_tx.send(true);
     for join in shards.shutdown() {
         let _ = join.await;
     }
-    tasks.wait_zero().await;
+    match upgrade_drain {
+        UpgradeDrain::Timeout(timeout) => {
+            let deadline = tokio::time::Instant::now() + timeout;
+            if tokio::time::timeout_at(deadline, tasks.wait_zero())
+                .await
+                .is_err()
+            {
+                tasks.close_upgraded();
+                tasks.wait_zero().await;
+            }
+        }
+        UpgradeDrain::Wait | UpgradeDrain::Immediate => tasks.wait_zero().await,
+    }
     Ok(())
 }
 
@@ -452,12 +505,17 @@ fn is_connection_error(error: &io::Error) -> bool {
 /// graceful shutdown can wait for them.
 pub(crate) struct Tasks {
     count: watch::Sender<usize>,
+    upgraded_close: watch::Sender<bool>,
 }
 
 impl Tasks {
     pub(crate) fn new() -> Arc<Self> {
         let (count, _) = watch::channel(0);
-        Arc::new(Self { count })
+        let (upgraded_close, _) = watch::channel(false);
+        Arc::new(Self {
+            count,
+            upgraded_close,
+        })
     }
 
     pub(crate) fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
@@ -473,6 +531,14 @@ impl Tasks {
             let _guard = Guard(sender);
             future.await;
         });
+    }
+
+    pub(crate) fn upgraded_close(&self) -> watch::Receiver<bool> {
+        self.upgraded_close.subscribe()
+    }
+
+    pub(crate) fn close_upgraded(&self) {
+        let _ = self.upgraded_close.send_replace(true);
     }
 
     async fn wait_zero(&self) {

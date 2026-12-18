@@ -69,7 +69,18 @@ pub(crate) fn finish(
         on_upgrade.run(Transport(socket)).await;
     };
     if let Some(tasks) = tasks {
-        tasks.spawn(run);
+        let mut close = tasks.upgraded_close();
+        tasks.spawn(async move {
+            if *close.borrow() {
+                return;
+            }
+            tokio::select! {
+                () = run => {}
+                () = async {
+                    let _ = close.changed().await;
+                } => {}
+            }
+        });
     } else {
         tokio::spawn(run);
     }

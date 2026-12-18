@@ -17,6 +17,8 @@ USAGE:
 OPTIONS:
     -l, --listen <ADDRESS>       Public address to bind, for example 0.0.0.0:3000
         --drain-timeout <SECS>   Seconds to let old workers drain [default: 30]
+        --handoff-delay <SECS>   Seconds a new worker stays on standby before
+                                 the old worker drains [default: 2]
         --state-dir <PATH>       Discovery directory shared with workers
     -h, --help                   Print this help
     -V, --version                Print the version
@@ -51,6 +53,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .parse()
                     .map_err(|_| format!("invalid drain timeout: {value}"))?;
                 config = config.drain_timeout(Duration::from_secs(seconds));
+            }
+            "--handoff-delay" => {
+                let value = args.next().ok_or("--handoff-delay needs seconds")?;
+                let seconds: u64 = value
+                    .parse()
+                    .map_err(|_| format!("invalid handoff delay: {value}"))?;
+                config = config.handoff_delay(Duration::from_secs(seconds));
             }
             "--state-dir" => {
                 let value = args.next().ok_or("--state-dir needs a path")?;

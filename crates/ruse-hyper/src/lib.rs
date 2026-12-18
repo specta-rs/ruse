@@ -149,7 +149,9 @@
 //! that resolves when shutdown should begin. It stops accepting, lets
 //! in-progress requests finish, closes keep-alive connections after their
 //! current request, and waits for connections and upgraded `WebSocket`
-//! handlers to finish.
+//! handlers to finish. Use [`serve_with_graceful_shutdown_options`] with
+//! [`UpgradeDrain`] to close upgraded connections immediately or after a
+//! timeout instead of waiting for every WebSocket client to disconnect.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -159,4 +161,7 @@ mod serve;
 mod ws;
 
 pub use into_listener::IntoListener;
-pub use serve::{ServeError, serve, serve_with_graceful_shutdown};
+pub use serve::{
+    ServeError, UpgradeDrain, serve, serve_with_graceful_shutdown,
+    serve_with_graceful_shutdown_options,
+};

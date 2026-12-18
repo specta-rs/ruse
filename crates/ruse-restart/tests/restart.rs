@@ -223,11 +223,329 @@ async fn start_supervisor(
 }
 
 #[tokio::test]
+async fn falls_back_to_old_worker_when_new_worker_crashes_during_handoff() {
+    let dir = TestDir::new();
+    let config = Config::new()
+        .state_dir(dir.path())
+        .drain_timeout(Duration::from_secs(10))
+        .handoff_delay(Duration::from_millis(400));
+    let (address, supervisor) = start_supervisor(config.clone()).await;
+
+    let mut old_worker = tokio::spawn(serve_with(address, version_router("old"), config.clone()));
+    wait_version(address, "old").await;
+
+    let new_worker = tokio::spawn(serve_with(address, version_router("new"), config.clone()));
+    wait_version(address, "new").await;
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains(r#"{"version":"new"}"#), "{response}");
+
+    // Simulate the new process crashing before the handoff commits.
+    new_worker.abort();
+    let _ = new_worker.await;
+
+    wait_version(address, "old").await;
+    assert!(!old_worker.is_finished());
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains(r#"{"version":"old"}"#), "{response}");
+
+    let next_worker = tokio::spawn(serve_with(address, version_router("next"), config.clone()));
+    wait_version(address, "next").await;
+
+    // The old worker is retired after the handoff delay without waiting for
+    // the 10s drain timeout, and the replacement serves connections.
+    timeout(Duration::from_secs(3), &mut old_worker)
+        .await
+        .expect("old worker is removed after the handoff")
+        .unwrap()
+        .unwrap();
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains(r#"{"version":"next"}"#), "{response}");
+
+    supervisor.abort();
+    let _ = supervisor.await;
+    next_worker.abort();
+    let _ = next_worker.await;
+}
+
+#[tokio::test]
+async fn failed_new_worker_before_registration_keeps_old_worker_serving() {
+    let dir = TestDir::new();
+    let config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(30));
+    let (address, supervisor) = start_supervisor(config.clone()).await;
+
+    let old_worker = tokio::spawn(serve_with(address, version_router("old"), config.clone()));
+    wait_version(address, "old").await;
+
+    let invalid = Router::new()
+        .with(VersionApi::get("one", "/same").handle(|_| async {
+            Ok(Responses::new(Version {
+                version: "one".into(),
+            }))
+        }))
+        .with(VersionApi::get("two", "/same").handle(|_| async {
+            Ok(Responses::new(Version {
+                version: "two".into(),
+            }))
+        }));
+    let error = serve_with(address, invalid, config).await.unwrap_err();
+    assert!(matches!(error, RestartError::Validation(_)), "{error}");
+
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains(r#"{"version":"old"}"#), "{response}");
+    assert!(!old_worker.is_finished());
+
+    supervisor.abort();
+    let _ = supervisor.await;
+    old_worker.abort();
+    let _ = old_worker.await;
+}
+
+#[tokio::test]
+async fn websocket_drain_immediate_closes_after_drain_begins() {
+    let dir = TestDir::new();
+    let config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(200))
+        .drain_timeout(Duration::from_secs(5))
+        .websocket_drain(ruse_restart::WebSocketDrain::Immediate);
+    let (address, supervisor) = start_supervisor(config.clone()).await;
+
+    let mut old_worker = tokio::spawn(serve_with(
+        address,
+        chat_router("old", "old:"),
+        config.clone(),
+    ));
+    wait_version(address, "old").await;
+    let mut old_socket = connect_ws(address).await;
+    old_socket
+        .send(Message::text(r#"{"text":"one"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        old_socket.next().await.unwrap().unwrap(),
+        Message::text(r#"{"text":"old:one"}"#)
+    );
+
+    let new_worker = tokio::spawn(serve_with(
+        address,
+        chat_router("new", "new:"),
+        config.clone(),
+    ));
+    wait_version(address, "new").await;
+
+    // Still on standby during the handoff delay, so the socket is not dropped
+    // immediately when the new worker becomes active.
+    old_socket
+        .send(Message::text(r#"{"text":"two"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        old_socket.next().await.unwrap().unwrap(),
+        Message::text(r#"{"text":"old:two"}"#)
+    );
+
+    timeout(Duration::from_secs(5), &mut old_worker)
+        .await
+        .expect("old worker exits after immediate websocket drain")
+        .unwrap()
+        .unwrap();
+    drop(old_socket);
+
+    supervisor.abort();
+    let _ = supervisor.await;
+    new_worker.abort();
+    let _ = new_worker.await;
+}
+
+#[tokio::test]
+async fn websocket_drain_timeout_holds_socket_then_closes_it() {
+    let dir = TestDir::new();
+    let config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(20))
+        .drain_timeout(Duration::from_secs(5))
+        .websocket_drain(ruse_restart::WebSocketDrain::Timeout(
+            Duration::from_millis(300),
+        ));
+    let (address, supervisor) = start_supervisor(config.clone()).await;
+
+    let mut old_worker = tokio::spawn(serve_with(
+        address,
+        chat_router("old", "old:"),
+        config.clone(),
+    ));
+    wait_version(address, "old").await;
+    let mut old_socket = connect_ws(address).await;
+    old_socket
+        .send(Message::text(r#"{"text":"one"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        old_socket.next().await.unwrap().unwrap(),
+        Message::text(r#"{"text":"old:one"}"#)
+    );
+
+    let new_worker = tokio::spawn(serve_with(
+        address,
+        chat_router("new", "new:"),
+        config.clone(),
+    ));
+    wait_version(address, "new").await;
+
+    // The WebSocket is still held after the handoff delay starts draining.
+    sleep(Duration::from_millis(80)).await;
+    old_socket
+        .send(Message::text(r#"{"text":"two"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        old_socket.next().await.unwrap().unwrap(),
+        Message::text(r#"{"text":"old:two"}"#)
+    );
+
+    timeout(Duration::from_secs(5), &mut old_worker)
+        .await
+        .expect("old worker exits after websocket drain timeout")
+        .unwrap()
+        .unwrap();
+    drop(old_socket);
+
+    supervisor.abort();
+    let _ = supervisor.await;
+    new_worker.abort();
+    let _ = new_worker.await;
+}
+
+#[tokio::test]
+async fn websocket_drain_until_closed_keeps_old_worker_alive() {
+    let dir = TestDir::new();
+    let config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(20))
+        .drain_timeout(Duration::from_millis(100))
+        .websocket_drain(ruse_restart::WebSocketDrain::UntilClosed);
+    let (address, supervisor) = start_supervisor(config.clone()).await;
+
+    let mut old_worker = tokio::spawn(serve_with(
+        address,
+        chat_router("old", "old:"),
+        config.clone(),
+    ));
+    wait_version(address, "old").await;
+    let mut old_socket = connect_ws(address).await;
+    old_socket
+        .send(Message::text(r#"{"text":"one"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        old_socket.next().await.unwrap().unwrap(),
+        Message::text(r#"{"text":"old:one"}"#)
+    );
+
+    let new_worker = tokio::spawn(serve_with(
+        address,
+        chat_router("new", "new:"),
+        config.clone(),
+    ));
+    wait_version(address, "new").await;
+
+    // Stay alive well past the supervisor's drain timeout while the client is
+    // connected, and keep serving the old socket.
+    sleep(Duration::from_millis(400)).await;
+    assert!(!old_worker.is_finished());
+    old_socket
+        .send(Message::text(r#"{"text":"two"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        old_socket.next().await.unwrap().unwrap(),
+        Message::text(r#"{"text":"old:two"}"#)
+    );
+
+    old_socket.close(None).await.unwrap();
+    drop(old_socket);
+    timeout(Duration::from_secs(5), &mut old_worker)
+        .await
+        .expect("old worker exits after the last websocket disconnects")
+        .unwrap()
+        .unwrap();
+
+    supervisor.abort();
+    let _ = supervisor.await;
+    new_worker.abort();
+    let _ = new_worker.await;
+}
+
+#[tokio::test]
+async fn default_websocket_drain_keeps_socket_then_closes_at_drain_timeout() {
+    let dir = TestDir::new();
+    let config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(20))
+        .drain_timeout(Duration::from_millis(400));
+    let (address, supervisor) = start_supervisor(config.clone()).await;
+
+    let mut old_worker = tokio::spawn(serve_with(
+        address,
+        chat_router("old", "old:"),
+        config.clone(),
+    ));
+    wait_version(address, "old").await;
+    let mut old_socket = connect_ws(address).await;
+    old_socket
+        .send(Message::text(r#"{"text":"one"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        old_socket.next().await.unwrap().unwrap(),
+        Message::text(r#"{"text":"old:one"}"#)
+    );
+
+    let new_worker = tokio::spawn(serve_with(
+        address,
+        chat_router("new", "new:"),
+        config.clone(),
+    ));
+    wait_version(address, "new").await;
+
+    // Not dropped immediately when the new worker takes over.
+    old_socket
+        .send(Message::text(r#"{"text":"two"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        old_socket.next().await.unwrap().unwrap(),
+        Message::text(r#"{"text":"old:two"}"#)
+    );
+
+    timeout(Duration::from_secs(5), &mut old_worker)
+        .await
+        .expect("old worker exits at the drain timeout")
+        .unwrap()
+        .unwrap();
+    let read = timeout(Duration::from_secs(5), old_socket.next())
+        .await
+        .expect("old websocket closes at the drain timeout");
+    match read {
+        None | Some(Err(_) | Ok(Message::Close(_))) => {}
+        Some(Ok(other)) => panic!("expected close, got {other:?}"),
+    }
+
+    supervisor.abort();
+    let _ = supervisor.await;
+    new_worker.abort();
+    let _ = new_worker.await;
+}
+
+#[tokio::test]
 async fn existing_websocket_stays_on_old_worker_until_it_closes() {
     let dir = TestDir::new();
     let config = Config::new()
         .state_dir(dir.path())
-        .drain_timeout(Duration::from_secs(5));
+        .drain_timeout(Duration::from_secs(5))
+        .handoff_delay(Duration::from_millis(30));
     let (address, supervisor) = start_supervisor(config.clone()).await;
 
     let mut old_worker = tokio::spawn(serve_with(
@@ -287,7 +605,9 @@ async fn existing_websocket_stays_on_old_worker_until_it_closes() {
 #[tokio::test]
 async fn returns_503_without_a_worker_and_routes_once_one_registers() {
     let dir = TestDir::new();
-    let config = Config::new().state_dir(dir.path());
+    let config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(30));
     let (address, supervisor) = start_supervisor(config.clone()).await;
 
     let response = get(address, "/version").await.unwrap();
@@ -313,7 +633,8 @@ async fn handoff_routes_new_connections_and_drains_old_ones() {
     let dir = TestDir::new();
     let config = Config::new()
         .state_dir(dir.path())
-        .drain_timeout(Duration::from_secs(2));
+        .drain_timeout(Duration::from_secs(2))
+        .handoff_delay(Duration::from_millis(30));
     let (address, supervisor) = start_supervisor(config.clone()).await;
 
     let (old_router, slow_started, release) = slow_router("old");
@@ -395,7 +716,8 @@ async fn drain_timeout_closes_stuck_connections_and_retires_the_worker() {
     let dir = TestDir::new();
     let config = Config::new()
         .state_dir(dir.path())
-        .drain_timeout(Duration::from_millis(100));
+        .drain_timeout(Duration::from_millis(100))
+        .handoff_delay(Duration::from_millis(30));
     let (address, supervisor) = start_supervisor(config.clone()).await;
 
     let (old_router, slow_started, _never_released) = slow_router("old");

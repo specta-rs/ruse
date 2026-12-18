@@ -2,11 +2,14 @@
 //!
 //! A small supervisor process holds the public listener. App processes run as
 //! workers: each binds a loopback-only listener, registers with the
-//! supervisor, and lets the supervisor forward connections to it. Starting a
-//! new build is a new worker; when it registers, the supervisor switches new
-//! connections to it and tells the old worker to drain. Existing connections
-//! finish on the old worker, which exits when they are done (or when the drain
-//! timeout expires).
+//! supervisor, starts serving, and reports ready. Starting a new build is a
+//! new worker; once it is ready the supervisor switches new connections to it
+//! while the previous worker stays on standby for a configurable handoff delay.
+//! If the new worker crashes during that window, new connections go back to
+//! the previous worker, which never received a drain signal. After the delay
+//! the supervisor tells the previous worker to drain; it exits when its
+//! connections are done (or when the drain policy expires), so retired worker
+//! processes do not stay around consuming memory.
 //!
 //! Connections are forwarded as raw TCP and the supervisor never parses HTTP,
 //! so streaming, server-sent events, `WebSocket`s and keep-alive behave exactly
@@ -33,10 +36,10 @@
 //! ```
 //!
 //! To deploy a new build, start the new binary while the old one is still
-//! running. It registers and becomes active; the old worker gets a drain
-//! signal, serves its in-flight requests and keep-alive connections, and exits.
-//! New connections go to the new build as soon as it registers. If the new
-//! binary fails before registering, the old build keeps serving.
+//! running. It registers, starts serving, and reports ready; new connections
+//! then go to the new build. The old worker remains on standby during the
+//! handoff delay and is only drained after it, so if the new worker crashes
+//! early the old worker keeps serving. Once drained, the old worker exits.
 //!
 //! # Database locks, including SQLite
 //!
@@ -56,16 +59,38 @@
 //! processes (or the old worker must release the lock before the new one
 //! starts).
 //!
+//! # Handoff safety
+//!
+//! A worker only becomes active after it reports ready, so a build that fails
+//! to start or validate never replaces the running worker. The previous worker
+//! stays on standby for [`Config::handoff_delay`] (2 seconds by default) after
+//! the new worker becomes active; if the new worker disconnects during that
+//! window, the supervisor routes new connections back to the standby worker.
+//! After the delay the previous worker is drained and exits when its
+//! connections close, or at the drain timeout. Configure the delay with
+//! `Config::handoff_delay` or `ruse-supervisor --handoff-delay <seconds>`.
+//!
 //! # Draining
 //!
 //! The supervisor waits up to the configured drain timeout (30 seconds by
 //! default) for existing connections to the replaced worker to close. On
 //! worker drain, the HTTP/1 server stops accepting internal connections and
 //! closes keep-alive connections after their current request; in-flight
-//! responses, `WebSocket` handlers and SSE streams keep running until they
-//! finish or the timeout closes them. Configure it with
-//! [`Config::drain_timeout`] or
+//! responses and SSE streams keep running until they finish or the timeout
+//! closes them. Configure it with [`Config::drain_timeout`] or
 //! `ruse-supervisor --drain-timeout <seconds>`.
+//!
+//! Existing `WebSocket`s are kept through the standby window. Configure what
+//! happens when drain starts with [`Config::websocket_drain`]:
+//!
+//! - unset: keep `WebSocket`s until the supervisor's `drain_timeout` closes the
+//!   old worker's connections;
+//! - [`WebSocketDrain::Immediate`]: close `WebSocket`s as soon as drain starts;
+//! - [`WebSocketDrain::Timeout`]: keep `WebSocket`s for that duration after
+//!   drain starts, then close them;
+//! - [`WebSocketDrain::UntilClosed`]: keep the old worker alive until every
+//!   WebSocket client disconnects (the supervisor's drain timeout does not
+//!   force them closed).
 //!
 //! Use [`Supervisor::bind`] to embed the supervisor in another process, or
 //! run the bundled `ruse-supervisor` binary.
@@ -90,7 +115,7 @@ use std::{fmt, io, net::SocketAddr};
 use ruse::ValidationError;
 use ruse_hyper::ServeError;
 
-pub use config::Config;
+pub use config::{Config, WebSocketDrain};
 pub use supervisor::Supervisor;
 pub use worker::{serve, serve_with};
 

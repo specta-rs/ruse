@@ -5,6 +5,7 @@ use std::{
 };
 
 use ruse::Router;
+use ruse_hyper::UpgradeDrain;
 use tokio::{
     net::{TcpListener, TcpStream, ToSocketAddrs, lookup_host},
     sync::oneshot,
@@ -12,10 +13,10 @@ use tokio::{
 };
 
 use crate::{
-    Config, RestartError,
+    Config, RestartError, WebSocketDrain,
     protocol::{
-        PROTOCOL_VERSION, SupervisorMessage, WorkerHello, control_reader, read_message,
-        write_message,
+        PROTOCOL_VERSION, SupervisorMessage, WorkerHello, WorkerMessage, WorkerWebSocketDrain,
+        control_reader, read_message, write_message,
     },
     state::{StateFile, read_state, remove_if_token, state_path},
 };
@@ -27,11 +28,12 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// `address` is the public address the supervisor was started with; it is used
 /// to find the supervisor's discovery file. The router is validated before
-/// anything else, so an invalid router fails without connecting.
+/// anything else, so an invalid router fails without connecting, and no
+/// handoff begins until the worker has started serving and reported ready.
 ///
 /// The returned future resolves when the supervisor tells this worker to shut
 /// down, which happens when a newer worker takes over and every connection to
-/// this worker has drained (or the drain timeout has elapsed). The process can
+/// this worker has drained (or the drain policy has elapsed). The process can
 /// then exit normally.
 ///
 /// ```no_run
@@ -57,8 +59,10 @@ where
 
 /// Like [`serve`], with a custom [`Config`].
 ///
-/// Use this when the supervisor uses a non-default `state_dir` or when the
-/// worker needs to be built with the same configuration.
+/// Workers use [`Config::state_dir`] to find the supervisor and
+/// [`Config::websocket_drain`] to control how existing `WebSocket`s drain. The
+/// supervisor's drain timeout and handoff delay come from its own
+/// configuration.
 ///
 /// # Errors
 ///
@@ -79,6 +83,7 @@ where
         token: state.token,
         worker,
         pid: std::process::id(),
+        websocket_drain: config.websocket_drain.map(WorkerWebSocketDrain::from),
     };
     write_message(&mut stream, &hello).await?;
 
@@ -108,12 +113,24 @@ where
         ));
     }
 
+    let upgrade_drain = match config.websocket_drain {
+        None | Some(WebSocketDrain::UntilClosed) => UpgradeDrain::Wait,
+        Some(WebSocketDrain::Immediate) => UpgradeDrain::Immediate,
+        Some(WebSocketDrain::Timeout(timeout)) => UpgradeDrain::Timeout(timeout),
+    };
     let (drain_tx, drain_rx) = oneshot::channel();
     let mut drain_tx = Some(drain_tx);
-    let server = ruse_hyper::serve_with_graceful_shutdown(listener, router, async move {
-        let _ = drain_rx.await;
-    });
+    let server = ruse_hyper::serve_with_graceful_shutdown_options(
+        listener,
+        router,
+        async move {
+            let _ = drain_rx.await;
+        },
+        upgrade_drain,
+    );
     tokio::pin!(server);
+
+    write_message(reader.get_mut(), &WorkerMessage::Ready).await?;
 
     loop {
         tokio::select! {

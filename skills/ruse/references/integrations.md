@@ -22,8 +22,11 @@ connections to the newest registered worker while draining the previous one.
 In the app, call `ruse_restart::serve("0.0.0.0:3000", router).await?` instead of
 `ruse_hyper::serve`; start the supervisor once with
 `ruse-supervisor --listen 0.0.0.0:3000`, then launch new app builds to hand off.
-The old worker exits after its connections drain (default 30s timeout). This is
-cross-platform and raw-TCP, so streaming/SSE/WebSockets work as usual. See
+A new worker only takes over after reporting ready, and the old worker stays on
+standby for a handoff delay (default 2s) so a new-worker crash falls back to it;
+after the delay the old worker drains (default 30s timeout) and exits. Configure
+WebSockets with Config::websocket_drain (Immediate, Timeout(..), or UntilClosed).
+This is cross-platform and raw-TCP, so streaming/SSE/WebSockets work as usual. See
 <https://github.com/specta-rs/ruse/blob/main/docs/zero-downtime.md> (SQLite can
 overlap old/new workers with WAL mode and a busy timeout; database locks are not
 handled by the supervisor).
