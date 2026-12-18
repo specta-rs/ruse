@@ -17,19 +17,20 @@ already accepted keep running. Build the router however you like, including
 <https://hyper.rs>.
 
 For zero-downtime restarts between builds, use the optional `ruse-restart`
-crate: a `ruse-supervisor` process holds the public listener and forwards new
-connections to the newest registered worker while draining the previous one.
-In the app, call `ruse_restart::serve("0.0.0.0:3000", router).await?` instead of
-`ruse_hyper::serve`; start the supervisor once with
-`ruse-supervisor --listen 0.0.0.0:3000`, then launch new app builds to hand off.
-A new worker only takes over after reporting ready, and the old worker stays on
-standby for a handoff delay (default 2s) so a new-worker crash falls back to it;
-after the delay the old worker drains (default 30s timeout) and exits. Configure
-WebSockets with Config::websocket_drain (Immediate, Timeout(..), or UntilClosed).
-This is cross-platform and raw-TCP, so streaming/SSE/WebSockets work as usual. See
+crate: no supervisor process or systemd integration is needed. In the app, call
+`ruse_restart::serve("0.0.0.0:3000", router).await?` instead of
+`ruse_hyper::serve`. The active process owns the public listener directly and
+passes a duplicate to a new build when it starts (Unix `SCM_RIGHTS`, Windows
+`WSADuplicateSocket`). The new process only takes over after reporting ready;
+the old process stays available during a handoff delay (default 2s) so a
+new-build crash falls back to it, then drains and exits (default 30s timeout).
+Configure WebSockets with `Config::websocket_drain` (`Immediate`,
+`Timeout(..)`, or `UntilClosed`; non-WebSocket connections still time out).
+This is cross-platform and direct (not proxied), so streaming/SSE/WebSockets
+work as usual. See
 <https://github.com/specta-rs/ruse/blob/main/docs/zero-downtime.md> (SQLite can
-overlap old/new workers with WAL mode and a busy timeout; database locks are not
-handled by the supervisor).
+overlap old/new processes with WAL mode and a busy timeout; database locks are
+not handled by `ruse-restart`).
 
 ## Cloudflare Workers (`ruse-workers`)
 

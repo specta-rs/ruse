@@ -196,7 +196,7 @@ where
     L: IntoListener,
     F: Future<Output = ()> + Send,
 {
-    serve_with_graceful_shutdown_options(listener, router, shutdown, UpgradeDrain::Wait).await
+    serve_with_graceful_shutdown_options(listener, router, shutdown, DrainOptions::default()).await
 }
 
 /// How upgraded connections (currently `WebSocket`s) are handled during
@@ -212,13 +212,42 @@ pub enum UpgradeDrain {
     Timeout(std::time::Duration),
 }
 
-/// Like [`serve_with_graceful_shutdown`], with control over upgraded
-/// connections.
+/// Options for [`serve_with_graceful_shutdown_options`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrainOptions {
+    /// How to handle upgraded connections such as `WebSocket`s.
+    pub upgrades: UpgradeDrain,
+    /// If set, close non-upgraded connections that have not finished this
+    /// long after shutdown begins.
+    pub connection_timeout: Option<std::time::Duration>,
+}
+
+impl DrainOptions {
+    /// Creates default drain options (wait for connections and upgrades).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets how upgraded connections drain.
+    #[must_use]
+    pub fn upgrades(mut self, upgrades: UpgradeDrain) -> Self {
+        self.upgrades = upgrades;
+        self
+    }
+
+    /// Sets a hard timeout for non-upgraded connections after shutdown begins.
+    #[must_use]
+    pub fn connection_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.connection_timeout = Some(timeout);
+        self
+    }
+}
+
+/// Like [`serve_with_graceful_shutdown`], with control over drain behaviour.
 ///
-/// [`UpgradeDrain::Wait`] behaves like [`serve_with_graceful_shutdown`].
-/// [`UpgradeDrain::Immediate`] closes upgraded handlers as soon as `shutdown`
-/// resolves. [`UpgradeDrain::Timeout`] lets them run for the given duration
-/// after `shutdown` resolves and then closes them.
+/// When `shutdown` resolves, `options.upgrades` controls upgraded connections
+/// (such as `WebSocket`s) and `options.connection_timeout` optionally closes
+/// any remaining non-upgraded connections after the timeout.
 ///
 /// # Errors
 ///
@@ -227,7 +256,7 @@ pub async fn serve_with_graceful_shutdown_options<L, F>(
     listener: L,
     router: Router,
     shutdown: F,
-    upgrade_drain: UpgradeDrain,
+    options: DrainOptions,
 ) -> Result<(), ServeError>
 where
     L: IntoListener,
@@ -235,16 +264,17 @@ where
 {
     router.validate()?;
     let listener = listener.into_listener().await?;
-    serve_listener_graceful(listener, router, shutdown, upgrade_drain).await
+    serve_listener_graceful(listener, router, shutdown, options).await
 }
 
 async fn serve_listener(listener: TcpListener, router: Router) -> Result<(), ServeError> {
     let router = Arc::new(router);
     let (drain_tx, drain_rx) = watch::channel(false);
-    let mut shards = ShardPool::new(drain_rx, None);
+    let (hard_drain_tx, hard_drain_rx) = watch::channel(false);
+    let mut shards = ShardPool::new(drain_rx, hard_drain_rx, None);
     // Held for as long as the server runs. Dropping the server future drops
-    // the sender, which tells existing connection tasks to keep going.
-    let _drain_tx = drain_tx;
+    // the senders, which tells existing connection tasks to keep going.
+    let _drain_tx = (drain_tx, hard_drain_tx);
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
@@ -267,15 +297,16 @@ async fn serve_listener_graceful<F>(
     listener: TcpListener,
     router: Router,
     shutdown: F,
-    upgrade_drain: UpgradeDrain,
+    options: DrainOptions,
 ) -> Result<(), ServeError>
 where
     F: Future<Output = ()> + Send,
 {
     let router = Arc::new(router);
     let (drain_tx, drain_rx) = watch::channel(false);
+    let (hard_drain_tx, hard_drain_rx) = watch::channel(false);
     let tasks = Tasks::new();
-    let mut shards = ShardPool::new(drain_rx, Some(Arc::clone(&tasks)));
+    let mut shards = ShardPool::new(drain_rx, hard_drain_rx, Some(Arc::clone(&tasks)));
     tokio::pin!(shutdown);
     loop {
         let accepted = tokio::select! {
@@ -299,26 +330,40 @@ where
         shards.assign(stream, &router);
     }
     drop(listener);
-    if matches!(upgrade_drain, UpgradeDrain::Immediate) {
+    if matches!(options.upgrades, UpgradeDrain::Immediate) {
         tasks.close_upgraded();
     }
+    let upgrade_timeout_task = match options.upgrades {
+        UpgradeDrain::Timeout(timeout) => {
+            let deadline = tokio::time::Instant::now() + timeout;
+            let tasks = Arc::clone(&tasks);
+            Some(tokio::spawn(async move {
+                tokio::time::sleep_until(deadline).await;
+                tasks.close_upgraded();
+            }))
+        }
+        UpgradeDrain::Wait | UpgradeDrain::Immediate => None,
+    };
+    let connection_timeout_task = options.connection_timeout.map(|timeout| {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let hard_drain_tx = hard_drain_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            let _ = hard_drain_tx.send_replace(true);
+        })
+    });
     let _ = drain_tx.send(true);
     for join in shards.shutdown() {
         let _ = join.await;
     }
-    match upgrade_drain {
-        UpgradeDrain::Timeout(timeout) => {
-            let deadline = tokio::time::Instant::now() + timeout;
-            if tokio::time::timeout_at(deadline, tasks.wait_zero())
-                .await
-                .is_err()
-            {
-                tasks.close_upgraded();
-                tasks.wait_zero().await;
-            }
-        }
-        UpgradeDrain::Wait | UpgradeDrain::Immediate => tasks.wait_zero().await,
+    if let Some(task) = connection_timeout_task {
+        task.abort();
     }
+    tasks.wait_zero().await;
+    if let Some(task) = upgrade_timeout_task {
+        task.abort();
+    }
+    drop(hard_drain_tx);
     Ok(())
 }
 
@@ -339,6 +384,7 @@ type AssignedConnection = (
     TcpStream,
     ConnectionGuard,
     watch::Receiver<bool>,
+    watch::Receiver<bool>,
     Option<Arc<Tasks>>,
 );
 
@@ -354,12 +400,17 @@ struct ShardPool {
     joins: Vec<JoinHandle<()>>,
     active: Arc<AtomicUsize>,
     drain: watch::Receiver<bool>,
+    hard_drain: watch::Receiver<bool>,
     tasks: Option<Arc<Tasks>>,
     max: usize,
 }
 
 impl ShardPool {
-    fn new(drain: watch::Receiver<bool>, tasks: Option<Arc<Tasks>>) -> Self {
+    fn new(
+        drain: watch::Receiver<bool>,
+        hard_drain: watch::Receiver<bool>,
+        tasks: Option<Arc<Tasks>>,
+    ) -> Self {
         let max = tokio::runtime::Handle::try_current()
             .map_or(1, |handle| handle.metrics().num_workers().max(1));
         Self {
@@ -367,6 +418,7 @@ impl ShardPool {
             joins: Vec::new(),
             active: Arc::new(AtomicUsize::new(0)),
             drain,
+            hard_drain,
             tasks,
             max,
         }
@@ -411,9 +463,13 @@ impl ShardPool {
         let shard = &mut self.shards[index];
         shard.active.fetch_add(1, Ordering::Relaxed);
         let guard = ConnectionGuard::new(Arc::clone(&self.active), Arc::clone(&shard.active));
-        let _ = shard
-            .connections
-            .send((stream, guard, self.drain.clone(), self.tasks.clone()));
+        let _ = shard.connections.send((
+            stream,
+            guard,
+            self.drain.clone(),
+            self.hard_drain.clone(),
+            self.tasks.clone(),
+        ));
     }
 
     /// Closes the shard queues and returns every shard task so a graceful
@@ -434,11 +490,12 @@ async fn serve_shard(mut incoming: UnboundedReceiver<AssignedConnection>, router
             if incoming_open {
                 loop {
                     match incoming.poll_recv(cx) {
-                        Poll::Ready(Some((stream, guard, drain, tasks))) => {
+                        Poll::Ready(Some((stream, guard, drain, hard_drain, tasks))) => {
                             let router = Arc::clone(&router);
                             connections.push(async move {
                                 let _guard = guard;
-                                let _ = serve_connection(stream, router, drain, tasks).await;
+                                let _ = serve_connection(stream, router, drain, hard_drain, tasks)
+                                    .await;
                             });
                             progress = true;
                         }
@@ -551,6 +608,7 @@ async fn serve_connection(
     stream: TcpStream,
     router: Arc<Router>,
     mut drain: watch::Receiver<bool>,
+    mut hard_drain: watch::Receiver<bool>,
     tasks: Option<Arc<Tasks>>,
 ) -> Result<(), hyper::Error> {
     let (started_tx, started_rx) = watch::channel(false);
@@ -583,6 +641,9 @@ async fn serve_connection(
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades();
     tokio::pin!(connection);
+    if *hard_drain.borrow_and_update() {
+        return Ok(());
+    }
     let mut draining = *drain.borrow_and_update();
     if draining && *started_rx.borrow() {
         connection.as_mut().graceful_shutdown();
@@ -590,6 +651,14 @@ async fn serve_connection(
     loop {
         tokio::select! {
             result = connection.as_mut() => return result,
+            changed = hard_drain.changed() => match changed {
+                Ok(()) => {
+                    if *hard_drain.borrow_and_update() {
+                        return Ok(());
+                    }
+                }
+                Err(_) => return connection.as_mut().await,
+            },
             changed = drain.changed(), if !draining => {
                 match changed {
                     Ok(()) => {

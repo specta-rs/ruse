@@ -1,31 +1,36 @@
 //! Zero-downtime restarts for Ruse apps served by [`ruse_hyper`].
 //!
-//! A small supervisor process holds the public listener. App processes run as
-//! workers: each binds a loopback-only listener, registers with the
-//! supervisor, starts serving, and reports ready. Starting a new build is a
-//! new worker; once it is ready the supervisor switches new connections to it
-//! while the previous worker stays on standby for a configurable handoff delay.
-//! If the new worker crashes during that window, new connections go back to
-//! the previous worker, which never received a drain signal. After the delay
-//! the supervisor tells the previous worker to drain; it exits when its
-//! connections are done (or when the drain policy expires), so retired worker
-//! processes do not stay around consuming memory.
+//! No supervisor process or systemd integration is required. The active app
+//! process owns the public listener directly; when a new build starts it
+//! receives a duplicate of that listening socket from the old process, starts
+//! serving from it, and the old process drains and exits. On Unix the listener
+//! is passed with `SCM_RIGHTS` over a Unix domain socket; on Windows it is
+//! duplicated with `WSADuplicateSocket`. The same code works on Linux, macOS
+//! and Windows, and is easy to embed in any app binary.
 //!
-//! Connections are forwarded as raw TCP and the supervisor never parses HTTP,
-//! so streaming, server-sent events, `WebSocket`s and keep-alive behave exactly
-//! as they do with [`ruse_hyper::serve`]. The same mechanism works on Unix and
-//! Windows without platform-specific handle passing.
+//! # How a restart works
+//!
+//! 1. The first process binds the public listener, creates a local control
+//!    endpoint, and writes a discovery file under its state directory.
+//! 2. A new process validates its router, finds the active process, and asks
+//!    it for a duplicate of the public listener. Until the new process reports
+//!    ready, the old process keeps serving all connections; if the new process
+//!    fails or crashes before ready, the old process is unaffected.
+//! 3. Once ready, both processes serve from the same listening socket for
+//!    [`Config::handoff_delay`] (2 seconds by default). If the new process
+//!    crashes during this window, the old process stays active instead of
+//!    draining.
+//! 4. After the delay the old process atomically commits the handoff: the new
+//!    process writes the discovery file, confirms the commit, and the old
+//!    process stops accepting, drains its existing connections according to
+//!    the drain policy, and exits so its process memory is released.
+//!
+//! Connections are served by `ruse-hyper` directly, not proxied, so streaming,
+//! server-sent events, `WebSocket`s, and keep-alive behave normally.
 //!
 //! # Quick start
 //!
-//! Run the supervisor once, as a service or in the background:
-//!
-//! ```sh
-//! ruse-supervisor --listen 0.0.0.0:3000
-//! ```
-//!
-//! Start the app normally, replacing `ruse_hyper::serve` with
-//! [`ruse_restart::serve`](serve):
+//! Replace `ruse_hyper::serve` with [`serve`] and run the app normally:
 //!
 //! ```no_run
 //! # use ruse::Router;
@@ -35,105 +40,79 @@
 //! # }
 //! ```
 //!
-//! To deploy a new build, start the new binary while the old one is still
-//! running. It registers, starts serving, and reports ready; new connections
-//! then go to the new build. The old worker remains on standby during the
-//! handoff delay and is only drained after it, so if the new worker crashes
-//! early the old worker keeps serving. Once drained, the old worker exits.
+//! Start the new build while the old one is still running. The app's main
+//! normally returns after [`serve`] resolves, which ends the retired process.
 //!
 //! # Database locks, including SQLite
 //!
-//! During a handoff the old and new worker are alive at the same time, because
-//! the old worker still needs its database for in-flight requests while the
-//! new worker starts up. The supervisor handles connections, not database
-//! locking.
+//! During the handoff delay and drain the old and new processes are alive at
+//! the same time, because the old process still needs its database for
+//! in-flight requests while the new process starts up. Restarts handle
+//! connections, not database locking.
 //!
 //! SQLite can be shared by both processes with WAL mode and a busy timeout:
-//! both connections open the same database file, SQLite serializes writers, and
-//! readers do not block writers. Set `PRAGMA journal_mode=WAL` and a suitable
-//! `busy_timeout` in the app, keep write transactions short, and do not hold a
-//! transaction across the handoff. If a database library instead takes a
-//! process-exclusive lock on the file, the new worker cannot initialize until
-//! the old process exits; in that case the connection handoff is still
-//! zero-downtime, but the app needs a database that supports overlapping
-//! processes (or the old worker must release the lock before the new one
-//! starts).
-//!
-//! # Handoff safety
-//!
-//! A worker only becomes active after it reports ready, so a build that fails
-//! to start or validate never replaces the running worker. The previous worker
-//! stays on standby for [`Config::handoff_delay`] (2 seconds by default) after
-//! the new worker becomes active; if the new worker disconnects during that
-//! window, the supervisor routes new connections back to the standby worker.
-//! After the delay the previous worker is drained and exits when its
-//! connections close, or at the drain timeout. Configure the delay with
-//! `Config::handoff_delay` or `ruse-supervisor --handoff-delay <seconds>`.
+//! both connections open the same database file, SQLite serializes writers,
+//! and readers do not block writers. Set `PRAGMA journal_mode=WAL` and a
+//! suitable `busy_timeout` in the app, keep write transactions short, and do
+//! not hold a transaction across the handoff. If a database library instead
+//! takes a process-exclusive lock on the file, the new process cannot
+//! initialize until the old process exits; in that case the connection
+//! handoff is still zero-downtime, but the app needs a database that supports
+//! overlapping processes (or the old process must release the lock before the
+//! new one starts).
 //!
 //! # Draining
 //!
-//! The supervisor waits up to the configured drain timeout (30 seconds by
-//! default) for existing connections to the replaced worker to close. On
-//! worker drain, the HTTP/1 server stops accepting internal connections and
-//! closes keep-alive connections after their current request; in-flight
-//! responses and SSE streams keep running until they finish or the timeout
-//! closes them. Configure it with [`Config::drain_timeout`] or
-//! `ruse-supervisor --drain-timeout <seconds>`.
+//! When the old process drains, keep-alive connections close after their
+//! current request and in-flight requests finish. Non-WebSocket connections
+//! that are still open after [`Config::drain_timeout`] (30 seconds by default)
+//! are force-closed. Existing `WebSocket`s are controlled separately by
+//! [`Config::websocket_drain`]:
 //!
-//! Existing `WebSocket`s are kept through the standby window. Configure what
-//! happens when drain starts with [`Config::websocket_drain`]:
-//!
-//! - unset: keep `WebSocket`s until the supervisor's `drain_timeout` closes the
-//!   old worker's connections;
-//! - [`WebSocketDrain::Immediate`]: close `WebSocket`s as soon as drain starts;
-//! - [`WebSocketDrain::Timeout`]: keep `WebSocket`s for that duration after
-//!   drain starts, then close them;
-//! - [`WebSocketDrain::UntilClosed`]: keep the old worker alive until every
-//!   WebSocket client disconnects (the supervisor's drain timeout does not
-//!   force them closed).
-//!
-//! Use [`Supervisor::bind`] to embed the supervisor in another process, or
-//! run the bundled `ruse-supervisor` binary.
+//! - unset: follow `drain_timeout`;
+//! - [`WebSocketDrain::Immediate`]: close as soon as draining starts;
+//! - [`WebSocketDrain::Timeout`]: keep for that duration after draining starts;
+//! - [`WebSocketDrain::UntilClosed`]: keep the old process alive until every
+//!   WebSocket client disconnects, while non-WebSocket connections still
+//!   respect `drain_timeout`.
 //!
 //! # Discovery
 //!
-//! The supervisor stores its loopback control address and a random token in a
+//! The active process stores its control endpoint and a random token in a
 //! discovery file named for the public socket address under the state
 //! directory ([`Config::state_dir`] or `ruse-restart` in the runtime/temp
-//! directory). The supervisor and workers must use the same state directory.
-#![forbid(unsafe_code)]
+//! directory). Both builds must use the same state directory. On Unix the
+//! directory and discovery files are restricted to the current user (0700 /
+//! 0600).
+#![cfg_attr(not(windows), forbid(unsafe_code))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod config;
+mod platform;
+mod process;
 mod protocol;
 mod state;
-mod supervisor;
-mod worker;
 
-use std::{fmt, io, net::SocketAddr};
+use std::{fmt, io};
 
 use ruse::ValidationError;
 use ruse_hyper::ServeError;
 
 pub use config::{Config, WebSocketDrain};
-pub use supervisor::Supervisor;
-pub use worker::{serve, serve_with};
+pub use process::{serve, serve_with};
 
-/// A failure from starting a restartable worker or supervisor.
+/// A failure from starting a restartable app.
 #[derive(Debug)]
 pub enum RestartError {
     /// The router did not pass [`ruse::Router::validate`], so it was never
-    /// served and no supervisor was contacted.
+    /// served and no handoff was attempted.
     Validation(ValidationError),
-    /// A socket, discovery file or control connection failed.
+    /// A socket or discovery file operation failed.
     Io(io::Error),
-    /// The supervisor and worker could not complete their control protocol.
+    /// The handoff protocol failed or was interrupted.
     Protocol(String),
-    /// No running supervisor was found for the requested public address.
-    NoSupervisor {
-        /// The resolved addresses that were checked.
-        addresses: Vec<SocketAddr>,
-    },
+    /// The discovery file was malformed or failed security validation.
+    State(String),
 }
 
 impl fmt::Display for RestartError {
@@ -141,11 +120,8 @@ impl fmt::Display for RestartError {
         match self {
             Self::Validation(error) => write!(f, "the router is invalid: {error}"),
             Self::Io(error) => write!(f, "restart failed: {error}"),
-            Self::Protocol(message) => write!(f, "restart control failed: {message}"),
-            Self::NoSupervisor { addresses } => write!(
-                f,
-                "no ruse-supervisor is running for {addresses:?}; start ruse-supervisor --listen <address> first"
-            ),
+            Self::Protocol(message) => write!(f, "restart handoff failed: {message}"),
+            Self::State(message) => write!(f, "restart state is invalid: {message}"),
         }
     }
 }
@@ -155,7 +131,7 @@ impl std::error::Error for RestartError {
         match self {
             Self::Validation(error) => Some(error),
             Self::Io(error) => Some(error),
-            Self::Protocol(_) | Self::NoSupervisor { .. } => None,
+            Self::Protocol(_) | Self::State(_) => None,
         }
     }
 }

@@ -162,6 +162,6 @@ mod ws;
 
 pub use into_listener::IntoListener;
 pub use serve::{
-    ServeError, UpgradeDrain, serve, serve_with_graceful_shutdown,
+    DrainOptions, ServeError, UpgradeDrain, serve, serve_with_graceful_shutdown,
     serve_with_graceful_shutdown_options,
 };

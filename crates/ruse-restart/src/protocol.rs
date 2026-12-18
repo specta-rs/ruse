@@ -1,74 +1,52 @@
-use std::{io, time::Duration};
+use std::io::{self, Read, Write};
 
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    net::TcpStream,
-};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
-use crate::WebSocketDrain;
+#[cfg(windows)]
+pub(crate) use crate::state::{hex_decode, hex_encode};
 
-pub(crate) const PROTOCOL_VERSION: u32 = 1;
+pub(crate) const PROTOCOL_VERSION: u32 = 2;
 const MAX_MESSAGE_SIZE: usize = 64 * 1024;
 
-/// Wire form of [`WebSocketDrain`] sent by a worker to the supervisor.
-#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-pub(crate) enum WorkerWebSocketDrain {
-    Immediate,
-    Timeout { millis: u64 },
-    UntilClosed,
-}
-
-impl From<WebSocketDrain> for WorkerWebSocketDrain {
-    fn from(drain: WebSocketDrain) -> Self {
-        match drain {
-            WebSocketDrain::Immediate => Self::Immediate,
-            WebSocketDrain::Timeout(timeout) => Self::Timeout {
-                millis: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-            },
-            WebSocketDrain::UntilClosed => Self::UntilClosed,
-        }
-    }
-}
-
-impl WorkerWebSocketDrain {
-    /// How long the supervisor waits before force-closing connections to this
-    /// worker. `None` keeps the worker alive until connections close on their
-    /// own.
-    pub(crate) fn force_drain_timeout(self, supervisor_timeout: Duration) -> Option<Duration> {
-        match self {
-            Self::Immediate => Some(supervisor_timeout),
-            Self::Timeout { millis } => Some(supervisor_timeout.max(Duration::from_millis(millis))),
-            Self::UntilClosed => None,
-        }
-    }
-}
-
-/// Sent by a worker after it has bound its loopback listener.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct WorkerHello {
+/// First message from a new process to the active process.
+#[derive(Debug, Serialize, serde::Deserialize)]
+pub(crate) struct Hello {
     pub(crate) protocol: u32,
     pub(crate) token: String,
-    pub(crate) worker: std::net::SocketAddr,
     pub(crate) pid: u32,
-    pub(crate) websocket_drain: Option<WorkerWebSocketDrain>,
 }
 
-/// Messages the supervisor sends to a worker's control connection.
+/// Messages from the active process to a replacement.
 #[derive(Debug, Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum SupervisorMessage {
-    Accepted,
-    Drain,
-    Shutdown,
+pub(crate) enum OldMessage {
+    Listener { info: Option<String> },
+    Commit,
+    Rejected { reason: String },
 }
 
-/// Messages a worker sends to the supervisor's control connection.
+/// Messages from a replacement to the active process.
 #[derive(Debug, Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum WorkerMessage {
+pub(crate) enum NewMessage {
     Ready,
+    Committed,
+}
+
+pub(crate) fn encode_message<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(message)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "control message is too large")
+}
+
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
+    serde_json::from_slice(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 pub(crate) async fn write_message<W, T>(writer: &mut W, message: &T) -> io::Result<()>
@@ -76,9 +54,7 @@ where
     W: AsyncWrite + Unpin,
     T: Serialize,
 {
-    let mut bytes = serde_json::to_vec(message)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    bytes.push(b'\n');
+    let bytes = encode_message(message)?;
     writer.write_all(&bytes).await?;
     writer.flush().await
 }
@@ -88,22 +64,109 @@ where
     R: AsyncBufRead + Unpin,
     T: DeserializeOwned,
 {
-    let mut line = String::new();
-    let read = reader.read_line(&mut line).await?;
-    if read == 0 {
-        return Ok(None);
+    let mut bytes = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "incomplete control message",
+            ));
+        }
+        if let Some(newline) = available.iter().position(|&byte| byte == b'\n') {
+            if bytes.len() + newline > MAX_MESSAGE_SIZE {
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&available[..newline]);
+            reader.consume(newline + 1);
+            break;
+        }
+        if bytes.len() + available.len() > MAX_MESSAGE_SIZE {
+            return Err(too_large());
+        }
+        let length = available.len();
+        bytes.extend_from_slice(available);
+        reader.consume(length);
     }
-    if line.len() > MAX_MESSAGE_SIZE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "control message is too large",
-        ));
-    }
-    serde_json::from_str(&line)
-        .map(Some)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    decode(&bytes).map(Some)
 }
 
-pub(crate) fn control_reader(stream: TcpStream) -> BufReader<TcpStream> {
-    BufReader::new(stream)
+pub(crate) fn write_message_blocking<W, T>(writer: &mut W, message: &T) -> io::Result<()>
+where
+    W: Write,
+    T: Serialize,
+{
+    let bytes = encode_message(message)?;
+    writer.write_all(&bytes)?;
+    writer.flush()
+}
+
+pub(crate) fn read_message_blocking<R, T>(reader: &mut R) -> io::Result<Option<T>>
+where
+    R: Read,
+    T: DeserializeOwned,
+{
+    let mut bytes = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        match reader.read(&mut byte) {
+            Ok(0) => {
+                if bytes.is_empty() {
+                    return Ok(None);
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "incomplete control message",
+                ));
+            }
+            Ok(_) if byte[0] == b'\n' => break,
+            Ok(_) => {
+                bytes.push(byte[0]);
+                if bytes.len() > MAX_MESSAGE_SIZE {
+                    return Err(too_large());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    decode(&bytes).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_oversized_async_messages() {
+        let data = vec![b'a'; MAX_MESSAGE_SIZE + 64];
+        let mut reader = tokio::io::BufReader::new(data.as_slice());
+        let error = read_message::<_, serde_json::Value>(&mut reader)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn rejects_oversized_blocking_messages() {
+        let data = vec![b'a'; MAX_MESSAGE_SIZE + 64];
+        let mut reader = io::Cursor::new(data);
+        let error = read_message_blocking::<_, serde_json::Value>(&mut reader).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn round_trips_messages() {
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, &NewMessage::Ready).await.unwrap();
+        let mut reader = tokio::io::BufReader::new(bytes.as_slice());
+        let message = read_message::<_, NewMessage>(&mut reader)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(message, NewMessage::Ready));
+    }
 }

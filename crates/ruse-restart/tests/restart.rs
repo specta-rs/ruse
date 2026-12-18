@@ -1,6 +1,7 @@
-//! Supervisor/worker integration tests over real TCP connections.
+//! Direct listener handoff tests over real TCP connections.
 
 use std::{
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -11,7 +12,7 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use ruse::{Endpoint, Input, Request, Responses, Router, WebSocket, response};
-use ruse_restart::{Config, RestartError, Supervisor, serve_with};
+use ruse_restart::{Config, RestartError, WebSocketDrain, serve_with};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::{
@@ -29,8 +30,8 @@ struct TestDir(PathBuf);
 impl TestDir {
     fn new() -> Self {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("ruse-restart-test-{}-{id}", std::process::id()));
+        // Keep the path short: Unix socket paths have a small size limit.
+        let path = std::env::temp_dir().join(format!("rr-{}-{id}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
@@ -45,6 +46,11 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn free_address() -> SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap()
 }
 
 #[derive(Serialize, Type)]
@@ -87,6 +93,49 @@ fn slow_router(version: &'static str) -> (Router, Arc<AtomicBool>, watch::Sender
     (router, started, release_tx)
 }
 
+#[derive(Deserialize, Type)]
+struct Shout {
+    text: String,
+}
+
+#[derive(Serialize, Type)]
+struct Echo {
+    text: String,
+}
+
+type Chat = WebSocket<Shout, Echo>;
+type ChatApi = Endpoint<Input, (response::SwitchingProtocols<Chat>,)>;
+
+fn chat_router(version: &'static str, prefix: &'static str) -> Router {
+    let prefix = prefix.to_owned();
+    version_router(version).with(ChatApi::get("chat", "/chat").handle(move |_| {
+        let prefix = prefix.clone();
+        async move {
+            Ok(Responses::new(Chat::on_upgrade(
+                move |mut socket| async move {
+                    while let Some(Ok(shout)) = socket.recv().await {
+                        let reply = Echo {
+                            text: format!("{prefix}{}", shout.text),
+                        };
+                        if socket.send(reply).await.is_err() {
+                            break;
+                        }
+                    }
+                },
+            )))
+        }
+    }))
+}
+
+async fn connect_ws(
+    address: SocketAddr,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>> {
+    let request = format!("ws://{address}/chat")
+        .into_client_request()
+        .unwrap();
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
 async fn connect<A: ToSocketAddrs>(address: A) -> BufReader<TcpStream> {
     BufReader::new(TcpStream::connect(address).await.unwrap())
 }
@@ -125,7 +174,7 @@ async fn read_response(reader: &mut BufReader<TcpStream>) -> std::io::Result<Str
     Ok(format!("{headers}{}", String::from_utf8_lossy(&body)))
 }
 
-async fn get(address: std::net::SocketAddr, path: &str) -> std::io::Result<String> {
+async fn get(address: SocketAddr, path: &str) -> std::io::Result<String> {
     let mut stream = TcpStream::connect(address).await?;
     stream
         .write_all(
@@ -136,7 +185,7 @@ async fn get(address: std::net::SocketAddr, path: &str) -> std::io::Result<Strin
     read_response(&mut reader).await
 }
 
-async fn try_version(address: std::net::SocketAddr, version: &str) -> bool {
+async fn try_version(address: SocketAddr, version: &str) -> bool {
     let Ok(Ok(response)) = timeout(Duration::from_millis(500), get(address, "/version")).await
     else {
         return false;
@@ -144,13 +193,13 @@ async fn try_version(address: std::net::SocketAddr, version: &str) -> bool {
     response.contains(&format!(r#"{{"version":"{version}"}}"#))
 }
 
-async fn wait_version(address: std::net::SocketAddr, version: &str) {
-    timeout(Duration::from_secs(5), async {
+async fn wait_version(address: SocketAddr, version: &str) {
+    timeout(Duration::from_secs(10), async {
         loop {
             if try_version(address, version).await {
                 break;
             }
-            sleep(Duration::from_millis(20)).await;
+            sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -167,77 +216,111 @@ async fn wait_flag(flag: &AtomicBool) {
     .expect("flag was set");
 }
 
-#[derive(Deserialize, Type)]
-struct Shout {
-    text: String,
-}
-
-#[derive(Serialize, Type)]
-struct Echo {
-    text: String,
-}
-
-type Chat = WebSocket<Shout, Echo>;
-type ChatApi = Endpoint<Input, (response::SwitchingProtocols<Chat>,)>;
-
-fn chat_router(version: &'static str, prefix: &'static str) -> Router {
-    let prefix = prefix.to_owned();
-    version_router(version).with(ChatApi::get("chat", "/chat").handle(move |_| {
-        let prefix = prefix.clone();
-        async move {
-            Ok(Responses::new(Chat::on_upgrade(
-                move |mut socket| async move {
-                    while let Some(Ok(shout)) = socket.recv().await {
-                        let reply = Echo {
-                            text: format!("{prefix}{}", shout.text),
-                        };
-                        if socket.send(reply).await.is_err() {
-                            break;
-                        }
-                    }
-                },
-            )))
-        }
-    }))
-}
-
-async fn connect_ws(
-    address: std::net::SocketAddr,
-) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>> {
-    let request = format!("ws://{address}/chat")
-        .into_client_request()
-        .unwrap();
-    tokio_tungstenite::connect_async(request).await.unwrap().0
-}
-
-async fn start_supervisor(
-    config: Config,
-) -> (
-    std::net::SocketAddr,
-    tokio::task::JoinHandle<Result<(), RestartError>>,
-) {
-    let supervisor = Supervisor::bind_with("127.0.0.1:0", config).await.unwrap();
-    let address = supervisor.local_addr();
-    let task = tokio::spawn(supervisor.run());
-    (address, task)
+#[tokio::test]
+async fn starts_and_serves_without_any_existing_process() {
+    let dir = TestDir::new();
+    let config = Config::new().state_dir(dir.path());
+    let address = free_address();
+    let worker = tokio::spawn(serve_with(address, version_router("one"), config));
+    wait_version(address, "one").await;
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    assert!(response.contains(r#"{"version":"one"}"#), "{response}\n");
+    worker.abort();
+    let _ = worker.await;
 }
 
 #[tokio::test]
-async fn falls_back_to_old_worker_when_new_worker_crashes_during_handoff() {
+async fn handoff_routes_new_connections_and_drains_old_ones() {
     let dir = TestDir::new();
     let config = Config::new()
         .state_dir(dir.path())
-        .drain_timeout(Duration::from_secs(10))
-        .handoff_delay(Duration::from_millis(400));
-    let (address, supervisor) = start_supervisor(config.clone()).await;
+        .handoff_delay(Duration::from_millis(30))
+        .drain_timeout(Duration::from_secs(2));
+    let address = free_address();
+
+    let (old_router, slow_started, release) = slow_router("old");
+    let mut old_worker = tokio::spawn(serve_with(address, old_router, config.clone()));
+    wait_version(address, "old").await;
+
+    let mut in_flight = connect(address).await;
+    in_flight
+        .get_mut()
+        .write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    wait_flag(&slow_started).await;
+
+    let mut idle = connect(address).await;
+    idle.get_mut()
+        .write_all(b"GET /version HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let response = read_response(&mut idle).await.unwrap();
+    assert!(response.contains(r#"{"version":"old"}"#), "{response}");
+    assert!(
+        !response.to_ascii_lowercase().contains("connection: close"),
+        "{response}"
+    );
+
+    let new_worker = tokio::spawn(serve_with(address, version_router("new"), config.clone()));
+
+    // Once the idle connection closes, the old process has started draining.
+    let mut byte = [0u8; 1];
+    let read = timeout(Duration::from_secs(5), idle.read(&mut byte))
+        .await
+        .expect("old idle connection closes")
+        .unwrap();
+    assert_eq!(read, 0);
+
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains(r#"{"version":"new"}"#), "{response}");
+
+    release.send_replace(true);
+    let response = read_response(&mut in_flight).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    assert!(response.contains(r#"{"version":"old"}"#), "{response}");
+    let read = timeout(Duration::from_secs(5), in_flight.read(&mut byte))
+        .await
+        .expect("old in-flight connection closes after its response")
+        .unwrap();
+    assert_eq!(read, 0);
+
+    timeout(Duration::from_secs(5), &mut old_worker)
+        .await
+        .expect("old process exits after draining")
+        .unwrap()
+        .unwrap();
+
+    // Replacing the second process removes it too.
+    let third_worker = tokio::spawn(serve_with(address, version_router("third"), config));
+    wait_version(address, "third").await;
+    timeout(Duration::from_secs(5), new_worker)
+        .await
+        .expect("second process exits after being replaced")
+        .unwrap()
+        .unwrap();
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains(r#"{"version":"third"}"#), "{response}");
+
+    third_worker.abort();
+    let _ = third_worker.await;
+}
+
+#[tokio::test]
+async fn falls_back_to_old_process_when_new_process_crashes_during_handoff() {
+    let dir = TestDir::new();
+    let config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(800))
+        .drain_timeout(Duration::from_secs(5));
+    let address = free_address();
 
     let mut old_worker = tokio::spawn(serve_with(address, version_router("old"), config.clone()));
     wait_version(address, "old").await;
 
     let new_worker = tokio::spawn(serve_with(address, version_router("new"), config.clone()));
     wait_version(address, "new").await;
-    let response = get(address, "/version").await.unwrap();
-    assert!(response.contains(r#"{"version":"new"}"#), "{response}");
 
     // Simulate the new process crashing before the handoff commits.
     new_worker.abort();
@@ -248,32 +331,27 @@ async fn falls_back_to_old_worker_when_new_worker_crashes_during_handoff() {
     let response = get(address, "/version").await.unwrap();
     assert!(response.contains(r#"{"version":"old"}"#), "{response}");
 
-    let next_worker = tokio::spawn(serve_with(address, version_router("next"), config.clone()));
+    let next_worker = tokio::spawn(serve_with(address, version_router("next"), config));
     wait_version(address, "next").await;
-
-    // The old worker is retired after the handoff delay without waiting for
-    // the 10s drain timeout, and the replacement serves connections.
-    timeout(Duration::from_secs(3), &mut old_worker)
+    timeout(Duration::from_secs(5), &mut old_worker)
         .await
-        .expect("old worker is removed after the handoff")
+        .expect("old process exits after the next handoff")
         .unwrap()
         .unwrap();
     let response = get(address, "/version").await.unwrap();
     assert!(response.contains(r#"{"version":"next"}"#), "{response}");
 
-    supervisor.abort();
-    let _ = supervisor.await;
     next_worker.abort();
     let _ = next_worker.await;
 }
 
 #[tokio::test]
-async fn failed_new_worker_before_registration_keeps_old_worker_serving() {
+async fn failed_new_process_before_registration_keeps_old_process_serving() {
     let dir = TestDir::new();
     let config = Config::new()
         .state_dir(dir.path())
         .handoff_delay(Duration::from_millis(30));
-    let (address, supervisor) = start_supervisor(config.clone()).await;
+    let address = free_address();
 
     let old_worker = tokio::spawn(serve_with(address, version_router("old"), config.clone()));
     wait_version(address, "old").await;
@@ -296,21 +374,75 @@ async fn failed_new_worker_before_registration_keeps_old_worker_serving() {
     assert!(response.contains(r#"{"version":"old"}"#), "{response}");
     assert!(!old_worker.is_finished());
 
-    supervisor.abort();
-    let _ = supervisor.await;
     old_worker.abort();
     let _ = old_worker.await;
 }
 
 #[tokio::test]
-async fn websocket_drain_immediate_closes_after_drain_begins() {
+async fn drain_timeout_force_closes_stuck_and_idle_http_connections() {
     let dir = TestDir::new();
     let config = Config::new()
         .state_dir(dir.path())
-        .handoff_delay(Duration::from_millis(200))
+        .handoff_delay(Duration::from_millis(30))
+        .drain_timeout(Duration::from_millis(150));
+    let address = free_address();
+
+    let (old_router, slow_started, _never_released) = slow_router("old");
+    let mut old_worker = tokio::spawn(serve_with(address, old_router, config.clone()));
+    wait_version(address, "old").await;
+
+    // An idle accepted connection that never sends a request.
+    let mut idle = TcpStream::connect(address).await.unwrap();
+    tokio::task::yield_now().await;
+
+    let mut stuck = connect(address).await;
+    stuck
+        .get_mut()
+        .write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    wait_flag(&slow_started).await;
+
+    let new_worker = tokio::spawn(serve_with(address, version_router("new"), config));
+
+    timeout(Duration::from_secs(5), &mut old_worker)
+        .await
+        .expect("old process exits after the drain timeout")
+        .unwrap()
+        .unwrap();
+
+    let mut byte = [0u8; 1];
+    let read = timeout(Duration::from_secs(5), stuck.read(&mut byte))
+        .await
+        .expect("stuck request closes");
+    match read {
+        Ok(0) | Err(_) => {}
+        Ok(_) => panic!("expected stuck request to close"),
+    }
+    let read = timeout(Duration::from_secs(5), idle.read(&mut byte))
+        .await
+        .expect("idle connection closes");
+    match read {
+        Ok(0) | Err(_) => {}
+        Ok(_) => panic!("expected idle connection to close"),
+    }
+
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains(r#"{"version":"new"}"#), "{response}");
+
+    new_worker.abort();
+    let _ = new_worker.await;
+}
+
+#[tokio::test]
+async fn websocket_drain_immediate_holds_through_handoff_then_closes() {
+    let dir = TestDir::new();
+    let config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(800))
         .drain_timeout(Duration::from_secs(5))
-        .websocket_drain(ruse_restart::WebSocketDrain::Immediate);
-    let (address, supervisor) = start_supervisor(config.clone()).await;
+        .websocket_drain(WebSocketDrain::Immediate);
+    let address = free_address();
 
     let mut old_worker = tokio::spawn(serve_with(
         address,
@@ -328,15 +460,10 @@ async fn websocket_drain_immediate_closes_after_drain_begins() {
         Message::text(r#"{"text":"old:one"}"#)
     );
 
-    let new_worker = tokio::spawn(serve_with(
-        address,
-        chat_router("new", "new:"),
-        config.clone(),
-    ));
+    let new_worker = tokio::spawn(serve_with(address, chat_router("new", "new:"), config));
     wait_version(address, "new").await;
 
-    // Still on standby during the handoff delay, so the socket is not dropped
-    // immediately when the new worker becomes active.
+    // Still in the handoff delay, so it is not dropped immediately.
     old_socket
         .send(Message::text(r#"{"text":"two"}"#))
         .await
@@ -348,13 +475,13 @@ async fn websocket_drain_immediate_closes_after_drain_begins() {
 
     timeout(Duration::from_secs(5), &mut old_worker)
         .await
-        .expect("old worker exits after immediate websocket drain")
+        .expect("old process exits after immediate websocket drain")
         .unwrap()
         .unwrap();
     drop(old_socket);
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains(r#"{"version":"new"}"#), "{response}");
 
-    supervisor.abort();
-    let _ = supervisor.await;
     new_worker.abort();
     let _ = new_worker.await;
 }
@@ -364,12 +491,10 @@ async fn websocket_drain_timeout_holds_socket_then_closes_it() {
     let dir = TestDir::new();
     let config = Config::new()
         .state_dir(dir.path())
-        .handoff_delay(Duration::from_millis(20))
+        .handoff_delay(Duration::from_millis(30))
         .drain_timeout(Duration::from_secs(5))
-        .websocket_drain(ruse_restart::WebSocketDrain::Timeout(
-            Duration::from_millis(300),
-        ));
-    let (address, supervisor) = start_supervisor(config.clone()).await;
+        .websocket_drain(WebSocketDrain::Timeout(Duration::from_millis(300)));
+    let address = free_address();
 
     let mut old_worker = tokio::spawn(serve_with(
         address,
@@ -387,15 +512,10 @@ async fn websocket_drain_timeout_holds_socket_then_closes_it() {
         Message::text(r#"{"text":"old:one"}"#)
     );
 
-    let new_worker = tokio::spawn(serve_with(
-        address,
-        chat_router("new", "new:"),
-        config.clone(),
-    ));
+    let new_worker = tokio::spawn(serve_with(address, chat_router("new", "new:"), config));
     wait_version(address, "new").await;
 
-    // The WebSocket is still held after the handoff delay starts draining.
-    sleep(Duration::from_millis(80)).await;
+    sleep(Duration::from_millis(100)).await;
     old_socket
         .send(Message::text(r#"{"text":"two"}"#))
         .await
@@ -407,26 +527,24 @@ async fn websocket_drain_timeout_holds_socket_then_closes_it() {
 
     timeout(Duration::from_secs(5), &mut old_worker)
         .await
-        .expect("old worker exits after websocket drain timeout")
+        .expect("old process exits after websocket timeout")
         .unwrap()
         .unwrap();
     drop(old_socket);
 
-    supervisor.abort();
-    let _ = supervisor.await;
     new_worker.abort();
     let _ = new_worker.await;
 }
 
 #[tokio::test]
-async fn websocket_drain_until_closed_keeps_old_worker_alive() {
+async fn websocket_drain_until_closed_keeps_process_but_closes_idle_http() {
     let dir = TestDir::new();
     let config = Config::new()
         .state_dir(dir.path())
-        .handoff_delay(Duration::from_millis(20))
-        .drain_timeout(Duration::from_millis(100))
-        .websocket_drain(ruse_restart::WebSocketDrain::UntilClosed);
-    let (address, supervisor) = start_supervisor(config.clone()).await;
+        .handoff_delay(Duration::from_millis(30))
+        .drain_timeout(Duration::from_millis(150))
+        .websocket_drain(WebSocketDrain::UntilClosed);
+    let address = free_address();
 
     let mut old_worker = tokio::spawn(serve_with(
         address,
@@ -444,17 +562,24 @@ async fn websocket_drain_until_closed_keeps_old_worker_alive() {
         Message::text(r#"{"text":"old:one"}"#)
     );
 
-    let new_worker = tokio::spawn(serve_with(
-        address,
-        chat_router("new", "new:"),
-        config.clone(),
-    ));
+    let mut idle = TcpStream::connect(address).await.unwrap();
+    tokio::task::yield_now().await;
+
+    let new_worker = tokio::spawn(serve_with(address, chat_router("new", "new:"), config));
     wait_version(address, "new").await;
 
-    // Stay alive well past the supervisor's drain timeout while the client is
-    // connected, and keep serving the old socket.
+    // Past the non-WebSocket drain timeout: the idle HTTP connection is
+    // closed, but the old process stays alive for the WebSocket.
     sleep(Duration::from_millis(400)).await;
     assert!(!old_worker.is_finished());
+    let mut byte = [0u8; 1];
+    let read = timeout(Duration::from_secs(5), idle.read(&mut byte))
+        .await
+        .expect("idle HTTP connection closes");
+    match read {
+        Ok(0) | Err(_) => {}
+        Ok(_) => panic!("expected idle HTTP connection to close"),
+    }
     old_socket
         .send(Message::text(r#"{"text":"two"}"#))
         .await
@@ -468,12 +593,10 @@ async fn websocket_drain_until_closed_keeps_old_worker_alive() {
     drop(old_socket);
     timeout(Duration::from_secs(5), &mut old_worker)
         .await
-        .expect("old worker exits after the last websocket disconnects")
+        .expect("old process exits after the last websocket disconnects")
         .unwrap()
         .unwrap();
 
-    supervisor.abort();
-    let _ = supervisor.await;
     new_worker.abort();
     let _ = new_worker.await;
 }
@@ -483,9 +606,9 @@ async fn default_websocket_drain_keeps_socket_then_closes_at_drain_timeout() {
     let dir = TestDir::new();
     let config = Config::new()
         .state_dir(dir.path())
-        .handoff_delay(Duration::from_millis(20))
-        .drain_timeout(Duration::from_millis(400));
-    let (address, supervisor) = start_supervisor(config.clone()).await;
+        .handoff_delay(Duration::from_millis(30))
+        .drain_timeout(Duration::from_secs(1));
+    let address = free_address();
 
     let mut old_worker = tokio::spawn(serve_with(
         address,
@@ -503,14 +626,9 @@ async fn default_websocket_drain_keeps_socket_then_closes_at_drain_timeout() {
         Message::text(r#"{"text":"old:one"}"#)
     );
 
-    let new_worker = tokio::spawn(serve_with(
-        address,
-        chat_router("new", "new:"),
-        config.clone(),
-    ));
+    let new_worker = tokio::spawn(serve_with(address, chat_router("new", "new:"), config));
     wait_version(address, "new").await;
 
-    // Not dropped immediately when the new worker takes over.
     old_socket
         .send(Message::text(r#"{"text":"two"}"#))
         .await
@@ -522,7 +640,7 @@ async fn default_websocket_drain_keeps_socket_then_closes_at_drain_timeout() {
 
     timeout(Duration::from_secs(5), &mut old_worker)
         .await
-        .expect("old worker exits at the drain timeout")
+        .expect("old process exits at the drain timeout")
         .unwrap()
         .unwrap();
     let read = timeout(Duration::from_secs(5), old_socket.next())
@@ -533,245 +651,15 @@ async fn default_websocket_drain_keeps_socket_then_closes_at_drain_timeout() {
         Some(Ok(other)) => panic!("expected close, got {other:?}"),
     }
 
-    supervisor.abort();
-    let _ = supervisor.await;
     new_worker.abort();
     let _ = new_worker.await;
 }
 
 #[tokio::test]
-async fn existing_websocket_stays_on_old_worker_until_it_closes() {
-    let dir = TestDir::new();
-    let config = Config::new()
-        .state_dir(dir.path())
-        .drain_timeout(Duration::from_secs(5))
-        .handoff_delay(Duration::from_millis(30));
-    let (address, supervisor) = start_supervisor(config.clone()).await;
-
-    let mut old_worker = tokio::spawn(serve_with(
-        address,
-        chat_router("old", "old:"),
-        config.clone(),
-    ));
-    wait_version(address, "old").await;
-
-    let mut old_socket = connect_ws(address).await;
-    old_socket
-        .send(Message::text(r#"{"text":"one"}"#))
-        .await
-        .unwrap();
-    let reply = old_socket.next().await.unwrap().unwrap();
-    assert_eq!(reply, Message::text(r#"{"text":"old:one"}"#));
-
-    let new_worker = tokio::spawn(serve_with(
-        address,
-        chat_router("new", "new:"),
-        config.clone(),
-    ));
-    wait_version(address, "new").await;
-
-    // The upgraded socket stays on the old worker while it drains.
-    old_socket
-        .send(Message::text(r#"{"text":"two"}"#))
-        .await
-        .unwrap();
-    let reply = old_socket.next().await.unwrap().unwrap();
-    assert_eq!(reply, Message::text(r#"{"text":"old:two"}"#));
-    assert!(!old_worker.is_finished());
-
-    let mut new_socket = connect_ws(address).await;
-    new_socket
-        .send(Message::text(r#"{"text":"three"}"#))
-        .await
-        .unwrap();
-    let reply = new_socket.next().await.unwrap().unwrap();
-    assert_eq!(reply, Message::text(r#"{"text":"new:three"}"#));
-
-    old_socket.close(None).await.unwrap();
-    drop(old_socket);
-    timeout(Duration::from_secs(5), &mut old_worker)
-        .await
-        .expect("old worker exits after its websocket closes")
-        .unwrap()
-        .unwrap();
-
-    new_socket.close(None).await.unwrap();
-    supervisor.abort();
-    let _ = supervisor.await;
-    new_worker.abort();
-    let _ = new_worker.await;
-}
-
-#[tokio::test]
-async fn returns_503_without_a_worker_and_routes_once_one_registers() {
-    let dir = TestDir::new();
-    let config = Config::new()
-        .state_dir(dir.path())
-        .handoff_delay(Duration::from_millis(30));
-    let (address, supervisor) = start_supervisor(config.clone()).await;
-
-    let response = get(address, "/version").await.unwrap();
-    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
-
-    let worker = tokio::spawn(serve_with(address, version_router("one"), config));
-    wait_version(address, "one").await;
-    let response = get(address, "/version").await.unwrap();
-    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
-    assert!(response.contains(r#"{"version":"one"}"#), "{response}");
-
-    supervisor.abort();
-    let _ = supervisor.await;
-    timeout(Duration::from_secs(5), worker)
-        .await
-        .expect("worker exits when the supervisor stops")
-        .unwrap()
-        .unwrap();
-}
-
-#[tokio::test]
-async fn handoff_routes_new_connections_and_drains_old_ones() {
-    let dir = TestDir::new();
-    let config = Config::new()
-        .state_dir(dir.path())
-        .drain_timeout(Duration::from_secs(2))
-        .handoff_delay(Duration::from_millis(30));
-    let (address, supervisor) = start_supervisor(config.clone()).await;
-
-    let (old_router, slow_started, release) = slow_router("old");
-    let mut old_worker = tokio::spawn(serve_with(address, old_router, config.clone()));
-    wait_version(address, "old").await;
-
-    // A request already in progress on the old worker.
-    let mut in_flight = connect(address).await;
-    in_flight
-        .get_mut()
-        .write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
-        .await
-        .unwrap();
-    wait_flag(&slow_started).await;
-
-    // An idle keep-alive connection on the old worker.
-    let mut idle = connect(address).await;
-    idle.get_mut()
-        .write_all(b"GET /version HTTP/1.1\r\nHost: x\r\n\r\n")
-        .await
-        .unwrap();
-    let response = read_response(&mut idle).await.unwrap();
-    assert!(response.contains(r#"{"version":"old"}"#), "{response}");
-    assert!(
-        !response.to_ascii_lowercase().contains("connection: close"),
-        "{response}"
-    );
-
-    // Starting a new worker takes over new connections atomically.
-    let mut new_worker = tokio::spawn(serve_with(address, version_router("new"), config.clone()));
-    wait_version(address, "new").await;
-    let response = get(address, "/version").await.unwrap();
-    assert!(response.contains(r#"{"version":"new"}"#), "{response}");
-
-    // Idle keep-alive connections to the old worker close during drain.
-    let mut byte = [0u8; 1];
-    let read = timeout(Duration::from_secs(5), idle.read(&mut byte))
-        .await
-        .expect("old idle connection closes")
-        .unwrap();
-    assert_eq!(read, 0);
-
-    // The in-flight old request finishes completely, then its connection closes.
-    release.send_replace(true);
-    let response = read_response(&mut in_flight).await.unwrap();
-    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
-    assert!(response.contains(r#"{"version":"old"}"#), "{response}");
-    let read = timeout(Duration::from_secs(5), in_flight.read(&mut byte))
-        .await
-        .expect("old in-flight connection closes after response")
-        .unwrap();
-    assert_eq!(read, 0);
-
-    timeout(Duration::from_secs(5), &mut old_worker)
-        .await
-        .expect("old worker drains and exits")
-        .unwrap()
-        .unwrap();
-
-    // Another restart drains the previous new worker too.
-    let third_worker = tokio::spawn(serve_with(address, version_router("third"), config.clone()));
-    wait_version(address, "third").await;
-    timeout(Duration::from_secs(5), &mut new_worker)
-        .await
-        .expect("second worker drains and exits")
-        .unwrap()
-        .unwrap();
-    let response = get(address, "/version").await.unwrap();
-    assert!(response.contains(r#"{"version":"third"}"#), "{response}");
-
-    supervisor.abort();
-    let _ = supervisor.await;
-    third_worker.abort();
-    let _ = third_worker.await;
-}
-
-#[tokio::test]
-async fn drain_timeout_closes_stuck_connections_and_retires_the_worker() {
-    let dir = TestDir::new();
-    let config = Config::new()
-        .state_dir(dir.path())
-        .drain_timeout(Duration::from_millis(100))
-        .handoff_delay(Duration::from_millis(30));
-    let (address, supervisor) = start_supervisor(config.clone()).await;
-
-    let (old_router, slow_started, _never_released) = slow_router("old");
-    let mut old_worker = tokio::spawn(serve_with(address, old_router, config.clone()));
-    wait_version(address, "old").await;
-
-    let mut stuck = connect(address).await;
-    stuck
-        .get_mut()
-        .write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
-        .await
-        .unwrap();
-    wait_flag(&slow_started).await;
-
-    let new_worker = tokio::spawn(serve_with(address, version_router("new"), config.clone()));
-    wait_version(address, "new").await;
-
-    timeout(Duration::from_secs(5), &mut old_worker)
-        .await
-        .expect("old worker exits after the drain timeout")
-        .unwrap()
-        .unwrap();
-
-    let mut byte = [0u8; 1];
-    let read = timeout(Duration::from_secs(5), stuck.read(&mut byte))
-        .await
-        .expect("stuck connection is closed at the drain timeout");
-    match read {
-        Ok(0) | Err(_) => {}
-        Ok(_) => panic!("expected the stuck connection to close"),
-    }
-
-    let response = get(address, "/version").await.unwrap();
-    assert!(response.contains(r#"{"version":"new"}"#), "{response}");
-
-    supervisor.abort();
-    let _ = supervisor.await;
-    new_worker.abort();
-    let _ = new_worker.await;
-}
-
-#[tokio::test]
-async fn reports_missing_supervisor_and_invalid_routers() {
+async fn reports_invalid_routers() {
     let dir = TestDir::new();
     let config = Config::new().state_dir(dir.path());
-    let address: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
-    let error = serve_with(address, version_router("unused"), config.clone())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, RestartError::NoSupervisor { .. }),
-        "{error}"
-    );
-
+    let address = free_address();
     let invalid = Router::new()
         .with(VersionApi::get("one", "/same").handle(|_| async {
             Ok(Responses::new(Version {

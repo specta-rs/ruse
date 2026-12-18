@@ -1,59 +1,35 @@
 # Zero-downtime restarts
 
 `ruse-restart` adds optional zero-downtime restarts on top of `ruse-hyper`
-without platform-specific socket inheritance or `unsafe` code. It is a separate
-crate, so apps that do not need restarts are unaffected.
+without a supervisor process, systemd-specific activation, or `unsafe` code on
+Unix. It is a separate crate, so apps that do not need restarts are unaffected.
 
 ## How it works
 
-A small supervisor process holds the public TCP listener and forwards accepted
-connections to the active app worker over loopback. Each app process is a
-worker: it binds a loopback listener, registers with the supervisor, and runs
-the normal `ruse-hyper` server.
+The active app process owns the public listener directly and writes a discovery
+file describing a local control endpoint and random token. When a new build
+starts:
 
-When a new build starts:
+1. The new process validates its router, finds the active process, and asks it
+   for a duplicate of the public listening socket. On Unix the descriptor is
+   passed with `SCM_RIGHTS` over a Unix domain socket; on Windows the socket is
+   duplicated with `WSADuplicateSocket`.
+2. Until the new process reports ready, the old process keeps serving all
+   connections. If the new build fails to start or validate, the old process is
+   unaffected.
+3. Once ready, both processes accept from the same listening socket during a
+   configurable handoff delay (2 seconds by default). If the new process crashes
+   during this window, the old process stays active as the sole owner.
+4. After the delay the old process commits the handoff: the new process writes
+   its discovery file, confirms the commit, and the old process stops accepting,
+   drains its existing connections according to the drain policy, and exits.
+   Retired processes do not keep consuming memory.
 
-1. The new worker binds its internal listener, registers with the supervisor,
-   starts serving, and reports ready. Until then the old worker keeps serving
-   all connections.
-2. The supervisor atomically switches new connections to the new worker. The
-   old worker stays on standby for a configurable handoff delay (2 seconds by
-   default); if the new worker crashes during that window, new connections go
-   back to the old worker, which never received a drain signal.
-3. After the handoff delay the old worker is told to drain. Its in-flight
-   requests finish, idle keep-alive connections close after their current
-   request, and existing WebSockets and SSE streams continue according to the
-   drain policy.
-4. When no connections remain (or the drain policy calls them), the old
-   worker exits normally and the supervisor removes it, so retired processes
-   do not stay around consuming memory.
-
-Connections are forwarded as raw TCP and the supervisor does not parse HTTP, so
-streaming, SSE, WebSockets and keep-alive work as usual. This works on Linux,
-macOS and Windows. If the new build fails before registering, the old worker
-keeps serving. If no worker is registered at all, the supervisor answers
-`503 Service Unavailable`.
+Connections are served directly by `ruse-hyper`, not proxied, so streaming,
+SSE, WebSockets and keep-alive behave as usual. This works on Linux, macOS and
+Windows, and needs no service manager or extra binary.
 
 ## Try it
-
-Start the supervisor once. Run it as a service (systemd, launchd, Windows
-Service, or another process supervisor) so it outlives app deployments:
-
-```sh
-cargo install --path crates/ruse-restart --bin ruse-supervisor
-ruse-supervisor --listen 0.0.0.0:3000
-```
-
-Options:
-
-- `--listen <ADDRESS>`: public address to bind, for example `0.0.0.0:3000`.
-- `--drain-timeout <SECONDS>`: how long old workers may drain before their
-  connections are closed (default `30`).
-- `--handoff-delay <SECONDS>`: how long a new worker must stay active before
-  the old worker begins draining (default `2`).
-- `--state-dir <PATH>`: directory for discovery files shared with workers.
-  The supervisor and workers must use the same directory; this defaults to
-  `ruse-restart` in `XDG_RUNTIME_DIR` (when set) or the system temp directory.
 
 Replace `ruse_hyper::serve` in the app:
 
@@ -65,57 +41,80 @@ async fn main() {
 }
 ```
 
-The app validates its router before contacting the supervisor, then serves only
-through the supervisor. Starting a new build while the old one runs hands new
-connections to the new build and drains the old one. The new worker exits when
-it is later replaced.
+Run the app normally. To deploy a new build, start the new binary while the old
+one is still running. The new process takes the listener and becomes active; the
+old process drains and exits. When `serve` resolves, the app's `main` can return
+to end the retired process (any cleanup after `.await` runs then).
 
-If the app needs a custom state directory or WebSocket drain policy, use
-`ruse_restart::serve_with("0.0.0.0:3000", router, Config::new().state_dir(..).websocket_drain(..))`.
-The supervisor owns `drain_timeout` and `handoff_delay`. The `ruse-restart`
-library also exposes `Supervisor::bind` / `Supervisor::run` for embedding.
+Use `Config` for tuning:
+
+```rust
+use std::time::Duration;
+use ruse_restart::{Config, WebSocketDrain};
+
+let config = Config::new()
+    .state_dir("/run/my-app")
+    .handoff_delay(Duration::from_millis(500))
+    .drain_timeout(Duration::from_secs(10))
+    .websocket_drain(WebSocketDrain::Timeout(Duration::from_secs(30)));
+ruse_restart::serve_with("0.0.0.0:3000", router, config).await.unwrap();
+```
+
+- `state_dir`: directory shared by old and new builds for discovery files and
+  the Unix control socket. Defaults to `ruse-restart` in `XDG_RUNTIME_DIR`
+  (when set) or the system temp directory. On Unix it is created/verified as
+  owner-only (0700), and discovery files are owner-only (0600). Keep the path
+  short on Unix because Unix socket paths have a small length limit.
+- `handoff_delay`: how long a new process must stay connected after reporting
+  ready before the old one commits and starts draining (default 2 seconds).
+- `drain_timeout`: hard timeout for non-WebSocket connections after drain
+  starts (default 30 seconds). Also the default WebSocket timeout when no
+  WebSocket policy is configured.
+- `websocket_drain`: WebSocket behavior when their process is replaced.
+
+## WebSocket drain policy
+
+Existing WebSockets are kept through the handoff delay. Configure what happens
+when the old process starts draining with `Config::websocket_drain`:
+
+- Unset (default): keep WebSockets until `drain_timeout`, then close them.
+- `WebSocketDrain::Immediate`: close existing WebSockets as soon as draining
+  starts.
+- `WebSocketDrain::Timeout(duration)`: keep WebSockets for that duration after
+  draining starts, then close them.
+- `WebSocketDrain::UntilClosed`: keep the old process alive until every
+  WebSocket client disconnects. Non-WebSocket connections still respect
+  `drain_timeout`, so a stuck HTTP request, SSE stream, or idle connection does
+  not keep the old process alive indefinitely.
+
+The WebSocket timeout is independent of `drain_timeout` for HTTP connections:
+an HTTP connection open past `drain_timeout` does not delay closing WebSockets
+at their configured timeout.
 
 ## SQLite and other databases
 
-The old and new workers overlap during a handoff because the old worker still
-needs the database for in-flight requests while the new worker starts up. The
-supervisor only handles connections.
+During the handoff delay and drain the old and new processes are alive at the
+same time because the old process still needs its database for in-flight
+requests while the new process starts up. `ruse-restart` handles connections,
+not database locking.
 
 SQLite supports this multi-process overlap with WAL mode and a busy timeout:
 both processes open the same database file, SQLite serializes writers, and
 readers do not block writers. Set `PRAGMA journal_mode=WAL` and a suitable
 `PRAGMA busy_timeout` in the app, keep write transactions short, and do not hold
 a write transaction across a deployment. If a database library instead acquires
-a process-exclusive lock, the new worker cannot initialize until the old process
+a process-exclusive lock, the new process cannot initialize until the old process
 exits; that lock is outside `ruse-restart` and needs either a database that
 supports overlapping processes or a way to release the lock before the new
-worker starts.
-
-## WebSocket drain policy
-
-WebSockets stay connected through the handoff delay. Configure what happens
-when the old worker starts draining with `Config::websocket_drain`:
-
-- Unset (default): WebSockets stay until the supervisor's `drain_timeout`
-  force-closes the old worker's connections.
-- `WebSocketDrain::Immediate`: close existing WebSockets as soon as drain
-  starts.
-- `WebSocketDrain::Timeout(duration)`: keep WebSockets for that duration
-  after drain starts, then close them.
-- `WebSocketDrain::UntilClosed`: keep the old worker alive until every
-  WebSocket client disconnects. The supervisor's `drain_timeout` does not
-  force these sockets closed.
-
-The policy is sent by the worker to the supervisor when it registers, so the
-supervisor knows whether it may force-close a retired worker.
+process starts.
 
 ## Draining details
 
 `ruse_hyper::serve_with_graceful_shutdown` provides the graceful drain used by
-workers and is also available directly;
-`serve_with_graceful_shutdown_options` adds an `UpgradeDrain` policy for
-upgraded connections. `ruse_restart::serve_with` uses it with the supervisor's
-drain signal. The supervisor waits for its proxy connections to the old worker
-to close; the old worker's server closes keep-alive connections after their
-current response and waits for in-flight responses and upgraded WebSocket
-handlers according to the policy.
+restartable apps and is also available directly. Its
+`serve_with_graceful_shutdown_options` variant accepts `DrainOptions` with an
+`UpgradeDrain` policy (`Wait`, `Immediate`, or `Timeout`) and an optional hard
+`connection_timeout` for non-upgraded connections. On drain, keep-alive
+connections close after their current request, in-flight requests finish, and
+`connection_timeout` force-closes any non-upgraded connections still open at
+the deadline. Upgraded WebSocket handlers follow `UpgradeDrain` independently.
