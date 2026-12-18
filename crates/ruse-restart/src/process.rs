@@ -26,8 +26,8 @@ use crate::{
     Config, RestartError, WebSocketDrain,
     platform::{self, ControlListener, ControlStream, StdControlStream},
     protocol::{
-        Hello, NewMessage, OldMessage, PROTOCOL_VERSION, read_message, read_message_blocking_until,
-        write_message, write_message_blocking,
+        Hello, NewMessage, OldMessage, PROTOCOL_VERSION, read_message,
+        read_message_blocking_with_timeout, write_message, write_message_blocking,
     },
     state::{self, StateFile},
 };
@@ -153,10 +153,13 @@ async fn probe_control_async(
     token: String,
     epoch: u64,
     pid: u32,
+    timeout: Duration,
 ) -> Result<platform::Probe, RestartError> {
-    tokio::task::spawn_blocking(move || platform::probe_control(&endpoint, &token, epoch, pid))
-        .await
-        .map_err(|error| RestartError::Io(io::Error::other(error)))
+    tokio::task::spawn_blocking(move || {
+        platform::probe_control(&endpoint, &token, epoch, pid, timeout)
+    })
+    .await
+    .map_err(|error| RestartError::Io(io::Error::other(error)))
 }
 
 struct ActiveProcess {
@@ -263,6 +266,7 @@ async fn find_active(
             state.token.clone(),
             state.epoch,
             state.pid,
+            platform::CONNECT_TIMEOUT,
         )
         .await?
         {
@@ -275,8 +279,7 @@ async fn find_active(
                     }));
                 }
                 Ok(_) => {
-                    let _ = remove_stale_state(state_dir, &path, &state).await;
-                    stale_addresses.push(state.public);
+                    pending = true;
                 }
                 Err(error) if is_stale_connection_error(&error) => {
                     let _ = remove_stale_state(state_dir, &path, &state).await;
@@ -590,14 +593,19 @@ async fn take_over(
                                     next.state.token.clone(),
                                     next.state.epoch,
                                     next.state.pid,
+                                    platform::CONNECT_TIMEOUT,
                                 )
                                 .await?
                                 {
                                     platform::Probe::Alive => {
-                                        return Err(RestartError::Protocol(
-                                            "the active process did not complete the handshake"
-                                                .into(),
-                                        ));
+                                        if Instant::now() >= retry_deadline {
+                                            return Err(RestartError::Protocol(
+                                                "the active process did not complete the handshake"
+                                                    .into(),
+                                            ));
+                                        }
+                                        sleep(Duration::from_millis(25)).await;
+                                        continue;
                                     }
                                     platform::Probe::Unknown
                                         if platform::process_is_alive(next.state.pid) =>
@@ -724,47 +732,50 @@ async fn take_over(
                             && current.token == old_state.token
                             && current.epoch >= old_state.epoch =>
                     {
-                        match platform::connect(&old_state.control).await {
-                            Ok(stream) => {
-                                drop(stream);
-                                None
-                            }
-                            Err(error) if is_stale_connection_error(&error) => {
-                                let Some(next_epoch) = current.epoch.checked_add(1) else {
-                                    return Err(RestartError::State(
-                                        "discovery file epoch cannot be advanced".into(),
-                                    ));
-                                };
-                                let takeover_state = StateFile {
-                                    accepted: true,
-                                    epoch: next_epoch,
-                                    ..new_offered.clone()
-                                };
-                                let path = state_path.clone();
-                                let old_token = current.token.clone();
-                                let old_epoch = current.epoch;
-                                let state_for_write = takeover_state.clone();
-                                let ok = state_task(move || {
-                                    state::takeover_if_old(
-                                        &path,
-                                        &old_token,
-                                        old_epoch,
-                                        &state_for_write,
-                                    )
-                                })
-                                .await
-                                .map_err(as_state_error)?;
-                                ok.then_some(takeover_state)
-                            }
-                            Err(_) => None,
+                        let old_reachable = match platform::connect(&old_state.control).await {
+                            Ok(stream) => platform::connection_matches_pid(&stream, old_state.pid),
+                            Err(error) if is_stale_connection_error(&error) => false,
+                            Err(_) => true,
+                        };
+                        if old_reachable {
+                            None
+                        } else {
+                            let Some(next_epoch) = current.epoch.checked_add(1) else {
+                                return Err(RestartError::State(
+                                    "discovery file epoch cannot be advanced".into(),
+                                ));
+                            };
+                            let takeover_state = StateFile {
+                                accepted: true,
+                                epoch: next_epoch,
+                                ..new_offered.clone()
+                            };
+                            let path = state_path.clone();
+                            let old_token = current.token.clone();
+                            let old_epoch = current.epoch;
+                            let state_for_write = takeover_state.clone();
+                            let ok = state_task(move || {
+                                state::takeover_if_old(
+                                    &path,
+                                    &old_token,
+                                    old_epoch,
+                                    &state_for_write,
+                                )
+                            })
+                            .await
+                            .map_err(as_state_error)?;
+                            ok.then_some(takeover_state)
                         }
                     }
-                    None => match platform::connect(&old_state.control).await {
-                        Ok(stream) => {
-                            drop(stream);
+                    None => {
+                        let old_reachable = match platform::connect(&old_state.control).await {
+                            Ok(stream) => platform::connection_matches_pid(&stream, old_state.pid),
+                            Err(error) if is_stale_connection_error(&error) => false,
+                            Err(_) => true,
+                        };
+                        if old_reachable {
                             None
-                        }
-                        Err(error) if is_stale_connection_error(&error) => {
+                        } else {
                             let takeover_state = StateFile {
                                 accepted: true,
                                 epoch: claim_epoch,
@@ -778,8 +789,7 @@ async fn take_over(
                                     .map_err(as_state_error)?;
                             wrote.then_some(takeover_state)
                         }
-                        Err(_) => None,
-                    },
+                    }
                     _ => None,
                 }
             }
@@ -1314,29 +1324,40 @@ fn repair_state(shared: &Arc<ControlShared>, repair: &PendingRepair) {
     }
 }
 
-fn probe_owner(
-    endpoint: &state::ControlEndpoint,
-    token: &str,
-    epoch: u64,
-    pid: u32,
-) -> platform::Probe {
-    let mut result = platform::Probe::Unknown;
-    for attempt in 0..3 {
-        result = platform::probe_control(endpoint, token, epoch, pid);
-        if result != platform::Probe::Unknown {
-            return result;
+fn wait_for_owner(shared: &ControlShared, current: &StateFile) -> platform::Probe {
+    let deadline = StdInstant::now() + Duration::from_secs(10);
+    loop {
+        if *shared.shutdown.borrow() {
+            return platform::Probe::Unknown;
         }
-        if attempt < 2 {
-            std::thread::sleep(Duration::from_millis(50));
+        let remaining = deadline.saturating_duration_since(StdInstant::now());
+        if remaining.is_zero() {
+            return platform::Probe::Unknown;
+        }
+        let result = platform::probe_control(
+            &current.control,
+            &current.token,
+            current.epoch,
+            current.pid,
+            remaining.min(platform::CONNECT_TIMEOUT),
+        );
+        match result {
+            platform::Probe::Alive | platform::Probe::Dead => return result,
+            platform::Probe::Unknown => {
+                if !platform::process_is_alive(current.pid) {
+                    return platform::Probe::Dead;
+                }
+                std::thread::sleep(Duration::from_millis(50).min(remaining));
+            }
         }
     }
-    result
 }
 
 #[allow(
     clippy::needless_continue,
     clippy::match_same_arms,
-    clippy::too_many_lines
+    clippy::too_many_lines,
+    clippy::unnested_or_patterns
 )]
 fn resolve_offer_finalize(
     shared: &ControlShared,
@@ -1345,7 +1366,6 @@ fn resolve_offer_finalize(
 ) -> Result<(), HandoffAbort> {
     let mut io_retries = 0u32;
     let mut unaccepted_waits = 0u32;
-    let mut unknown_waits = 0u32;
     loop {
         if *shared.shutdown.borrow() {
             return Err(HandoffAbort::none());
@@ -1356,126 +1376,45 @@ fn resolve_offer_finalize(
             offered.epoch,
             old_restored,
         ) {
-            Ok(state::OfferCheck::NewAccepted(current)) => {
-                match probe_owner(&current.control, &current.token, current.epoch, current.pid) {
-                    platform::Probe::Alive => return Ok(()),
-                    platform::Probe::Dead => match state::restore_old_fenced(
-                        &shared.state_path,
-                        &current.token,
-                        current.epoch,
-                        Some(true),
-                        old_restored,
-                    ) {
-                        Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
-                        Ok(None) => {
-                            std::thread::sleep(Duration::from_millis(25));
-                            continue;
-                        }
-                        Err(_) => {
-                            io_retries += 1;
-                            if io_retries < 100 {
-                                std::thread::sleep(Duration::from_millis(50));
-                                continue;
-                            }
-                            return Err(HandoffAbort::restored_with_repair(
-                                old_restored.clone(),
-                                offered,
-                            ));
-                        }
-                    },
-                    platform::Probe::Unknown
-                        if platform::process_is_alive(current.pid) && unknown_waits < 200 =>
-                    {
-                        unknown_waits += 1;
-                        std::thread::sleep(Duration::from_millis(50));
+            Ok(state::OfferCheck::NewAccepted(current))
+            | Ok(state::OfferCheck::Superseded(current))
+                if current.accepted =>
+            {
+                if *shared.shutdown.borrow() {
+                    return Err(HandoffAbort::none());
+                }
+                if wait_for_owner(shared, &current) == platform::Probe::Alive {
+                    return Ok(());
+                }
+                if *shared.shutdown.borrow() {
+                    return Err(HandoffAbort::none());
+                }
+                match state::restore_old_fenced(
+                    &shared.state_path,
+                    &current.token,
+                    current.epoch,
+                    Some(true),
+                    old_restored,
+                ) {
+                    Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
+                    Ok(None) => {
+                        std::thread::sleep(Duration::from_millis(25));
                         continue;
                     }
-                    platform::Probe::Unknown => match state::restore_old_fenced(
-                        &shared.state_path,
-                        &current.token,
-                        current.epoch,
-                        Some(true),
-                        old_restored,
-                    ) {
-                        Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
-                        Ok(None) => {
-                            std::thread::sleep(Duration::from_millis(25));
+                    Err(_) => {
+                        io_retries += 1;
+                        if io_retries < 100 {
+                            std::thread::sleep(Duration::from_millis(50));
                             continue;
                         }
-                        Err(_) => {
-                            io_retries += 1;
-                            if io_retries < 100 {
-                                std::thread::sleep(Duration::from_millis(50));
-                                continue;
-                            }
-                            return Err(HandoffAbort::restored_with_repair(
-                                old_restored.clone(),
-                                offered,
-                            ));
-                        }
-                    },
-                }
-            }
-            Ok(state::OfferCheck::Superseded(current)) if current.accepted => {
-                match probe_owner(&current.control, &current.token, current.epoch, current.pid) {
-                    platform::Probe::Alive => return Ok(()),
-                    platform::Probe::Dead => match state::restore_old_fenced(
-                        &shared.state_path,
-                        &current.token,
-                        current.epoch,
-                        Some(true),
-                        old_restored,
-                    ) {
-                        Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
-                        Ok(None) => {
-                            std::thread::sleep(Duration::from_millis(25));
-                            continue;
-                        }
-                        Err(_) => {
-                            io_retries += 1;
-                            if io_retries < 100 {
-                                std::thread::sleep(Duration::from_millis(50));
-                                continue;
-                            }
-                            return Err(HandoffAbort::restored_with_repair(
-                                old_restored.clone(),
-                                offered,
-                            ));
-                        }
-                    },
-                    platform::Probe::Unknown
-                        if platform::process_is_alive(current.pid) && unknown_waits < 200 =>
-                    {
-                        unknown_waits += 1;
-                        std::thread::sleep(Duration::from_millis(50));
-                        continue;
+                        return Err(HandoffAbort::restored_with_repair(
+                            old_restored.clone(),
+                            offered,
+                        ));
                     }
-                    platform::Probe::Unknown => match state::restore_old_fenced(
-                        &shared.state_path,
-                        &current.token,
-                        current.epoch,
-                        Some(true),
-                        old_restored,
-                    ) {
-                        Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
-                        Ok(None) => {
-                            std::thread::sleep(Duration::from_millis(25));
-                            continue;
-                        }
-                        Err(_) => {
-                            io_retries += 1;
-                            if io_retries < 100 {
-                                std::thread::sleep(Duration::from_millis(50));
-                                continue;
-                            }
-                            return Err(HandoffAbort::restored_with_repair(
-                                old_restored.clone(),
-                                offered,
-                            ));
-                        }
-                    },
                 }
             }
+            Ok(state::OfferCheck::NewAccepted(_)) => return Err(HandoffAbort::none()),
             Ok(state::OfferCheck::Superseded(current)) => {
                 unaccepted_waits += 1;
                 if unaccepted_waits < 100 {
@@ -1553,7 +1492,7 @@ fn perform_handoff(
 
     let ready_deadline = StdInstant::now() + platform::CONTROL_TIMEOUT;
     if !matches!(
-        read_message_blocking_until::<_, NewMessage>(stream, ready_deadline),
+        read_message_blocking_with_timeout::<_, NewMessage>(stream, ready_deadline),
         Ok(Some(NewMessage::Ready))
     ) {
         return Err(HandoffAbort::none());
@@ -1610,8 +1549,7 @@ fn perform_handoff(
     }
 
     let committed_deadline = StdInstant::now() + platform::CONTROL_TIMEOUT;
-    let rr = read_message_blocking_until::<_, NewMessage>(stream, committed_deadline);
-    match rr {
+    match read_message_blocking_with_timeout::<_, NewMessage>(stream, committed_deadline) {
         Ok(Some(NewMessage::Committed)) => {
             match state::commit_accepted(&shared.state_path, &offered.token, offered.epoch) {
                 Ok(true) => Ok(()),

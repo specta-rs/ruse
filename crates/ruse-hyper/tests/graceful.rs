@@ -1438,12 +1438,23 @@ async fn slow_reader_receives_buffered_frames_then_peer_close() {
         .into_client_request()
         .unwrap();
     let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    for text in ["one", "two", "three"] {
+    for text in ["one", "two"] {
         socket
             .send(Message::text(format!(r#"{{"text":"{text}"}}"#)))
             .await
             .unwrap();
     }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while received.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("pending message should be delivered");
+    socket
+        .send(Message::text(r#"{"text":"three"}"#))
+        .await
+        .unwrap();
     socket.send(Message::Close(None)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while !finished.load(Ordering::SeqCst) {

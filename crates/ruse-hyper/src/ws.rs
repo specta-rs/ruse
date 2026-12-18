@@ -203,7 +203,7 @@ enum Outgoing {
     Flush(oneshot::Sender<Result<(), SocketError>>),
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn write_loop(
     mut writer: SocketWriter,
     mut outgoing: CommandReceiver<Outgoing>,
@@ -241,11 +241,13 @@ async fn write_loop(
             }
             command = outgoing.next() => match command {
                 Some(Outgoing::Message(message)) => {
-                    if matches!(message, tungstenite::Message::Close(_)) {
-                        handler_closed = true;
-                    }
+                    let is_close = matches!(message, tungstenite::Message::Close(_));
                     let result = tokio::select! {
                         biased;
+                        () = &mut close_future => {
+                            drain_close = true;
+                            break 'outer;
+                        }
                         () = &mut cancel_future => {
                             let _ = cancel_tx.send_replace(true);
                             break 'outer;
@@ -253,7 +255,11 @@ async fn write_loop(
                         result = tokio::time::timeout(WRITE_TIMEOUT, writer.send(message)) => result,
                     };
                     match result {
-                        Ok(Ok(())) => {}
+                        Ok(Ok(())) => {
+                            if is_close {
+                                handler_closed = true;
+                            }
+                        }
                         Ok(Err(failure)) if is_closed_write_error(&failure) => {
                             let _ = tokio::time::timeout(WRITE_TIMEOUT, writer.flush()).await;
                             let _ = cancel_tx.send_replace(true);
@@ -268,6 +274,10 @@ async fn write_loop(
                 Some(Outgoing::Flush(ack)) => {
                     let result = tokio::select! {
                         biased;
+                        () = &mut close_future => {
+                            drain_close = true;
+                            break 'outer;
+                        }
                         () = &mut cancel_future => {
                             let _ = cancel_tx.send_replace(true);
                             break 'outer;
@@ -413,17 +423,6 @@ async fn read_loop(
             result = incoming.clone().reserve_owned(), if !pending.is_empty() => match result {
                 Ok(owned) => {
                     if let Some(item) = pending.pop_front() {
-                        if let Ok(message) = &item {
-                            match message {
-                                Message::Text(_) | Message::Binary(_) => {
-                                    queued_bytes.fetch_sub(
-                                        message_len(message).saturating_add(MESSAGE_OVERHEAD),
-                                        Ordering::SeqCst,
-                                    );
-                                }
-                                _ => {}
-                            }
-                        }
                         owned.send(item);
                     }
                     if peer_closed && pending.is_empty() {

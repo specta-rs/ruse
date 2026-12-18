@@ -1,6 +1,6 @@
 use std::{
     io::{self, Read, Write},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde::{Serialize, de::DeserializeOwned};
@@ -131,6 +131,88 @@ where
     read_message_blocking_inner(reader, None)
 }
 
+pub(crate) trait TimedRead: Read {
+    fn set_read_timeout_remaining(&self, duration: Duration) -> io::Result<()>;
+}
+
+#[cfg(unix)]
+impl TimedRead for std::os::unix::net::UnixStream {
+    fn set_read_timeout_remaining(&self, duration: Duration) -> io::Result<()> {
+        self.set_read_timeout(Some(duration))
+    }
+}
+
+#[cfg(windows)]
+impl TimedRead for std::net::TcpStream {
+    fn set_read_timeout_remaining(&self, duration: Duration) -> io::Result<()> {
+        self.set_read_timeout(Some(duration))
+    }
+}
+
+pub(crate) fn read_message_blocking_with_timeout<R, T>(
+    reader: &mut R,
+    deadline: Instant,
+) -> io::Result<Option<T>>
+where
+    R: Read + TimedRead,
+    T: DeserializeOwned,
+{
+    let mut bytes = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "control handshake timed out",
+            ));
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let millis = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
+        if let Err(error) = reader.set_read_timeout_remaining(Duration::from_millis(millis.max(1)))
+            && error.kind() != io::ErrorKind::InvalidInput
+        {
+            return Err(error);
+        }
+        match reader.read(&mut byte) {
+            Ok(0) => {
+                if bytes.is_empty() {
+                    return Ok(None);
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "incomplete control message",
+                ));
+            }
+            Ok(_) if byte[0] == b'\n' => break,
+            Ok(_) => {
+                bytes.push(byte[0]);
+                if bytes.len() > MAX_MESSAGE_SIZE {
+                    return Err(too_large());
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "control handshake timed out",
+                    ));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    decode(&bytes).map(Some)
+}
+
+#[allow(dead_code)]
 pub(crate) fn read_message_blocking_until<R, T>(
     reader: &mut R,
     deadline: Instant,

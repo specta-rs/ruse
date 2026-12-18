@@ -83,6 +83,7 @@ pub(crate) fn prepare_state_dir(state_dir: &Path) -> io::Result<()> {
         fs::create_dir_all(state_dir)?;
         platform::secure_private_path(state_dir)?;
         platform::validate_private_path(state_dir)?;
+        platform::secure_state_dir_children(state_dir)?;
     }
     #[cfg(not(any(unix, windows)))]
     fs::create_dir_all(state_dir)?;

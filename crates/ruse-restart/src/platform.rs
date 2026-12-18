@@ -47,8 +47,8 @@ mod imp {
     use super::{CONNECT_TIMEOUT, Probe};
     use crate::{
         protocol::{
-            Hello, OldMessage, PROTOCOL_VERSION, encode_message, read_message_blocking_until,
-            write_message_blocking,
+            Hello, OldMessage, PROTOCOL_VERSION, encode_message,
+            read_message_blocking_with_timeout, write_message_blocking,
         },
         state::ControlEndpoint,
     };
@@ -144,7 +144,11 @@ mod imp {
         }
         let start = Instant::now();
         loop {
-            if stream.set_read_timeout(Some(duration)).is_err() {
+            let remaining = duration.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return true;
+            }
+            if stream.set_read_timeout(Some(remaining)).is_err() {
                 return false;
             }
             let mut byte = [0u8; 1];
@@ -158,9 +162,6 @@ mod imp {
                 return true;
             }
             if error.kind() == io::ErrorKind::Interrupted {
-                if start.elapsed() >= duration {
-                    return true;
-                }
                 continue;
             }
             return false;
@@ -326,6 +327,7 @@ mod imp {
         token: &str,
         epoch: u64,
         _expected_pid: u32,
+        timeout: Duration,
     ) -> Probe {
         let ControlEndpoint::Unix { path } = endpoint;
         let Ok(socket) = Socket::new(Domain::UNIX, Type::STREAM, None) else {
@@ -341,7 +343,7 @@ mod imp {
                 };
             }
         };
-        if let Err(error) = socket.connect_timeout(&address, CONNECT_TIMEOUT) {
+        if let Err(error) = socket.connect_timeout(&address, timeout) {
             return if matches!(
                 error.kind(),
                 io::ErrorKind::NotFound
@@ -373,7 +375,7 @@ mod imp {
             return Probe::Unknown;
         }
         let deadline = Instant::now() + CONNECT_TIMEOUT;
-        match read_message_blocking_until::<_, OldMessage>(&mut stream, deadline) {
+        match read_message_blocking_with_timeout::<_, OldMessage>(&mut stream, deadline) {
             Ok(Some(OldMessage::Alive {
                 token: actual_token,
                 epoch: actual_epoch,
@@ -444,8 +446,13 @@ mod imp {
                 continue;
             };
             if candidates.contains(&state.public)
-                || probe_control(&state.control, &state.token, state.epoch, state.pid)
-                    != Probe::Dead
+                || probe_control(
+                    &state.control,
+                    &state.token,
+                    state.epoch,
+                    state.pid,
+                    CONNECT_TIMEOUT,
+                ) != Probe::Dead
             {
                 continue;
             }
@@ -622,7 +629,7 @@ mod imp {
     use crate::{
         protocol::{
             Hello, OldMessage, PROTOCOL_VERSION, hex_decode, hex_encode,
-            read_message_blocking_until, write_message_blocking,
+            read_message_blocking_with_timeout, write_message_blocking,
         },
         state::ControlEndpoint,
     };
@@ -775,7 +782,7 @@ mod imp {
         stream: &mut StdControlStream,
         deadline: Instant,
     ) -> io::Result<(TcpListener, Duration)> {
-        match read_message_blocking_until::<_, OldMessage>(stream, deadline)? {
+        match read_message_blocking_with_timeout::<_, OldMessage>(stream, deadline)? {
             Some(OldMessage::Listener {
                 info: Some(info),
                 handoff_delay_ms,
@@ -806,9 +813,10 @@ mod imp {
         token: &str,
         epoch: u64,
         expected_pid: u32,
+        timeout: Duration,
     ) -> Probe {
         let ControlEndpoint::Tcp { address } = endpoint;
-        let mut stream = match std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT) {
+        let mut stream = match std::net::TcpStream::connect_timeout(address, timeout) {
             Ok(stream) => stream,
             Err(error) => {
                 return if matches!(
@@ -846,7 +854,7 @@ mod imp {
             return Probe::Unknown;
         }
         let deadline = Instant::now() + CONNECT_TIMEOUT;
-        match read_message_blocking_until::<_, OldMessage>(&mut stream, deadline) {
+        match read_message_blocking_with_timeout::<_, OldMessage>(&mut stream, deadline) {
             Ok(Some(OldMessage::Alive {
                 token: actual_token,
                 epoch: actual_epoch,
@@ -1155,8 +1163,13 @@ mod imp {
                 continue;
             };
             if candidates.contains(&state.public)
-                || probe_control(&state.control, &state.token, state.epoch, state.pid)
-                    != Probe::Dead
+                || probe_control(
+                    &state.control,
+                    &state.token,
+                    state.epoch,
+                    state.pid,
+                    CONNECT_TIMEOUT,
+                ) != Probe::Dead
             {
                 continue;
             }
@@ -1169,6 +1182,17 @@ mod imp {
         _state_dir: &Path,
         _token: &str,
     ) {
+    }
+
+    pub(crate) fn secure_state_dir_children(dir: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if metadata.file_type().is_file() {
+                secure_private_path(&path)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) struct StateLock {
@@ -1191,11 +1215,15 @@ mod imp {
     }
 
     pub(crate) fn lock_state_file(path: &Path) -> io::Result<StateLock> {
+        if path.exists() {
+            secure_private_path(path)?;
+        }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .open(path)?;
+        secure_private_path(path)?;
         let mut overlapped: OVERLAPPED = unsafe { zeroed() };
         let result = unsafe {
             LockFileEx(
