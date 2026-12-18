@@ -15,7 +15,10 @@ use crate::{
     body::Body,
     cookie,
     decode_error::DecodeErrors,
-    handler::{BoxFuture, ErasedHandler, Incoming, Negotiation, NegotiationNeeds, encode_selected},
+    handler::{
+        BoxFuture, ErasedHandler, Incoming, Negotiation, NegotiationNeeds, ResponseFuture,
+        encode_selected,
+    },
     meta::ResponseMeta,
     union::{Errors, ResponseSet},
 };
@@ -631,13 +634,9 @@ pub(crate) struct Rest {
 
 impl Rest {
     /// Runs the next layer, or the handler after the last one.
-    pub(crate) fn run(
-        self,
-        request: Incoming,
-        cx: Context,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+    pub(crate) fn run(self, request: Incoming, cx: Context) -> ResponseFuture {
         match self.layers.get(self.index).cloned() {
-            Some(layer) => ruse_inline::InlineFuture::new(layer.call(
+            Some(layer) => ResponseFuture::from_boxed(layer.call(
                 request,
                 cx,
                 Self {

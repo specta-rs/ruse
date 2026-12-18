@@ -1244,7 +1244,8 @@ fn allowed_from<'a>(
 
 /// Endpoint indices matched by a path, kept inline for the common case.
 struct MatchedIndices {
-    inline: ruse_inline::InlineArray<RouteEntry, 8>,
+    inline: [RouteEntry; 8],
+    inline_len: usize,
     overflow: Option<Vec<RouteEntry>>,
 }
 
@@ -1252,7 +1253,11 @@ impl MatchedIndices {
     #[inline]
     fn new() -> Self {
         Self {
-            inline: ruse_inline::InlineArray::new(),
+            inline: [RouteEntry {
+                endpoint: 0,
+                method: Method::Get,
+            }; 8],
+            inline_len: 0,
             overflow: None,
         }
     }
@@ -1262,12 +1267,15 @@ impl MatchedIndices {
             overflow.push(entry);
             return;
         }
-        if let Err(entry) = self.inline.push(entry) {
-            let mut overflow = self.inline.take();
-            overflow.reserve(8);
-            overflow.push(entry);
-            self.overflow = Some(overflow);
+        if self.inline_len < self.inline.len() {
+            self.inline[self.inline_len] = entry;
+            self.inline_len += 1;
+            return;
         }
+        let mut overflow = Vec::with_capacity(self.inline.len() * 2);
+        overflow.extend_from_slice(&self.inline);
+        overflow.push(entry);
+        self.overflow = Some(overflow);
     }
 
     fn extend_from_slice(&mut self, entries: &[RouteEntry]) {
@@ -1279,14 +1287,14 @@ impl MatchedIndices {
     fn as_slice(&self) -> &[RouteEntry] {
         match &self.overflow {
             Some(overflow) => overflow,
-            None => self.inline.as_slice(),
+            None => &self.inline[..self.inline_len],
         }
     }
 
     fn as_mut_slice(&mut self) -> &mut [RouteEntry] {
         match &mut self.overflow {
             Some(overflow) => overflow,
-            None => self.inline.as_mut_slice(),
+            None => &mut self.inline[..self.inline_len],
         }
     }
 }

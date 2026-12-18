@@ -1,5 +1,5 @@
 use std::{
-    any::TypeId,
+    any::{Any, TypeId},
     borrow::Cow,
     cell::{OnceCell, RefCell},
     fmt,
@@ -7,6 +7,7 @@ use std::{
     marker::PhantomData,
     pin::Pin,
     sync::Arc,
+    task::{Context as TaskContext, Poll},
 };
 
 use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
@@ -33,6 +34,67 @@ use crate::{
 
 /// A boxed handler future.
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+/// A response future: an immediate response without boxing, or a boxed
+/// pending future.
+pub(crate) enum ResponseFuture {
+    Ready(Option<HttpResponse<Body>>),
+    Pending(BoxFuture<HttpResponse<Body>>),
+}
+
+impl ResponseFuture {
+    /// A future that is already complete.
+    #[inline(always)]
+    pub(crate) fn ready(response: HttpResponse<Body>) -> Self {
+        Self::Ready(Some(response))
+    }
+
+    /// Boxes a pending future.
+    #[inline(always)]
+    pub(crate) fn new<F>(future: F) -> Self
+    where
+        F: Future<Output = HttpResponse<Body>> + Send + 'static,
+    {
+        Self::Pending(Box::pin(future))
+    }
+
+    /// Wraps a future that is already boxed.
+    #[inline(always)]
+    pub(crate) fn from_boxed(future: BoxFuture<HttpResponse<Body>>) -> Self {
+        Self::Pending(future)
+    }
+
+    /// Boxes this future, for APIs that require a boxed future.
+    pub(crate) fn into_boxed(self) -> BoxFuture<HttpResponse<Body>> {
+        match self {
+            Self::Ready(response) => Box::pin(std::future::ready(
+                response.unwrap_or_else(|| status_response(StatusCode::INTERNAL_SERVER_ERROR)),
+            )),
+            Self::Pending(future) => future,
+        }
+    }
+}
+
+impl Future for ResponseFuture {
+    type Output = HttpResponse<Body>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        match self.get_mut() {
+            Self::Ready(response) => Poll::Ready(
+                response
+                    .take()
+                    .unwrap_or_else(|| status_response(StatusCode::INTERNAL_SERVER_ERROR)),
+            ),
+            Self::Pending(future) => future.as_mut().poll(cx),
+        }
+    }
+}
+
+impl fmt::Debug for ResponseFuture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResponseFuture").finish_non_exhaustive()
+    }
+}
 
 /// The already-decoded values of an endpoint's request parts.
 ///
@@ -615,7 +677,7 @@ impl ErasedEndpoint {
         &self,
         request: Incoming,
         decode_errors: DecodeErrors,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+    ) -> ResponseFuture {
         if self.middleware.is_empty() {
             let handler = self.handler.clone();
             return handler.call(request, decode_errors, Context::new());
@@ -628,9 +690,7 @@ impl ErasedEndpoint {
             .map(|slot| slot.layer.clone())
             .collect::<Option<Arc<[_]>>>()
         else {
-            return ruse_inline::InlineFuture::new(std::future::ready(status_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-            )));
+            return ResponseFuture::ready(status_response(StatusCode::INTERNAL_SERVER_ERROR));
         };
         Rest {
             layers,
@@ -651,7 +711,7 @@ impl ErasedEndpoint {
         body: Option<Body>,
         decode_errors: DecodeErrors,
         eager: bool,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+    ) -> ResponseFuture {
         self.handler
             .clone()
             .call_parts(parts, path_params, body, decode_errors, eager)
@@ -1271,16 +1331,16 @@ pub(crate) fn encode_selected(
     negotiation: Option<&Negotiation>,
     fallback: StatusCode,
 ) -> HttpResponse<Body> {
-    let ResponseParts { mut value, headers } = parts;
-    let type_id = value.type_id();
+    let ResponseParts { value, headers } = parts;
+    let type_id = value.as_ref().type_id();
 
     let mut response = if type_id == TypeId::of::<crate::union::RawResponse>() {
-        match value.take::<crate::union::RawResponse>() {
-            Some(raw) => raw.0,
-            None => unreachable!("the type id matched RawResponse"),
+        match value.downcast::<crate::union::RawResponse>() {
+            Ok(raw) => (*raw).0,
+            Err(_) => unreachable!("the type id matched RawResponse"),
         }
     } else {
-        encode_typed(metas, &mut value, type_id, negotiation)
+        encode_typed(metas, value, type_id, negotiation)
             .unwrap_or_else(|| status_response(fallback))
     };
     if !headers.is_empty() {
@@ -1318,7 +1378,7 @@ fn encode_outcome<Out, Err>(
 #[inline(always)]
 fn encode_typed(
     metas: &[ResponseMeta],
-    value: &mut ruse_inline::InlineAny,
+    value: Box<dyn Any + Send>,
     type_id: TypeId,
     negotiation: Option<&Negotiation>,
 ) -> Option<HttpResponse<Body>> {
@@ -1435,7 +1495,7 @@ pub(crate) trait ErasedHandler: Send + Sync + 'static {
         request: Incoming,
         decode_errors: DecodeErrors,
         cx: Context,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>>;
+    ) -> ResponseFuture;
 
     /// Like [`call`](Self::call) for an endpoint without middleware, taking
     /// the request's parts in place so they aren't moved through an
@@ -1447,7 +1507,7 @@ pub(crate) trait ErasedHandler: Send + Sync + 'static {
         body: Option<Body>,
         decode_errors: DecodeErrors,
         eager: bool,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>>;
+    ) -> ResponseFuture;
 }
 
 #[allow(clippy::large_types_passed_by_value)]
@@ -1488,7 +1548,7 @@ where
         request: Incoming,
         decode_errors: DecodeErrors,
         cx: Context,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+    ) -> ResponseFuture {
         HandlerAdapter::call_impl(self, request, decode_errors, cx, false)
     }
 
@@ -1500,7 +1560,7 @@ where
         body: Option<Body>,
         decode_errors: DecodeErrors,
         eager: bool,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+    ) -> ResponseFuture {
         if let Some(provided) = P::none() {
             self.call_parts_with(parts, path_params, body, decode_errors, provided, eager)
         } else {
@@ -1535,26 +1595,16 @@ where
         self: Arc<Self>,
         future: Fut,
         negotiation: Option<Box<Negotiation>>,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
-        if negotiation.is_none() {
-            return ruse_inline::InlineFuture::new(ruse_inline::map(
-                future,
-                move |result: Result<Responses<Out>, Errors<Err>>| {
-                    encode_outcome(&self.responses, &self.errors, result, None)
-                },
-            ));
-        }
-        ruse_inline::InlineFuture::new(ruse_inline::map(
-            future,
-            move |result: Result<Responses<Out>, Errors<Err>>| {
-                encode_outcome(
-                    &self.responses,
-                    &self.errors,
-                    result,
-                    negotiation.as_deref(),
-                )
-            },
-        ))
+    ) -> ResponseFuture {
+        ResponseFuture::new(async move {
+            let result = future.await;
+            encode_outcome(
+                &self.responses,
+                &self.errors,
+                result,
+                negotiation.as_deref(),
+            )
+        })
     }
 
     fn call_impl(
@@ -1563,14 +1613,14 @@ where
         decode_errors: DecodeErrors,
         mut cx: Context,
         eager: bool,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+    ) -> ResponseFuture {
         let provided = if let Some(provided) = P::none() {
             provided
         } else {
             let Some(provided) = P::take(&mut cx) else {
-                return ruse_inline::InlineFuture::new(std::future::ready(status_response(
+                return ResponseFuture::ready(status_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                )));
+                ));
             };
             provided
         };
@@ -1585,12 +1635,12 @@ where
         request: Request<In, P>,
         negotiation: Option<Box<Negotiation>>,
         eager: bool,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+    ) -> ResponseFuture {
         if eager {
             let future = (self.handler)(request);
             return self.finish_eager(future, negotiation);
         }
-        ruse_inline::InlineFuture::new(async move {
+        ResponseFuture::new(async move {
             let result = (self.handler)(request).await;
             encode_outcome(
                 &self.responses,
@@ -1610,7 +1660,7 @@ where
         decode_errors: DecodeErrors,
         provided: P,
         eager: bool,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+    ) -> ResponseFuture {
         if In::Payload::NO_PAYLOAD {
             let negotiation = Negotiation::of_parts(
                 parts.as_ref().expect("the request parts are present"),
@@ -1628,7 +1678,7 @@ where
             ) {
                 Ok(request) => request,
                 Err(response) => {
-                    return ruse_inline::InlineFuture::new(std::future::ready(response));
+                    return ResponseFuture::ready(response);
                 }
             };
             return self.run_handler(request, negotiation, eager);
@@ -1651,7 +1701,7 @@ where
             ) {
                 Ok(request) => request,
                 Err(response) => {
-                    return ruse_inline::InlineFuture::new(std::future::ready(response));
+                    return ResponseFuture::ready(response);
                 }
             };
             return self.run_handler(request, negotiation, eager);
@@ -1671,7 +1721,7 @@ where
         decode_errors: DecodeErrors,
         provided: P,
         eager: bool,
-    ) -> ruse_inline::InlineFuture<HttpResponse<Body>> {
+    ) -> ResponseFuture {
         if In::Payload::NO_PAYLOAD {
             let negotiation = Negotiation::of(&request, self.needs);
             let Incoming {
@@ -1689,7 +1739,7 @@ where
             ) {
                 Ok(request) => request,
                 Err(response) => {
-                    return ruse_inline::InlineFuture::new(std::future::ready(response));
+                    return ResponseFuture::ready(response);
                 }
             };
             return self.run_handler(request, negotiation, eager);
@@ -1712,12 +1762,12 @@ where
             ) {
                 Ok(request) => request,
                 Err(response) => {
-                    return ruse_inline::InlineFuture::new(std::future::ready(response));
+                    return ResponseFuture::ready(response);
                 }
             };
             return self.run_handler(request, negotiation, eager);
         }
-        ruse_inline::InlineFuture::new(async move {
+        ResponseFuture::new(async move {
             let negotiation = Negotiation::of(&request, self.needs);
             // The endpoint's stack provides every value `P` names: `handle`
             // checks the stack and every layer has to call `Next::run` with

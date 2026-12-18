@@ -246,7 +246,7 @@ pub(crate) struct RawResponse(pub(crate) HttpResponse<Body>);
 /// A union's value and the extra headers that go with it.
 pub(crate) struct ResponseParts {
     /// The declared value, or a [`RawResponse`].
-    pub(crate) value: ruse_inline::InlineAny,
+    pub(crate) value: Box<dyn Any + Send>,
     /// Headers added with [`ResponseExt`].
     pub(crate) headers: ExtraHeaders,
 }
@@ -356,7 +356,7 @@ impl<L> Responses<L> {
     {
         Self {
             parts: ResponseParts {
-                value: ruse_inline::InlineAny::new(value),
+                value: Box::new(value),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -401,7 +401,7 @@ impl<L> Responses<L> {
     pub fn raw(response: HttpResponse<Body>) -> Self {
         Self {
             parts: ResponseParts {
-                value: ruse_inline::InlineAny::new(RawResponse(response)),
+                value: Box::new(RawResponse(response)),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -418,7 +418,7 @@ impl<L> Responses<L> {
     pub(crate) fn from_boxed(value: Box<dyn Any + Send>) -> Self {
         Self {
             parts: ResponseParts {
-                value: ruse_inline::InlineAny::from_boxed(value),
+                value,
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -487,7 +487,7 @@ impl<L> Responses<L> {
     {
         let ResponseParts { value, headers } = self.parts;
         match value.downcast::<T>() {
-            Ok(value) => Ok(value),
+            Ok(value) => Ok(*value),
             Err(value) => Err(Self {
                 parts: ResponseParts { value, headers },
                 _marker: PhantomData,
@@ -522,7 +522,7 @@ impl Responses<()> {
     pub fn empty() -> Self {
         Self {
             parts: ResponseParts {
-                value: ruse_inline::InlineAny::new(()),
+                value: Box::new(()),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -606,7 +606,7 @@ impl<L> Errors<L> {
     {
         Self {
             parts: ResponseParts {
-                value: ruse_inline::InlineAny::new(value),
+                value: Box::new(value),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -623,7 +623,7 @@ impl<L> Errors<L> {
     pub fn raw(response: HttpResponse<Body>) -> Self {
         Self {
             parts: ResponseParts {
-                value: ruse_inline::InlineAny::new(RawResponse(response)),
+                value: Box::new(RawResponse(response)),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -640,7 +640,7 @@ impl<L> Errors<L> {
     pub(crate) fn from_boxed(value: Box<dyn Any + Send>) -> Self {
         Self {
             parts: ResponseParts {
-                value: ruse_inline::InlineAny::from_boxed(value),
+                value,
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -686,7 +686,7 @@ impl<L> Errors<L> {
     {
         let ResponseParts { value, headers } = self.parts;
         match value.downcast::<T>() {
-            Ok(value) => Ok(value),
+            Ok(value) => Ok(*value),
             Err(value) => Err(Self {
                 parts: ResponseParts { value, headers },
                 _marker: PhantomData,

@@ -576,7 +576,7 @@ pub enum EncodeError {
 
 /// The erased function that encodes a handed-over value.
 pub(crate) type ResponseEncoder =
-    fn(&mut ruse_inline::InlineAny, &EncodeCx<'_>, bool) -> Result<Encoding, EncodeError>;
+    fn(Box<dyn Any + Send>, &EncodeCx<'_>, bool) -> Result<Encoding, EncodeError>;
 
 /// A response body: a value and its encoding.
 ///
@@ -671,13 +671,13 @@ pub(crate) fn content_type(cx: &EncodeCx<'_>, index: usize) -> Option<&'static s
 
 #[inline]
 fn encode_plain<B: ResponseBody>(
-    value: &mut ruse_inline::InlineAny,
+    value: Box<dyn Any + Send>,
     cx: &EncodeCx<'_>,
     with_body: bool,
 ) -> Result<Encoding, EncodeError> {
-    let value = value
-        .take::<B::Value>()
-        .unwrap_or_else(|| panic!("the value's type matches its declaration"));
+    let value = *value
+        .downcast::<B::Value>()
+        .unwrap_or_else(|_| panic!("the value's type matches its declaration"));
     if with_body {
         B::encode(value, cx)
     } else {
@@ -687,7 +687,7 @@ fn encode_plain<B: ResponseBody>(
 
 #[inline]
 fn encode_with_headers<B, H>(
-    value: &mut ruse_inline::InlineAny,
+    value: Box<dyn Any + Send>,
     cx: &EncodeCx<'_>,
     with_body: bool,
 ) -> Result<Encoding, EncodeError>
@@ -695,9 +695,9 @@ where
     B: ResponseBody,
     H: Serialize + 'static,
 {
-    let WithHeaders(value, headers) = value
-        .take::<WithHeaders<B::Value, H>>()
-        .unwrap_or_else(|| panic!("the value's type matches its declaration"));
+    let WithHeaders(value, headers) = *value
+        .downcast::<WithHeaders<B::Value, H>>()
+        .unwrap_or_else(|_| panic!("the value's type matches its declaration"));
     let mut encoding = if with_body {
         B::encode(value, cx)?
     } else {
