@@ -838,7 +838,7 @@ mod imp {
 
     pub(crate) fn state_dir_user_suffix() -> String {
         current_user_sid()
-            .map(|sid| crate::state::hex_encode(&sid))
+            .map(|sid| hex_encode(&sid))
             .unwrap_or_else(|_| "unknown".to_owned())
     }
 
