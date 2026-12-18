@@ -50,7 +50,7 @@ use crate::{
 /// ```
 /// use std::sync::Arc;
 ///
-/// use ruse::{Endpoint, Group, GroupDef, Provide, ReplyOf, RequestOf, Responses, Router, response};
+/// use ruse::{Endpoint, Group, GroupDef, Provide, ReplyOf, RequestOf, Responses, Router, response, Input};
 ///
 /// #[derive(Clone)]
 /// struct AppState {
@@ -64,7 +64,7 @@ use crate::{
 ///     type Middleware = (Provide<AppState>,);
 /// }
 ///
-/// type GetNameApi = Endpoint<(), response::Ok<String>, (), Users>;
+/// type GetNameApi = Endpoint<Input, response::Ok<String>, (), Users>;
 /// const GET_NAME: GetNameApi = Endpoint::get("name", "/name");
 ///
 /// async fn get_name(req: RequestOf<GetNameApi>) -> ReplyOf<GetNameApi> {

@@ -5,7 +5,7 @@ use http::{
     StatusCode, Version, header,
 };
 use ruse::{
-    Body, Cookie, Endpoint, Errors, Json, Path, Raw, ReplyOf, RequestOf, ResponseExt, Responses,
+    Body, Cookie, Endpoint, Errors, Input, Json, Raw, ReplyOf, RequestOf, ResponseExt, Responses,
     Router, SameSite, Text, response,
 };
 use serde::Deserialize;
@@ -74,7 +74,7 @@ async fn send(
 
 // `req.raw()` exposes the parts the typed request doesn't describe, while the
 // declared parts are still decoded.
-type PartsApi = Endpoint<(Path<Item>, Json<Payload>), response::Ok<()>>;
+type PartsApi = Endpoint<Input<Item, (), (), Json<Payload>>, response::Ok<()>>;
 
 async fn parts(req: RequestOf<PartsApi>) -> ReplyOf<PartsApi> {
     let raw = req.raw();
@@ -94,7 +94,7 @@ async fn parts(req: RequestOf<PartsApi>) -> ReplyOf<PartsApi> {
 
 // `Raw` decodes the parts but hands over the body as it arrived, and never
 // checks the content type.
-type RawApi = Endpoint<(Path<Item>, Raw<Json<Payload>>), response::Ok<Text>>;
+type RawApi = Endpoint<Input<Item, (), (), Raw<Json<Payload>>>, response::Ok<Text>>;
 
 async fn raw(req: RequestOf<RawApi>) -> ReplyOf<RawApi> {
     assert_eq!(req.path.id, 7);
@@ -104,7 +104,7 @@ async fn raw(req: RequestOf<RawApi>) -> ReplyOf<RawApi> {
 }
 
 // A raw response bypasses the declaration and still receives extra headers.
-type RedirectApi = Endpoint<(), response::Ok<Text>>;
+type RedirectApi = Endpoint<Input, response::Ok<Text>>;
 
 async fn redirect(_: RequestOf<RedirectApi>) -> ReplyOf<RedirectApi> {
     Ok(Responses::raw(
@@ -123,7 +123,7 @@ async fn redirect(_: RequestOf<RedirectApi>) -> ReplyOf<RedirectApi> {
 }
 
 // Extra headers apply to declared responses too, on success and on error.
-type ExtraApi = Endpoint<(), response::Ok<Text>, response::BadRequest<Text>>;
+type ExtraApi = Endpoint<Input, response::Ok<Text>, response::BadRequest<Text>>;
 
 async fn extra_ok(_: RequestOf<ExtraApi>) -> ReplyOf<ExtraApi> {
     Ok(Responses::new("ok".to_owned())
@@ -209,7 +209,7 @@ async fn extra_headers_and_cookies_apply_to_success_and_error() {
 
 #[tokio::test]
 async fn a_raw_error_is_sent_unchanged() {
-    type RawErrorApi = Endpoint<(), (), response::InternalServerError<Text>>;
+    type RawErrorApi = Endpoint<Input, (), response::InternalServerError<Text>>;
 
     async fn raw_error(_: RequestOf<RawErrorApi>) -> ReplyOf<RawErrorApi> {
         Err(Errors::raw(
@@ -252,7 +252,7 @@ fn a_raw_payload_with_state_is_also_marked_raw() {
     struct AppState;
 
     type StateApi = Endpoint<
-        Raw<Json<Payload>>,
+        Input<(), (), (), Raw<Json<Payload>>>,
         response::Ok<Text>,
         (),
         ruse::With<(), (ruse::Provide<AppState>,)>,
@@ -274,7 +274,8 @@ fn a_raw_payload_with_state_is_also_marked_raw() {
 
 #[tokio::test]
 async fn an_explicit_max_size_limits_a_raw_payload() {
-    const LIMITED: Endpoint<Raw<Json<Payload>>, response::Ok<Text>> =
+    #[allow(clippy::type_complexity)]
+    const LIMITED: Endpoint<Input<(), (), (), Raw<Json<Payload>>>, response::Ok<Text>> =
         Endpoint::post("limitedRaw", "/limited").payload(ruse::Payload::new().max_size(4));
     let router = Router::new().with(LIMITED.handle(|req| async move {
         Ok(Responses::new(match req.payload.collect().await {

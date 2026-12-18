@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 
 use futures_util::{SinkExt, StreamExt};
 use ruse::{
-    Body, Endpoint, Errors, HttpStatus, Path, ReplyOf, RequestOf, Responses, Router, Sse,
+    Body, Endpoint, Errors, HttpStatus, Input, ReplyOf, RequestOf, Responses, Router, Sse,
     StatusCode, WebSocket, response,
 };
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ struct Size {
     bytes: u64,
 }
 
-type UploadApi = Endpoint<Body, (response::Ok<Size>,)>;
+type UploadApi = Endpoint<Input<(), (), (), Body>, (response::Ok<Size>,)>;
 
 async fn upload(req: RequestOf<UploadApi>) -> ReplyOf<UploadApi> {
     let mut body = req.payload;
@@ -36,7 +36,7 @@ struct Tick {
     n: u32,
 }
 
-type TicksApi = Endpoint<(), (response::Ok<Sse<Tick>>,)>;
+type TicksApi = Endpoint<Input, (response::Ok<Sse<Tick>>,)>;
 
 #[derive(Deserialize, Type)]
 struct Shout {
@@ -63,7 +63,8 @@ impl HttpStatus for Closed {
 /// Naming the socket lets the handler's closure know its message types.
 type Chat = WebSocket<Shout, Echo>;
 
-type ChatApi = Endpoint<Path<Room>, (response::SwitchingProtocols<Chat>,), (response::Of<Closed>,)>;
+type ChatApi =
+    Endpoint<Input<Room>, (response::SwitchingProtocols<Chat>,), (response::Of<Closed>,)>;
 
 async fn chat(req: RequestOf<ChatApi>) -> ReplyOf<ChatApi> {
     if req.path.room == "closed" {

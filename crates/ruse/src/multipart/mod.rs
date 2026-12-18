@@ -7,7 +7,7 @@
 //! browser sends no part at all for an empty file input:
 //!
 //! ```
-//! use ruse::{Body, Endpoint, File, Multipart, Responses, Router, response};
+//! use ruse::{Body, Endpoint, File, Multipart, Responses, Router, response, Input};
 //!
 //! #[derive(serde::Deserialize, specta::Type)]
 //! struct Upload {
@@ -17,7 +17,7 @@
 //!     attachments: Vec<File>,
 //! }
 //!
-//! const UPLOAD: Endpoint<Multipart<Upload>, response::Created<String>> =
+//! const UPLOAD: Endpoint<Input<(), (), (), Multipart<Upload>>, response::Created<String>> =
 //!     Endpoint::post("upload", "/uploads");
 //!
 //! # #[tokio::main(flavor = "current_thread")]
@@ -134,7 +134,7 @@ pub struct Multipart<T> {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Body, Endpoint, File, MultipartStream, Payload, Responses, Router, response};
+/// use ruse::{Body, Endpoint, File, MultipartStream, Payload, Responses, Router, response, Input};
 ///
 /// /// Only documents the form: the handler reads the parts itself.
 /// #[derive(specta::Type)]
@@ -144,7 +144,7 @@ pub struct Multipart<T> {
 ///     video: File,
 /// }
 ///
-/// const VIDEO: Endpoint<MultipartStream<Video>, response::Created<u64>> =
+/// const VIDEO: Endpoint<Input<(), (), (), MultipartStream<Video>>, response::Created<u64>> =
 ///     Endpoint::post("uploadVideo", "/videos").payload(Payload::new().max_size(1 << 30));
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -288,9 +288,6 @@ impl<T> DeclaredPayload for Multipart<T> {}
 
 #[diagnostic::do_not_recommend]
 impl<T> DeclaredPayload for MultipartStream<T> {}
-
-crate::parts::payload_part!([T] Multipart<T>);
-crate::parts::payload_part!([T] MultipartStream<T>);
 
 /// An uploaded file, held in memory.
 ///

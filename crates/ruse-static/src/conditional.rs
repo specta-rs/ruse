@@ -7,7 +7,7 @@
 //!
 //! 1. Compute the representation's [`etag`] once.
 //! 2. Take [`ConditionalHeaders`] as the endpoint's
-//!    [`Headers`](ruse::Headers) input.
+//!    headers input, `Input<(), (), H>`.
 //! 3. Declare a `200` and a `304` response, both carrying [`EntityHeaders`].
 //! 4. Return the `304` when [`EntityHeaders::matches`] is true.
 //!
@@ -15,11 +15,11 @@
 //!
 //! ```
 //! use http::{Request, StatusCode};
-//! use ruse::{Body, Endpoint, Headers, Responses, Router, WithHeaders, response};
+//! use ruse::{Body, Endpoint, Responses, Router, WithHeaders, response, Input};
 //! use ruse_static::conditional::{self, ConditionalHeaders, EntityHeaders};
 //!
 //! const GET_MOTD: Endpoint<
-//!     Headers<ConditionalHeaders>,
+//!     Input<(), (), ConditionalHeaders>,
 //!     (
 //!         response::Ok<String, EntityHeaders>,
 //!         response::NotModified<(), EntityHeaders>,
@@ -58,7 +58,7 @@ use specta::Type;
 
 /// The request headers used to revalidate a cached representation.
 ///
-/// Use it as an endpoint's input through [`Headers<ConditionalHeaders>`](ruse::Headers)
+/// Use it as an endpoint's input through [`Input<(), (), ConditionalHeaders>`](ruse::Input)
 /// and check it with [`EntityHeaders::matches`]. The header is optional, so
 /// requests without it decode with `if_none_match: None`. See the
 /// [module docs](self) for a complete endpoint.

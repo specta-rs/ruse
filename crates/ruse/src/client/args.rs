@@ -39,7 +39,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Json, Path, Query, Responses, Router, client::Args, response};
+/// use ruse::{Endpoint, Json, Responses, Router, client::Args, response, Input};
 /// use serde::{Deserialize, Serialize};
 /// use specta::Type;
 ///
@@ -59,7 +59,7 @@ use crate::{
 /// }
 ///
 /// const CREATE_USER: Endpoint<
-///     (Path<TeamPath>, Query<Notify>, Json<CreateUser>),
+///     Input<TeamPath, Notify, (), Json<CreateUser>>,
 ///     response::Created<String>,
 /// > = Endpoint::post("createUser", "/teams/:team/users");
 ///

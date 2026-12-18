@@ -3,7 +3,7 @@
 #![allow(dead_code)] // fields exist for their `specta` shape, not to be read
 
 use ruse::{
-    Endpoint, Errors, Headers, Json, Path, Query, Request, Response, Responses, Result, Router,
+    Endpoint, Errors, Input, Json, Request, Response, Responses, Result, Router,
     ValidationErrorKind, WithHeaders, response,
 };
 use serde::{Deserialize, Serialize};
@@ -100,70 +100,72 @@ struct User {
 #[derive(Serialize, Type)]
 struct Other;
 
-async fn unit(_req: Request<()>) -> Result<Responses<()>> {
+async fn unit(_req: Request<Input>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn path_handler(_req: Request<Path<UserPath>>) -> Result<Responses<()>> {
+async fn path_handler(_req: Request<Input<UserPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn other_path_handler(_req: Request<Path<OtherPath>>) -> Result<Responses<()>> {
+async fn other_path_handler(_req: Request<Input<OtherPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn renamed_path_handler(_req: Request<Path<RenamedPath>>) -> Result<Responses<()>> {
+async fn renamed_path_handler(_req: Request<Input<RenamedPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn query_handler(_req: Request<Query<PlainQuery>>) -> Result<Responses<()>> {
+async fn query_handler(_req: Request<Input<(), PlainQuery>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn enum_query_handler(_req: Request<Query<EnumQuery>>) -> Result<Responses<()>> {
+async fn enum_query_handler(_req: Request<Input<(), EnumQuery>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn untagged_query_handler(_req: Request<Query<UntaggedQuery>>) -> Result<Responses<()>> {
+async fn untagged_query_handler(_req: Request<Input<(), UntaggedQuery>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 async fn untagged_filter_handler(
-    _req: Request<Query<UntaggedFilterQuery>>,
+    _req: Request<Input<(), UntaggedFilterQuery>>,
 ) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn recursive_query_handler(_req: Request<Query<RecursiveQuery>>) -> Result<Responses<()>> {
+async fn recursive_query_handler(
+    _req: Request<Input<(), RecursiveQuery>>,
+) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn nested_query_handler(_req: Request<Query<Nested>>) -> Result<Responses<()>> {
+async fn nested_query_handler(_req: Request<Input<(), Nested>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn nested_headers_handler(_req: Request<Headers<Nested>>) -> Result<Responses<()>> {
+async fn nested_headers_handler(_req: Request<Input<(), (), Nested>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn nested_path_handler(_req: Request<Path<Nested>>) -> Result<Responses<()>> {
+async fn nested_path_handler(_req: Request<Input<Nested>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-type CreateUserIn = Json<CreateUser>;
+type CreateUserIn = Input<(), (), (), Json<CreateUser>>;
 
 async fn payload_handler(_req: Request<CreateUserIn>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 async fn user_handler(
-    _req: Request<()>,
+    _req: Request<Input>,
 ) -> Result<Responses<(response::Ok<User>, response::Created<User>)>> {
     todo!("the body type is declared twice; this handler never runs")
 }
 
 async fn mixed_handler(
-    _req: Request<()>,
+    _req: Request<Input>,
 ) -> Result<Responses<(response::Ok<User>, response::Ok<Other>)>> {
     todo!("the status is declared twice; this handler never runs")
 }
@@ -171,13 +173,13 @@ async fn mixed_handler(
 #[test]
 fn path_params_must_match_the_path_type_both_ways() {
     let extra_param = Router::new().with(
-        Endpoint::<Path<OtherPath>>::get("badParam", "/users/:id").handle(other_path_handler),
+        Endpoint::<Input<OtherPath>>::get("badParam", "/users/:id").handle(other_path_handler),
     );
     let error = extra_param.validate().unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::PathParams);
 
     let missing_param = Router::new()
-        .with(Endpoint::<Path<UserPath>>::get("missingParam", "/users").handle(path_handler));
+        .with(Endpoint::<Input<UserPath>>::get("missingParam", "/users").handle(path_handler));
     let error = missing_param.validate().unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::PathParams);
 }
@@ -185,49 +187,24 @@ fn path_params_must_match_the_path_type_both_ways() {
 #[test]
 fn path_params_use_serde_renames() {
     let router = Router::new().with(
-        Endpoint::<Path<RenamedPath>>::get("renamedPath", "/users/:user-id")
+        Endpoint::<Input<RenamedPath>>::get("renamedPath", "/users/:user-id")
             .handle(renamed_path_handler),
     );
     router.validate().unwrap();
 }
 
-/// A declared part is declared even when its type is `()`, so it fails like
-/// any other non-struct part instead of silently disappearing.
-#[test]
-fn unit_parts_are_declared_and_rejected() {
-    let path = Router::new().with(
-        Endpoint::<Path<()>>::get("unitPath", "/x").handle(|_req| async { Ok(Responses::empty()) }),
-    );
-    assert_eq!(
-        path.validate().unwrap_err().kind(),
-        ValidationErrorKind::PartShape
-    );
-
-    let query = Router::new().with(
-        Endpoint::<Query<()>>::get("unitQuery", "/x")
-            .handle(|_req| async { Ok(Responses::empty()) }),
-    );
-    assert_eq!(
-        query.validate().unwrap_err().kind(),
-        ValidationErrorKind::PartShape
-    );
-
-    let endpoint = Endpoint::<Headers<()>>::get("unitHeaders", "/x")
-        .handle(|_req| async { Ok(Responses::empty()) });
-    assert!(endpoint.input().headers().is_some());
-}
-
 #[test]
 fn request_parts_must_be_flat_string_structs() {
     let query = Router::new()
-        .with(Endpoint::<Query<Nested>>::get("nestedQuery", "/x").handle(nested_query_handler));
+        .with(Endpoint::<Input<(), Nested>>::get("nestedQuery", "/x").handle(nested_query_handler));
     assert_eq!(
         query.validate().unwrap_err().kind(),
         ValidationErrorKind::PartShape
     );
 
     let headers = Router::new().with(
-        Endpoint::<Headers<Nested>>::get("nestedHeaders", "/x").handle(nested_headers_handler),
+        Endpoint::<Input<(), (), Nested>>::get("nestedHeaders", "/x")
+            .handle(nested_headers_handler),
     );
     assert_eq!(
         headers.validate().unwrap_err().kind(),
@@ -235,7 +212,7 @@ fn request_parts_must_be_flat_string_structs() {
     );
 
     let path = Router::new()
-        .with(Endpoint::<Path<Nested>>::get("nestedPath", "/x").handle(nested_path_handler));
+        .with(Endpoint::<Input<Nested>>::get("nestedPath", "/x").handle(nested_path_handler));
     assert_eq!(
         path.validate().unwrap_err().kind(),
         ValidationErrorKind::PartShape
@@ -269,7 +246,7 @@ fn bodyless_methods_cannot_have_a_payload() {
 #[test]
 fn statuses_cannot_repeat() {
     let router = Router::new().with(
-        Endpoint::<(), (response::Ok<User>, response::Ok<Other>)>::get("duplicateStatus", "/x")
+        Endpoint::<Input, (response::Ok<User>, response::Ok<Other>)>::get("duplicateStatus", "/x")
             .handle(mixed_handler),
     );
     assert_eq!(
@@ -279,7 +256,7 @@ fn statuses_cannot_repeat() {
 }
 
 async fn response_and_error_handler(
-    _req: Request<()>,
+    _req: Request<Input>,
 ) -> Result<Responses<(response::Ok<User>,)>, Errors<(response::Ok<Other>,)>> {
     todo!("the status is declared twice; this handler never runs")
 }
@@ -287,7 +264,7 @@ async fn response_and_error_handler(
 #[test]
 fn a_status_cannot_repeat_across_responses_and_errors() {
     let router = Router::new().with(
-        Endpoint::<(), (response::Ok<User>,), (response::Ok<Other>,)>::get("sharedStatus", "/x")
+        Endpoint::<Input, (response::Ok<User>,), (response::Ok<Other>,)>::get("sharedStatus", "/x")
             .handle(response_and_error_handler),
     );
     assert_eq!(
@@ -299,8 +276,11 @@ fn a_status_cannot_repeat_across_responses_and_errors() {
 #[test]
 fn body_types_cannot_repeat() {
     let router = Router::new().with(
-        Endpoint::<(), (response::Ok<User>, response::Created<User>)>::get("duplicateBody", "/x")
-            .handle(user_handler),
+        Endpoint::<Input, (response::Ok<User>, response::Created<User>)>::get(
+            "duplicateBody",
+            "/x",
+        )
+        .handle(user_handler),
     );
     assert_eq!(
         router.validate().unwrap_err().kind(),
@@ -311,8 +291,8 @@ fn body_types_cannot_repeat() {
 #[test]
 fn routes_cannot_repeat() {
     let router = Router::new()
-        .with(Endpoint::<()>::get("first", "/x").handle(unit))
-        .with(Endpoint::<()>::get("second", "/x").handle(unit));
+        .with(Endpoint::<Input>::get("first", "/x").handle(unit))
+        .with(Endpoint::<Input>::get("second", "/x").handle(unit));
     assert_eq!(
         router.validate().unwrap_err().kind(),
         ValidationErrorKind::DuplicateRoute
@@ -322,8 +302,8 @@ fn routes_cannot_repeat() {
 #[test]
 fn identifiers_cannot_repeat() {
     let router = Router::new()
-        .with(Endpoint::<()>::get("same", "/x").handle(unit))
-        .with(Endpoint::<()>::post("same", "/y").handle(unit));
+        .with(Endpoint::<Input>::get("same", "/x").handle(unit))
+        .with(Endpoint::<Input>::post("same", "/y").handle(unit));
     assert_eq!(
         router.validate().unwrap_err().kind(),
         ValidationErrorKind::DuplicateIdentifier
@@ -332,8 +312,8 @@ fn identifiers_cannot_repeat() {
 
 #[test]
 fn merged_routers_are_validated_together() {
-    let first = Router::new().with(Endpoint::<()>::get("same", "/a").handle(unit));
-    let second = Router::new().with(Endpoint::<()>::post("same", "/b").handle(unit));
+    let first = Router::new().with(Endpoint::<Input>::get("same", "/a").handle(unit));
+    let second = Router::new().with(Endpoint::<Input>::post("same", "/b").handle(unit));
     let error = first.merge(second).validate().unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::DuplicateIdentifier);
 }
@@ -341,8 +321,8 @@ fn merged_routers_are_validated_together() {
 #[test]
 fn a_valid_router_passes() {
     let router = Router::new()
-        .with(Endpoint::<Path<UserPath>>::get("getUser", "/users/:id").handle(path_handler))
-        .with(Endpoint::<Query<PlainQuery>>::get("listUsers", "/users").handle(query_handler))
+        .with(Endpoint::<Input<UserPath>>::get("getUser", "/users/:id").handle(path_handler))
+        .with(Endpoint::<Input<(), PlainQuery>>::get("listUsers", "/users").handle(query_handler))
         .with(Endpoint::<CreateUserIn>::post("createUser", "/users").handle(payload_handler));
     router.validate().unwrap();
 }
@@ -350,7 +330,7 @@ fn a_valid_router_passes() {
 #[test]
 fn a_query_with_a_renamed_enum_is_valid() {
     let router = Router::new().with(
-        Endpoint::<Query<EnumQuery>>::get("listByMode", "/devices").handle(enum_query_handler),
+        Endpoint::<Input<(), EnumQuery>>::get("listByMode", "/devices").handle(enum_query_handler),
     );
     router.validate().unwrap();
 }
@@ -358,7 +338,7 @@ fn a_query_with_a_renamed_enum_is_valid() {
 #[test]
 fn a_query_with_an_untagged_non_string_enum_is_rejected() {
     let router = Router::new().with(
-        Endpoint::<Query<UntaggedQuery>>::get("listByMode", "/devices")
+        Endpoint::<Input<(), UntaggedQuery>>::get("listByMode", "/devices")
             .handle(untagged_query_handler),
     );
     let error = router.validate().unwrap_err();
@@ -368,7 +348,7 @@ fn a_query_with_an_untagged_non_string_enum_is_rejected() {
 #[test]
 fn a_query_with_an_untagged_string_decodable_enum_is_valid() {
     let router = Router::new().with(
-        Endpoint::<Query<UntaggedFilterQuery>>::get("listByFilter", "/devices")
+        Endpoint::<Input<(), UntaggedFilterQuery>>::get("listByFilter", "/devices")
             .handle(untagged_filter_handler),
     );
     router.validate().unwrap();
@@ -377,7 +357,7 @@ fn a_query_with_an_untagged_string_decodable_enum_is_valid() {
 #[test]
 fn a_recursive_query_enum_does_not_overflow_the_stack() {
     let router = Router::new().with(
-        Endpoint::<Query<RecursiveQuery>>::get("listByFilter", "/devices")
+        Endpoint::<Input<(), RecursiveQuery>>::get("listByFilter", "/devices")
             .handle(recursive_query_handler),
     );
     let error = router.validate().unwrap_err();
@@ -397,7 +377,7 @@ fn uses_errors(_: Errors<()>) {}
 #[test]
 fn malformed_path_patterns_are_rejected() {
     for path in ["a", "/a?x", "/a#x", "/a{b}", "/a}", "/a//b"] {
-        let router = Router::new().with(Endpoint::<()>::get("badPath", path).handle(unit));
+        let router = Router::new().with(Endpoint::<Input>::get("badPath", path).handle(unit));
         assert_eq!(
             router.validate().unwrap_err().kind(),
             ValidationErrorKind::PathPattern,
@@ -409,7 +389,7 @@ fn malformed_path_patterns_are_rejected() {
 #[test]
 fn the_root_path_is_a_valid_pattern() {
     Router::new()
-        .with(Endpoint::<()>::get("root", "/").handle(unit))
+        .with(Endpoint::<Input>::get("root", "/").handle(unit))
         .validate()
         .unwrap();
 }
@@ -424,11 +404,11 @@ struct NamePath {
     name: u32,
 }
 
-async fn id_path(_req: Request<Path<IdPath>>) -> Result<Responses<()>> {
+async fn id_path(_req: Request<Input<IdPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn name_path(_req: Request<Path<NamePath>>) -> Result<Responses<()>> {
+async fn name_path(_req: Request<Input<NamePath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -438,8 +418,8 @@ async fn name_path(_req: Request<Path<NamePath>>) -> Result<Responses<()>> {
 #[test]
 fn parametrised_routes_that_match_the_same_requests_collide() {
     let router = Router::new()
-        .with(Endpoint::<Path<IdPath>>::get("byId", "/users/:id").handle(id_path))
-        .with(Endpoint::<Path<NamePath>>::get("byName", "/users/:name").handle(name_path));
+        .with(Endpoint::<Input<IdPath>>::get("byId", "/users/:id").handle(id_path))
+        .with(Endpoint::<Input<NamePath>>::get("byName", "/users/:name").handle(name_path));
     assert_eq!(
         router.validate().unwrap_err().kind(),
         ValidationErrorKind::DuplicateRoute
@@ -447,8 +427,8 @@ fn parametrised_routes_that_match_the_same_requests_collide() {
 
     // Different methods don't collide.
     Router::new()
-        .with(Endpoint::<Path<IdPath>>::get("byId", "/users/:id").handle(id_path))
-        .with(Endpoint::<Path<NamePath>>::post("byName", "/users/:name").handle(name_path))
+        .with(Endpoint::<Input<IdPath>>::get("byId", "/users/:id").handle(id_path))
+        .with(Endpoint::<Input<NamePath>>::post("byName", "/users/:name").handle(name_path))
         .validate()
         .unwrap();
 }
@@ -458,7 +438,7 @@ struct DupPath {
     id: u32,
 }
 
-async fn dup_path(_req: Request<Path<DupPath>>) -> Result<Responses<()>> {
+async fn dup_path(_req: Request<Input<DupPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -467,7 +447,7 @@ async fn dup_path(_req: Request<Path<DupPath>>) -> Result<Responses<()>> {
 #[test]
 fn a_path_parameter_may_appear_only_once() {
     let router =
-        Router::new().with(Endpoint::<Path<DupPath>>::get("dup", "/a/:id/b/:id").handle(dup_path));
+        Router::new().with(Endpoint::<Input<DupPath>>::get("dup", "/a/:id/b/:id").handle(dup_path));
     assert_eq!(
         router.validate().unwrap_err().kind(),
         ValidationErrorKind::DuplicatePathParam
@@ -484,11 +464,11 @@ struct ListPath {
     tag: Vec<String>,
 }
 
-async fn optional_path(_req: Request<Path<OptionalPath>>) -> Result<Responses<()>> {
+async fn optional_path(_req: Request<Input<OptionalPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn list_path(_req: Request<Path<ListPath>>) -> Result<Responses<()>> {
+async fn list_path(_req: Request<Input<ListPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -497,14 +477,14 @@ async fn list_path(_req: Request<Path<ListPath>>) -> Result<Responses<()>> {
 #[test]
 fn path_fields_are_required_scalars() {
     let optional = Router::new()
-        .with(Endpoint::<Path<OptionalPath>>::get("optional", "/opt/:name").handle(optional_path));
+        .with(Endpoint::<Input<OptionalPath>>::get("optional", "/opt/:name").handle(optional_path));
     assert_eq!(
         optional.validate().unwrap_err().kind(),
         ValidationErrorKind::PathField
     );
 
     let list =
-        Router::new().with(Endpoint::<Path<ListPath>>::get("list", "/vec/:tag").handle(list_path));
+        Router::new().with(Endpoint::<Input<ListPath>>::get("list", "/vec/:tag").handle(list_path));
     assert_eq!(
         list.validate().unwrap_err().kind(),
         ValidationErrorKind::PathField
@@ -519,7 +499,7 @@ struct UpperRequestHeaders {
     token: String,
 }
 
-async fn upper_request(_req: Request<Headers<UpperRequestHeaders>>) -> Result<Responses<()>> {
+async fn upper_request(_req: Request<Input<(), (), UpperRequestHeaders>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -530,7 +510,7 @@ struct UpperResponseHeaders {
 }
 
 async fn upper_response(
-    _req: Request<()>,
+    _req: Request<Input>,
 ) -> Result<Responses<(response::Ok<User, UpperResponseHeaders>,)>> {
     Ok(Responses::new(WithHeaders(
         User { id: 1 },
@@ -545,7 +525,8 @@ async fn upper_response(
 #[test]
 fn typed_header_names_are_lowercase() {
     let request = Router::new().with(
-        Endpoint::<Headers<UpperRequestHeaders>>::get("upperRequest", "/x").handle(upper_request),
+        Endpoint::<Input<(), (), UpperRequestHeaders>>::get("upperRequest", "/x")
+            .handle(upper_request),
     );
     assert_eq!(
         request.validate().unwrap_err().kind(),
@@ -553,7 +534,7 @@ fn typed_header_names_are_lowercase() {
     );
 
     let response = Router::new().with(
-        Endpoint::<(), (response::Ok<User, UpperResponseHeaders>,)>::get("upperResponse", "/x")
+        Endpoint::<Input, (response::Ok<User, UpperResponseHeaders>,)>::get("upperResponse", "/x")
             .handle(upper_response),
     );
     assert_eq!(
@@ -564,7 +545,7 @@ fn typed_header_names_are_lowercase() {
 
 // Bodyless statuses ---------------------------------------------------------
 
-async fn no_content_user(_req: Request<()>) -> Result<Responses<(response::NoContent<User>,)>> {
+async fn no_content_user(_req: Request<Input>) -> Result<Responses<(response::NoContent<User>,)>> {
     Ok(Responses::new(User { id: 1 }))
 }
 
@@ -572,12 +553,12 @@ async fn no_content_user(_req: Request<()>) -> Result<Responses<(response::NoCon
 struct EmptyBody;
 
 async fn no_content_marked(
-    _req: Request<()>,
+    _req: Request<Input>,
 ) -> Result<Responses<(response::NoContent<EmptyBody>,)>> {
     Ok(Responses::new(EmptyBody))
 }
 
-const MARKED_NO_CONTENT: Endpoint<(), (response::NoContent<EmptyBody>,)> =
+const MARKED_NO_CONTENT: Endpoint<Input, (response::NoContent<EmptyBody>,)> =
     Endpoint::get("noContentMarked", "/nc")
         .responses((response::NoContent::<EmptyBody>::new().no_content(),));
 
@@ -587,7 +568,7 @@ const MARKED_NO_CONTENT: Endpoint<(), (response::NoContent<EmptyBody>,)> =
 #[test]
 fn a_bodyless_status_cannot_declare_a_body() {
     let plain = Router::new().with(
-        Endpoint::<(), (response::NoContent<User>,)>::get("noContentBody", "/nc")
+        Endpoint::<Input, (response::NoContent<User>,)>::get("noContentBody", "/nc")
             .handle(no_content_user),
     );
     assert_eq!(
@@ -607,18 +588,18 @@ fn a_bodyless_status_cannot_declare_a_body() {
 // `http` and silently dropped one it rejected. Validation now reports it.
 #[test]
 fn static_response_headers_are_valid_http() {
-    async fn ok(_req: Request<()>) -> Result<Responses<(response::Ok,)>> {
+    async fn ok(_req: Request<Input>) -> Result<Responses<(response::Ok,)>> {
         Ok(Responses::new(()))
     }
 
     async fn bad_request(
-        _req: Request<()>,
+        _req: Request<Input>,
     ) -> Result<Responses<()>, Errors<(response::BadRequest,)>> {
         Ok(Responses::empty())
     }
 
     let invalid_name = Router::new().with(
-        Endpoint::<(), (response::Ok,)>::get("badHeaderName", "/x")
+        Endpoint::<Input, (response::Ok,)>::get("badHeaderName", "/x")
             .responses((Response::new().header("bad name", "value"),))
             .handle(ok),
     );
@@ -628,7 +609,7 @@ fn static_response_headers_are_valid_http() {
     );
 
     let invalid_value = Router::new().with(
-        Endpoint::<(), (), (response::BadRequest,)>::get("badHeaderValue", "/x")
+        Endpoint::<Input, (), (response::BadRequest,)>::get("badHeaderValue", "/x")
             .errors((Response::new().header("x-note", "line\nbreak"),))
             .handle(bad_request),
     );
@@ -639,7 +620,7 @@ fn static_response_headers_are_valid_http() {
 
     Router::new()
         .with(
-            Endpoint::<(), (response::Ok,)>::get("goodHeader", "/x")
+            Endpoint::<Input, (response::Ok,)>::get("goodHeader", "/x")
                 .responses((Response::new().header("cache-control", "no-store"),))
                 .handle(ok),
         )

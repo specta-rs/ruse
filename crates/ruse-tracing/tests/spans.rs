@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use ruse::{Endpoint, Path, ReplyOf, RequestOf, Responses, Router, response};
+use ruse::{Endpoint, Input, ReplyOf, RequestOf, Responses, Router, response};
 use ruse_openapi::OpenAPI;
 use ruse_tracing::Tracing;
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ struct User {
     id: u32,
 }
 
-type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>>;
+type GetUserApi = Endpoint<Input<UserPath>, response::Ok<User>>;
 
 const GET_USER: GetUserApi =
     Endpoint::get("getUser", "/users/:id").annotate(OpenAPI::Summary("Fetch a user by id"));

@@ -1,6 +1,6 @@
 //! Component names for generic instantiations.
 
-use ruse::{Endpoint, Request, Responses, Router, response};
+use ruse::{Endpoint, Input, Request, Responses, Router, response};
 use ruse_openapi::{Info, generate};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -21,17 +21,17 @@ struct Env<T> {
     data: T,
 }
 
-type ItemApi = Endpoint<(), (response::Ok<Env<Vec<Item>>>,)>;
-type StringApi = Endpoint<(), (response::Ok<Env<Vec<String>>>,)>;
+type ItemApi = Endpoint<Input, (response::Ok<Env<Vec<Item>>>,)>;
+type StringApi = Endpoint<Input, (response::Ok<Env<Vec<String>>>,)>;
 
 async fn item_handler(
-    _request: Request<()>,
+    _request: Request<Input>,
 ) -> ruse::Result<Responses<(response::Ok<Env<Vec<Item>>>,)>> {
     Ok(Responses::new(Env { data: Vec::new() }))
 }
 
 async fn string_handler(
-    _request: Request<()>,
+    _request: Request<Input>,
 ) -> ruse::Result<Responses<(response::Ok<Env<Vec<String>>>,)>> {
     Ok(Responses::new(Env { data: Vec::new() }))
 }

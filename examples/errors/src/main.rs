@@ -9,7 +9,7 @@
 #![allow(clippy::type_complexity)]
 
 use ruse::{
-    DecodeError, DecodeLocation, Endpoint, ErasedEndpoint, Errors, HttpStatus, Json, Path,
+    DecodeError, DecodeLocation, Endpoint, ErasedEndpoint, Errors, HttpStatus, Input, Json,
     Response, Responses, Router, StatusCode, errors, response,
 };
 use ruse_openapi::OpenAPI;
@@ -78,7 +78,7 @@ impl From<DecodeError> for ValidationError {
 // The router's `on_decode_error` replacement is declared here too, so a
 // client recognises the `422` as an ordinary declared error.
 const GET_USER: Endpoint<
-    Path<UserPath>,
+    Input<UserPath>,
     response::Ok<User>,
     (
         response::Of<errors::NotFound>,
@@ -105,7 +105,7 @@ fn get_user() -> ErasedEndpoint {
 /// A typed `422` here is the same type the router replaces decode failures
 /// with, so validation allows both and the document has one `422`.
 const CREATE_USER: Endpoint<
-    Json<CreateUser>,
+    Input<(), (), (), Json<CreateUser>>,
     response::Created<User>,
     response::Of<ValidationError>,
 > = Endpoint::post("createUser", "/users")
@@ -146,7 +146,7 @@ impl From<DecodeError> for DecodeFailure {
     }
 }
 
-const DELETE_USER: Endpoint<Path<UserPath>, response::Ok<()>, response::Of<DecodeFailure>> =
+const DELETE_USER: Endpoint<Input<UserPath>, response::Ok<()>, response::Of<DecodeFailure>> =
     Endpoint::delete("deleteUser", "/users/:id")
         .on_decode_error::<DecodeFailure>()
         .responses(Response::new().no_content())

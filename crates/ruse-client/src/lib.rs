@@ -28,7 +28,7 @@
 //! the endpoints:
 //!
 //! ```
-//! use ruse::{Endpoint, Errors, Json, Path, ReplyOf, RequestOf, Responses, Router, response};
+//! use ruse::{Endpoint, Errors, Json, ReplyOf, RequestOf, Responses, Router, response, Input};
 //! use ruse_client::{Args, ClientError, Routes};
 //! use serde::{Deserialize, Serialize};
 //! use specta::Type;
@@ -56,10 +56,10 @@
 //!     id: u32,
 //! }
 //!
-//! type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::NotFound<NoSuchUser>>;
+//! type GetUserApi = Endpoint<Input<UserPath>, response::Ok<User>, response::NotFound<NoSuchUser>>;
 //! const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id");
 //!
-//! type CreateUserApi = Endpoint<Json<CreateUser>, response::Created<User>>;
+//! type CreateUserApi = Endpoint<Input<(), (), (), Json<CreateUser>>, response::Created<User>>;
 //! const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users");
 //!
 //! fn app() -> Router {

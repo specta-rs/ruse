@@ -1,6 +1,6 @@
 //! The client has no encoder for every payload kind.
 
-use ruse::{Endpoint, Form, Json, Multipart, OneOf, one_of::Two, response};
+use ruse::{Endpoint, Form, Json, Multipart, OneOf, one_of::Two, response, Input};
 use serde::Deserialize;
 use specta::Type;
 
@@ -19,10 +19,10 @@ struct FormBody {
     name: String,
 }
 
-type UploadApi = Endpoint<Multipart<Upload>, response::Ok<()>>;
+type UploadApi = Endpoint<Input<(), (), (), Multipart<Upload>>, response::Ok<()>>;
 const UPLOAD: UploadApi = Endpoint::post("upload", "/upload");
 
-type OneOfApi = Endpoint<OneOf<(Json<JsonBody>, Form<FormBody>)>, response::Ok<()>>;
+type OneOfApi = Endpoint<Input<(), (), (), OneOf<(Json<JsonBody>, Form<FormBody>)>>, response::Ok<()>>;
 const ONE_OF: OneOfApi = Endpoint::post("oneOf", "/one-of");
 
 fn encode<P: ruse::client::ClientPayload>(value: <P as ruse::PayloadPart>::Value) {

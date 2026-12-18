@@ -1,8 +1,8 @@
 error[E0277]: the trait bound `NotSerialize: serde::Serialize` is not satisfied
-  --> tests/ui/body_not_serialize.rs:13:63
+  --> tests/ui/body_not_serialize.rs:13:66
    |
-13 | const ENDPOINT: Endpoint<(), (response::Ok<NotSerialize>,)> = Endpoint::get("getUser", "/users");
-   |                                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+13 | const ENDPOINT: Endpoint<Input, (response::Ok<NotSerialize>,)> = Endpoint::get("getUser", "/users");
+   |                                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `Serialize` is not implemented for `NotSerialize`
   --> tests/ui/body_not_serialize.rs:11:1

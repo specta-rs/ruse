@@ -25,9 +25,9 @@ use crate::{DecodeError, body::BoxError};
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Errors, Responses, Router, client::{Args, ClientError}, errors, response};
+/// use ruse::{Endpoint, Errors, Responses, Router, client::{Args, ClientError}, errors, response, Input};
 ///
-/// const ME: Endpoint<(), response::Ok<String>, response::Of<errors::Unauthorized>> =
+/// const ME: Endpoint<Input, response::Ok<String>, response::Of<errors::Unauthorized>> =
 ///     Endpoint::get("me", "/me");
 ///
 /// # #[tokio::main(flavor = "current_thread")]

@@ -42,15 +42,15 @@ use crate::codec;
 /// handler:
 ///
 /// ```
-/// use ruse::{Encoded, Endpoint, Responses, Router, client::Args, codec, response};
+/// use ruse::{Encoded, Endpoint, Responses, Router, client::Args, codec, response, Input};
 ///
 /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// struct Signup {
 ///     email: String,
 /// }
 ///
-/// // The same as `Endpoint<Form<Signup>, response::Ok<Text>>`.
-/// const SHOUT: Endpoint<Encoded<codec::Form, Signup>, response::Ok<Encoded<codec::Text, String>>> =
+/// // The same as `Endpoint<Input<(), (), (), Form<Signup>>, response::Ok<Text>>`.
+/// const SHOUT: Endpoint<Input<(), (), (), Encoded<codec::Form, Signup>>, response::Ok<Encoded<codec::Text, String>>> =
 ///     Endpoint::post("shout", "/shout");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -94,7 +94,7 @@ impl<C, T> fmt::Debug for Encoded<C, T> {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Json, Path, Responses, Router, client::Args, response};
+/// use ruse::{Endpoint, Json, Responses, Router, client::Args, response, Input};
 ///
 /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// struct UserPath {
@@ -112,7 +112,7 @@ impl<C, T> fmt::Debug for Encoded<C, T> {
 ///     name: String,
 /// }
 ///
-/// const UPDATE_USER: Endpoint<(Path<UserPath>, Json<UpdateUser>), response::Ok<Json<User>>> =
+/// const UPDATE_USER: Endpoint<Input<UserPath, (), (), Json<UpdateUser>>, response::Ok<Json<User>>> =
 ///     Endpoint::put("updateUser", "/users/:id");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -145,7 +145,7 @@ pub type Json<T> = Encoded<codec::Json, T>;
 /// # Examples
 ///
 /// ```
-/// use ruse::{Body, Endpoint, Form, Responses, Router, Text, response};
+/// use ruse::{Body, Endpoint, Form, Responses, Router, Text, response, Input};
 ///
 /// #[derive(serde::Deserialize, specta::Type)]
 /// struct Signup {
@@ -153,7 +153,7 @@ pub type Json<T> = Encoded<codec::Json, T>;
 ///     interests: Vec<String>,
 /// }
 ///
-/// const SIGNUP: Endpoint<Form<Signup>, response::Ok<Text>> = Endpoint::post("signup", "/signup");
+/// const SIGNUP: Endpoint<Input<(), (), (), Form<Signup>>, response::Ok<Text>> = Endpoint::post("signup", "/signup");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
@@ -188,7 +188,7 @@ pub type Form<T> = Encoded<codec::Form, T>;
 /// # Examples
 ///
 /// ```
-/// use ruse::{Body, Endpoint, Responses, Router, Xml, response};
+/// use ruse::{Body, Endpoint, Responses, Router, Xml, response, Input};
 ///
 /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// #[serde(rename = "user")]
@@ -198,7 +198,7 @@ pub type Form<T> = Encoded<codec::Form, T>;
 ///     name: String,
 /// }
 ///
-/// const ECHO_USER: Endpoint<Xml<User>, response::Ok<Xml<User>>> =
+/// const ECHO_USER: Endpoint<Input<(), (), (), Xml<User>>, response::Ok<Xml<User>>> =
 ///     Endpoint::post("echoUser", "/users/echo");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -235,9 +235,9 @@ pub type Xml<T> = Encoded<codec::Xml, T>;
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Response, Responses, Router, Text, response};
+/// use ruse::{Endpoint, Response, Responses, Router, Text, response, Input};
 ///
-/// const EXPORT: Endpoint<(), response::Ok<Text<&'static str>>> =
+/// const EXPORT: Endpoint<Input, response::Ok<Text<&'static str>>> =
 ///     Endpoint::get("export", "/export.csv").responses(Response::new().content_type("text/csv"));
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -269,9 +269,9 @@ pub type Text<T = String> = Encoded<codec::Text, T>;
 /// # Examples
 ///
 /// ```
-/// use ruse::{Body, Bytes, Endpoint, Responses, Router, response};
+/// use ruse::{Body, Bytes, Endpoint, Responses, Router, response, Input};
 ///
-/// const CHECKSUM: Endpoint<Bytes, response::Ok<u32>> = Endpoint::post("checksum", "/checksum");
+/// const CHECKSUM: Endpoint<Input<(), (), (), Bytes>, response::Ok<u32>> = Endpoint::post("checksum", "/checksum");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
@@ -304,7 +304,7 @@ pub type Bytes<T = bytes::Bytes> = Encoded<codec::Binary, T>;
 /// # Examples
 ///
 /// ```
-/// use ruse::{Accepts, Body, Endpoint, Responses, Router, codec, response};
+/// use ruse::{Accepts, Body, Endpoint, Responses, Router, codec, response, Input};
 ///
 /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// struct Signup {
@@ -313,7 +313,7 @@ pub type Bytes<T = bytes::Bytes> = Encoded<codec::Binary, T>;
 ///
 /// // A browser posts a form; API clients send JSON. Either can ask for either back.
 /// const SIGNUP: Endpoint<
-///     Accepts<Signup, (codec::Form, codec::Json)>,
+///     Input<(), (), (), Accepts<Signup, (codec::Form, codec::Json)>>,
 ///     response::Created<Accepts<Signup, (codec::Json, codec::Form)>>,
 /// > = Endpoint::post("signup", "/signup");
 ///

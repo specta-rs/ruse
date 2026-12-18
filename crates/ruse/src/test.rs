@@ -16,9 +16,7 @@
 //!
 //! ```
 //! use ruse::{
-//!     Endpoint, HttpStatus, NoPayload, Path, Responses, Router, StatusCode,
-//!     client::{Args, ClientError},
-//!     response,
+//!     Endpoint, HttpStatus, NoPayload, Responses, Router, StatusCode, client::{Args, ClientError}, response, Input,
 //! };
 //!
 //! #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
@@ -41,7 +39,7 @@
 //!     const STATUS: StatusCode = StatusCode::NOT_FOUND;
 //! }
 //!
-//! const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
+//! const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
 //!     Endpoint::get("getUser", "/users/:id");
 //!
 //! fn router() -> Router {

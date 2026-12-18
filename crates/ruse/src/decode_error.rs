@@ -52,7 +52,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use ruse::{DecodeError, DecodeLocation, Endpoint, HttpStatus, Path, Responses, Router, StatusCode, response};
+/// use ruse::{DecodeError, DecodeLocation, Endpoint, HttpStatus, Responses, Router, StatusCode, response, Input};
 /// use serde::{Deserialize, Serialize};
 /// use specta::Type;
 ///
@@ -76,7 +76,7 @@ use crate::{
 /// }
 ///
 /// // The replacement is declared like any other error.
-/// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<ValidationError>> =
+/// const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>, response::Of<ValidationError>> =
 ///     Endpoint::get("getUser", "/users/:id");
 ///
 /// # #[tokio::main(flavor = "current_thread")]

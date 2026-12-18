@@ -52,9 +52,9 @@
 //! ```no_run
 //! use std::sync::OnceLock;
 //!
-//! use ruse::{Endpoint, ErasedEndpoint, Responses, Router, response};
+//! use ruse::{Endpoint, ErasedEndpoint, Responses, Router, response, Input};
 //!
-//! const HELLO: Endpoint<(), response::Ok<String>> = Endpoint::get("hello", "/hello");
+//! const HELLO: Endpoint<Input, response::Ok<String>> = Endpoint::get("hello", "/hello");
 //!
 //! fn hello() -> ErasedEndpoint {
 //!     HELLO.handle(|_req| async { Ok(Responses::new("Hello, Ferris!".to_owned())) })
@@ -90,7 +90,7 @@
 //!
 //! ```no_run
 //! # fn hello(greeting: String) -> ruse::ErasedEndpoint {
-//! #     ruse::Endpoint::<(), ruse::response::Ok<String>>::get("hello", "/hello")
+//! #     ruse::Endpoint::<ruse::Input, ruse::response::Ok<String>>::get("hello", "/hello")
 //! #         .handle(move |_| { let greeting = greeting.clone(); async move { Ok(ruse::Responses::new(greeting)) } })
 //! # }
 //! let app = ruse_workers::App::lazy(|env| async move {
@@ -182,19 +182,19 @@ impl App {
     /// otherwise use [`App::lazy`].
     ///
     /// ```
-    /// use ruse::{Endpoint, Request, Responses, Router};
+    /// use ruse::{Endpoint, Request, Responses, Router, Input};
     ///
-    /// async fn ok(_req: Request<()>) -> ruse::Result<Responses<()>> {
+    /// async fn ok(_req: Request<Input>) -> ruse::Result<Responses<()>> {
     ///     Ok(Responses::empty())
     /// }
     ///
-    /// let app = ruse_workers::App::new(Router::new().with(Endpoint::<()>::get("ping", "/ping").handle(ok)));
+    /// let app = ruse_workers::App::new(Router::new().with(Endpoint::<Input>::get("ping", "/ping").handle(ok)));
     /// assert!(app.is_ok());
     ///
     /// // Two endpoints on one route are rejected before the first request.
     /// let invalid = Router::new()
-    ///     .with(Endpoint::<()>::get("first", "/same").handle(ok))
-    ///     .with(Endpoint::<()>::get("second", "/same").handle(ok));
+    ///     .with(Endpoint::<Input>::get("first", "/same").handle(ok))
+    ///     .with(Endpoint::<Input>::get("second", "/same").handle(ok));
     /// assert!(ruse_workers::App::new(invalid).is_err());
     /// ```
     ///
@@ -226,7 +226,7 @@ impl App {
     /// ```no_run
     /// use ruse::Router;
     /// # fn hello(greeting: String) -> ruse::ErasedEndpoint {
-    /// #     ruse::Endpoint::<(), ruse::response::Ok<String>>::get("hello", "/hello")
+    /// #     ruse::Endpoint::<ruse::Input, ruse::response::Ok<String>>::get("hello", "/hello")
     /// #         .handle(move |_| { let greeting = greeting.clone(); async move { Ok(ruse::Responses::new(greeting)) } })
     /// # }
     ///

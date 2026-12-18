@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use ruse::{
-    Body, Endpoint, ErasedEndpoint, Request, Responses, Router, ServerFuture, ServerLayer,
+    Body, Endpoint, ErasedEndpoint, Input, Request, Responses, Router, ServerFuture, ServerLayer,
     ServerRequest,
 };
 
@@ -41,12 +41,12 @@ impl ServerLayer for Record {
     }
 }
 
-async fn ping(_request: Request<()>) -> ruse::Result<Responses<()>> {
+async fn ping(_request: Request<Input>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 fn endpoint(id: &'static str, path: &'static str) -> ErasedEndpoint {
-    Endpoint::<()>::get(id, path).handle(ping)
+    Endpoint::<Input>::get(id, path).handle(ping)
 }
 
 async fn call(router: &Router, path: &str) -> http::Response<Body> {

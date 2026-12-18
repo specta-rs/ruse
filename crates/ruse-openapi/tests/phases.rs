@@ -5,7 +5,7 @@
 //! `<name>_Deserialize` for requests. When only one direction is used, that
 //! component keeps the type's plain name.
 
-use ruse::{Endpoint, Json, Query, Request, Responses, Router, StatusCode, response};
+use ruse::{Endpoint, Input, Json, Request, Responses, Router, StatusCode, response};
 use ruse_openapi::{Info, generate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,20 +36,22 @@ struct SkipBody {
     name: String,
 }
 
-type SkipBodyApi = Endpoint<Json<SkipBody>, ()>;
+type SkipBodyApi = Endpoint<Input<(), (), (), Json<SkipBody>>, ()>;
 
-async fn query_handler(_request: Request<Query<SkipQuery>>) -> ruse::Result<Responses<()>> {
+async fn query_handler(_request: Request<Input<(), SkipQuery>>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn body_handler(_request: Request<Json<SkipBody>>) -> ruse::Result<Responses<()>> {
+async fn body_handler(
+    _request: Request<Input<(), (), (), Json<SkipBody>>>,
+) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 #[tokio::test]
 async fn a_field_skipped_on_serialization_is_still_required_as_input() {
     let router = Router::new()
-        .with(Endpoint::<Query<SkipQuery>>::get("skip", "/skip").handle(query_handler))
+        .with(Endpoint::<Input<(), SkipQuery>>::get("skip", "/skip").handle(query_handler))
         .with(SkipBodyApi::post("body", "/body").handle(body_handler));
     let document = spec(&router);
 
@@ -88,10 +90,10 @@ struct Both {
     name: String,
 }
 
-type BothApi = Endpoint<Json<Both>, (response::Ok<Both>,)>;
+type BothApi = Endpoint<Input<(), (), (), Json<Both>>, (response::Ok<Both>,)>;
 
 async fn both_handler(
-    _request: Request<Json<Both>>,
+    _request: Request<Input<(), (), (), Json<Both>>>,
 ) -> ruse::Result<Responses<(response::Ok<Both>,)>> {
     Ok(Responses::new(Both {
         name: String::new(),

@@ -1,4 +1,4 @@
-use ruse::{Endpoint, Path, Reply, Request, Responses, response};
+use ruse::{Endpoint, Reply, Request, Responses, response, Input};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -12,7 +12,7 @@ struct User {
     id: u32,
 }
 
-async fn get_user(req: Request<Path<UserPath>>) -> Reply<response::Ok<User>> {
+async fn get_user(req: Request<Input<UserPath>>) -> Reply<response::Ok<User>> {
     Ok(Responses::new(User { id: req.path.id }))
 }
 

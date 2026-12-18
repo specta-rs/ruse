@@ -1,14 +1,14 @@
 //! The endpoint that serves the generated document.
 
-use ruse::{Endpoint, Request, Responses, Router, StatusCode};
+use ruse::{Endpoint, Input, Request, Responses, Router, StatusCode};
 use ruse_openapi::{Info, generate, json_endpoint};
 
-async fn ok(_request: Request<()>) -> ruse::Result<Responses<()>> {
+async fn ok(_request: Request<Input>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 fn endpoint(id: &'static str, path: &'static str) -> ruse::ErasedEndpoint {
-    Endpoint::<()>::get(id, path).handle(ok)
+    Endpoint::<Input>::get(id, path).handle(ok)
 }
 
 // ---------------------------------------------------------------------------

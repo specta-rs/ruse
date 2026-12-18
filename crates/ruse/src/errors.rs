@@ -5,7 +5,7 @@
 //! ordinary error body:
 //!
 //! ```
-//! use ruse::{Endpoint, Errors, Path, ReplyOf, RequestOf, Responses, Router, errors, response};
+//! use ruse::{Endpoint, Errors, ReplyOf, RequestOf, Responses, Router, errors, response, Input};
 //! use ruse::client::{Args, ClientError};
 //! # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 //! # struct UserPath { id: u32 }
@@ -13,7 +13,7 @@
 //! # struct User { id: u32 }
 //!
 //! type GetUserApi = Endpoint<
-//!     Path<UserPath>,
+//!     Input<UserPath>,
 //!     response::Ok<User>,
 //!     (response::Of<errors::NotFound>, response::Of<errors::Forbidden>),
 //! >;

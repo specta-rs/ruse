@@ -7,9 +7,7 @@ use std::sync::Arc;
 
 use http::{Response as HttpResponse, StatusCode};
 use ruse::{
-    Accepts, Api, ApiDef, Body, Endpoint, ErasedEndpoint, Errors, Form, Group, GroupDef, Handled,
-    Headers, HttpStatus, Json, Layer, LayerRequest, Middleware, Next, NoPayload, Path, Payload,
-    Provide, Query, Request, Responses, Router, State, Text, With, WithHeaders, codec, response,
+    Accepts, Api, ApiDef, Body, Endpoint, ErasedEndpoint, Errors, Form, Group, GroupDef, Handled, HttpStatus, Json, Layer, LayerRequest, Middleware, Next, NoPayload, Payload, Provide, Request, Responses, Router, State, Text, With, WithHeaders, codec, response, Input,
 };
 use ruse_openapi::{Info, OpenAPI, generate};
 use serde::{Deserialize, Serialize};
@@ -208,7 +206,7 @@ struct G7; impl GroupDef for G7 { const ID: &'static str = "g7"; const PREFIX: O
 // ---- Endpoints -------------------------------------------------------------
 
 
-const EP_0: Endpoint<(), response::Ok<R0>, (), G0> = Endpoint::get("ep0", "/ep0")
+const EP_0: Endpoint<Input, response::Ok<R0>, (), G0> = Endpoint::get("ep0", "/ep0")
     .annotate(OpenAPI::Summary("Endpoint 0"))
     .annotate(OpenAPI::Tags(&["stress", "group0"]))
 ;
@@ -218,7 +216,7 @@ fn handle_ep_0() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_1: Endpoint<Path<P0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep1", "/ep1/:id")
+const EP_1: Endpoint<Input<P0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep1", "/ep1/:id")
 ;
 fn handle_ep_1() -> Handled<G1> {
     EP_1.handle(|req| async move {
@@ -228,7 +226,7 @@ fn handle_ep_1() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep1") })))
     })
 }
-const EP_2: Endpoint<Query<Q0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep2", "/ep2")
+const EP_2: Endpoint<Input<(), Q0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep2", "/ep2")
 ;
 fn handle_ep_2() -> Handled<G2> {
     EP_2.handle(|req| async move {
@@ -240,7 +238,7 @@ fn handle_ep_2() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_3: Endpoint<Headers<H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep3", "/ep3")
+const EP_3: Endpoint<Input<(), (), H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep3", "/ep3")
 ;
 fn handle_ep_3() -> Handled<G3> {
     EP_3.handle(|req| async move {
@@ -251,7 +249,7 @@ fn handle_ep_3() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_4: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Form<R4>>, (), G4> = Endpoint::get("ep4", "/ep4/:id")
+const EP_4: Endpoint<Input<P0, Q1>, response::Ok<Form<R4>>, (), G4> = Endpoint::get("ep4", "/ep4/:id")
 ;
 fn handle_ep_4() -> Handled<G4> {
     EP_4.handle(|req| async move {
@@ -259,7 +257,7 @@ fn handle_ep_4() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_5: Endpoint<(Path<P0>, Headers<H0>), response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::get("ep5", "/ep5/:id")
+const EP_5: Endpoint<Input<P0, (), H0>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::get("ep5", "/ep5/:id")
     .annotate(OpenAPI::Summary("Endpoint 5"))
 ;
 fn handle_ep_5() -> Handled<G5> {
@@ -270,7 +268,7 @@ fn handle_ep_5() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_6: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep6", "/ep6/:id/:slug")
+const EP_6: Endpoint<Input<P1, Q1, H1>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep6", "/ep6/:id/:slug")
 ;
 fn handle_ep_6() -> Handled<G6> {
     EP_6.handle(|req| async move {
@@ -280,7 +278,7 @@ fn handle_ep_6() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_7: Endpoint<Json<J0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep7", "/ep7")
+const EP_7: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep7", "/ep7")
     .annotate(OpenAPI::Tags(&["stress", "group7"]))
 ;
 fn handle_ep_7() -> Handled<G7> {
@@ -293,7 +291,7 @@ fn handle_ep_7() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_8: Endpoint<(Path<P0>, Json<J1>), response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep8", "/ep8/:id")
+const EP_8: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep8", "/ep8/:id")
 ;
 fn handle_ep_8() -> Handled<G0> {
     EP_8.handle_with((State(LocalState { value: 8 }),), |req| async move {
@@ -303,7 +301,7 @@ fn handle_ep_8() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_9: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::put("ep9", "/ep9/:id")
+const EP_9: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::put("ep9", "/ep9/:id")
 ;
 fn handle_ep_9() -> Handled<G1> {
     EP_9.handle_with((State(LocalState { value: 9 }),), |req| async move {
@@ -314,7 +312,7 @@ fn handle_ep_9() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep9") })))
     })
 }
-const EP_10: Endpoint<Form<J2>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep10", "/ep10")
+const EP_10: Endpoint<Input<(), (), (), Form<J2>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep10", "/ep10")
     .annotate(OpenAPI::Summary("Endpoint 10"))
 ;
 fn handle_ep_10() -> Handled<G2> {
@@ -328,7 +326,7 @@ fn handle_ep_10() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_11: Endpoint<Text, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep11", "/ep11")
+const EP_11: Endpoint<Input<(), (), (), Text>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep11", "/ep11")
 ;
 fn handle_ep_11() -> Handled<G3> {
     EP_11.handle_with((RateLimitLayer, State(LocalState { value: 11 })), |req| async move {
@@ -340,7 +338,7 @@ fn handle_ep_11() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_12: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep12", "/ep12")
+const EP_12: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep12", "/ep12")
 ;
 fn handle_ep_12() -> Handled<G4> {
     EP_12.handle_with((State(LocalState { value: 12 }),), |req| async move {
@@ -349,7 +347,7 @@ fn handle_ep_12() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_13: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep13", "/ep13")
+const EP_13: Endpoint<Input<(), Q2, H0>, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep13", "/ep13")
 ;
 fn handle_ep_13() -> Handled<G5> {
     EP_13.handle_with((State(LocalState { value: 13 }),), |req| async move {
@@ -360,7 +358,7 @@ fn handle_ep_13() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_14: Endpoint<(Path<P1>, Json<J4>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::patch("ep14", "/ep14/:id/:slug")
+const EP_14: Endpoint<Input<P1, (), (), Json<J4>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::patch("ep14", "/ep14/:id/:slug")
     .annotate(OpenAPI::Tags(&["stress", "group6"]))
 ;
 fn handle_ep_14() -> Handled<G6> {
@@ -372,7 +370,7 @@ fn handle_ep_14() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_15: Endpoint<(Headers<H0>, Json<J5>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep15", "/ep15")
+const EP_15: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep15", "/ep15")
     .annotate(OpenAPI::Summary("Endpoint 15"))
 ;
 fn handle_ep_15() -> Handled<G7> {
@@ -386,7 +384,7 @@ fn handle_ep_15() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_16: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<R4>, (), G0> = Endpoint::put("ep16", "/ep16")
+const EP_16: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<R4>, (), G0> = Endpoint::put("ep16", "/ep16")
 ;
 fn handle_ep_16() -> Handled<G0> {
     EP_16.handle(|req| async move {
@@ -395,7 +393,7 @@ fn handle_ep_16() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_17: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep17", "/ep17")
+const EP_17: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep17", "/ep17")
 ;
 fn handle_ep_17() -> Handled<G1> {
     EP_17.handle(|req| async move {
@@ -405,7 +403,7 @@ fn handle_ep_17() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep17") })))
     })
 }
-const EP_18: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep18", "/ep18/:id")
+const EP_18: Endpoint<Input<P0, (), H1, Json<J3>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep18", "/ep18/:id")
 ;
 fn handle_ep_18() -> Handled<G2> {
     EP_18.handle(|req| async move {
@@ -417,7 +415,7 @@ fn handle_ep_18() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_19: Endpoint<(), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep19", "/ep19")
+const EP_19: Endpoint<Input, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep19", "/ep19")
 ;
 fn handle_ep_19() -> Handled<G3> {
     EP_19.handle(|req| async move {
@@ -427,7 +425,7 @@ fn handle_ep_19() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_20: Endpoint<Path<P0>, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep20", "/ep20/:id")
+const EP_20: Endpoint<Input<P0>, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep20", "/ep20/:id")
     .annotate(OpenAPI::Summary("Endpoint 20"))
 ;
 fn handle_ep_20() -> Handled<G4> {
@@ -436,7 +434,7 @@ fn handle_ep_20() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_21: Endpoint<Query<Q0>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep21", "/ep21")
+const EP_21: Endpoint<Input<(), Q0>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep21", "/ep21")
     .annotate(OpenAPI::Tags(&["stress", "group5"]))
 ;
 fn handle_ep_21() -> Handled<G5> {
@@ -447,7 +445,7 @@ fn handle_ep_21() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_22: Endpoint<Headers<H0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep22", "/ep22")
+const EP_22: Endpoint<Input<(), (), H0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep22", "/ep22")
 ;
 fn handle_ep_22() -> Handled<G6> {
     EP_22.handle(|req| async move {
@@ -457,7 +455,7 @@ fn handle_ep_22() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_23: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep23", "/ep23/:id")
+const EP_23: Endpoint<Input<P0, Q1>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep23", "/ep23/:id")
 ;
 fn handle_ep_23() -> Handled<G7> {
     EP_23.handle(|req| async move {
@@ -469,7 +467,7 @@ fn handle_ep_23() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_24: Endpoint<(Path<P0>, Headers<H0>), response::Ok<R0>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep24", "/ep24/:id")
+const EP_24: Endpoint<Input<P0, (), H0>, response::Ok<R0>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep24", "/ep24/:id")
 ;
 fn handle_ep_24() -> Handled<G0> {
     EP_24.handle_with((State(LocalState { value: 24 }), State(LocalExtra { marker: 24 })), |req| async move {
@@ -480,7 +478,7 @@ fn handle_ep_24() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_25: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep25", "/ep25/:id/:slug")
+const EP_25: Endpoint<Input<P1, Q1, H1>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep25", "/ep25/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 25"))
 ;
 fn handle_ep_25() -> Handled<G1> {
@@ -493,7 +491,7 @@ fn handle_ep_25() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep25") })))
     })
 }
-const EP_26: Endpoint<Json<J0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep26", "/ep26")
+const EP_26: Endpoint<Input<(), (), (), Json<J0>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep26", "/ep26")
 ;
 fn handle_ep_26() -> Handled<G2> {
     EP_26.handle_with((State(LocalState { value: 26 }), State(LocalExtra { marker: 26 })), |req| async move {
@@ -507,7 +505,7 @@ fn handle_ep_26() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_27: Endpoint<(Path<P0>, Json<J1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep27", "/ep27/:id")
+const EP_27: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep27", "/ep27/:id")
 ;
 fn handle_ep_27() -> Handled<G3> {
     EP_27.handle_with((State(LocalState { value: 27 }), State(LocalExtra { marker: 27 })), |req| async move {
@@ -520,7 +518,7 @@ fn handle_ep_27() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_28: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep28", "/ep28/:id")
+const EP_28: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep28", "/ep28/:id")
     .annotate(OpenAPI::Tags(&["stress", "group4"]))
 ;
 fn handle_ep_28() -> Handled<G4> {
@@ -531,7 +529,7 @@ fn handle_ep_28() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_29: Endpoint<Form<J2>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep29", "/ep29")
+const EP_29: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep29", "/ep29")
 ;
 fn handle_ep_29() -> Handled<G5> {
     EP_29.handle_with((State(LocalState { value: 29 }), State(LocalExtra { marker: 29 })), |req| async move {
@@ -543,7 +541,7 @@ fn handle_ep_29() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_30: Endpoint<Text, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep30", "/ep30")
+const EP_30: Endpoint<Input<(), (), (), Text>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep30", "/ep30")
     .annotate(OpenAPI::Summary("Endpoint 30"))
 ;
 fn handle_ep_30() -> Handled<G6> {
@@ -556,7 +554,7 @@ fn handle_ep_30() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_31: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep31", "/ep31")
+const EP_31: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep31", "/ep31")
 ;
 fn handle_ep_31() -> Handled<G7> {
     EP_31.handle_with((State(LocalState { value: 31 }), State(LocalExtra { marker: 31 })), |req| async move {
@@ -570,7 +568,7 @@ fn handle_ep_31() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_32: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<R2>, (), G0> = Endpoint::get("ep32", "/ep32")
+const EP_32: Endpoint<Input<(), Q2, H0>, response::Ok<R2>, (), G0> = Endpoint::get("ep32", "/ep32")
 ;
 fn handle_ep_32() -> Handled<G0> {
     EP_32.handle(|req| async move {
@@ -579,7 +577,7 @@ fn handle_ep_32() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_33: Endpoint<(Path<P1>, Json<J4>), response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::patch("ep33", "/ep33/:id/:slug")
+const EP_33: Endpoint<Input<P1, (), (), Json<J4>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::patch("ep33", "/ep33/:id/:slug")
 ;
 fn handle_ep_33() -> Handled<G1> {
     EP_33.handle(|req| async move {
@@ -589,7 +587,7 @@ fn handle_ep_33() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep33") })))
     })
 }
-const EP_34: Endpoint<(Headers<H0>, Json<J5>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep34", "/ep34")
+const EP_34: Endpoint<Input<(), (), H0, Json<J5>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep34", "/ep34")
 ;
 fn handle_ep_34() -> Handled<G2> {
     EP_34.handle(|req| async move {
@@ -601,7 +599,7 @@ fn handle_ep_34() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_35: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep35", "/ep35")
+const EP_35: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep35", "/ep35")
     .annotate(OpenAPI::Summary("Endpoint 35"))
     .annotate(OpenAPI::Tags(&["stress", "group3"]))
 ;
@@ -614,7 +612,7 @@ fn handle_ep_35() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_36: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep36", "/ep36")
+const EP_36: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep36", "/ep36")
 ;
 fn handle_ep_36() -> Handled<G4> {
     EP_36.handle(|req| async move {
@@ -622,7 +620,7 @@ fn handle_ep_36() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_37: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::put("ep37", "/ep37/:id")
+const EP_37: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::put("ep37", "/ep37/:id")
 ;
 fn handle_ep_37() -> Handled<G5> {
     EP_37.handle(|req| async move {
@@ -632,7 +630,7 @@ fn handle_ep_37() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_38: Endpoint<(), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep38", "/ep38")
+const EP_38: Endpoint<Input, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep38", "/ep38")
 ;
 fn handle_ep_38() -> Handled<G6> {
     EP_38.handle(|req| async move {
@@ -641,7 +639,7 @@ fn handle_ep_38() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_39: Endpoint<Path<P0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep39", "/ep39/:id")
+const EP_39: Endpoint<Input<P0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep39", "/ep39/:id")
 ;
 fn handle_ep_39() -> Handled<G7> {
     EP_39.handle(|req| async move {
@@ -653,7 +651,7 @@ fn handle_ep_39() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_40: Endpoint<Query<Q0>, response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep40", "/ep40")
+const EP_40: Endpoint<Input<(), Q0>, response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep40", "/ep40")
     .annotate(OpenAPI::Summary("Endpoint 40"))
 ;
 fn handle_ep_40() -> Handled<G0> {
@@ -664,7 +662,7 @@ fn handle_ep_40() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_41: Endpoint<Headers<H0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep41", "/ep41")
+const EP_41: Endpoint<Input<(), (), H0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep41", "/ep41")
 ;
 fn handle_ep_41() -> Handled<G1> {
     EP_41.handle_with((State(LocalState { value: 41 }),), |req| async move {
@@ -675,7 +673,7 @@ fn handle_ep_41() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep41") })))
     })
 }
-const EP_42: Endpoint<(Path<P0>, Query<Q1>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep42", "/ep42/:id")
+const EP_42: Endpoint<Input<P0, Q1>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep42", "/ep42/:id")
     .annotate(OpenAPI::Tags(&["stress", "group2"]))
 ;
 fn handle_ep_42() -> Handled<G2> {
@@ -689,7 +687,7 @@ fn handle_ep_42() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_43: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep43", "/ep43/:id")
+const EP_43: Endpoint<Input<P0, (), H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep43", "/ep43/:id")
 ;
 fn handle_ep_43() -> Handled<G3> {
     EP_43.handle_with((RateLimitLayer, State(LocalState { value: 43 })), |req| async move {
@@ -701,7 +699,7 @@ fn handle_ep_43() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_44: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep44", "/ep44/:id/:slug")
+const EP_44: Endpoint<Input<P1, Q1, H1>, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep44", "/ep44/:id/:slug")
 ;
 fn handle_ep_44() -> Handled<G4> {
     EP_44.handle_with((State(LocalState { value: 44 }),), |req| async move {
@@ -710,7 +708,7 @@ fn handle_ep_44() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_45: Endpoint<Json<J0>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep45", "/ep45")
+const EP_45: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep45", "/ep45")
     .annotate(OpenAPI::Summary("Endpoint 45"))
 ;
 fn handle_ep_45() -> Handled<G5> {
@@ -722,7 +720,7 @@ fn handle_ep_45() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_46: Endpoint<(Path<P0>, Json<J1>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep46", "/ep46/:id")
+const EP_46: Endpoint<Input<P0, (), (), Json<J1>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep46", "/ep46/:id")
 ;
 fn handle_ep_46() -> Handled<G6> {
     EP_46.handle_with((State(LocalState { value: 46 }),), |req| async move {
@@ -733,7 +731,7 @@ fn handle_ep_46() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_47: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep47", "/ep47/:id")
+const EP_47: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep47", "/ep47/:id")
 ;
 fn handle_ep_47() -> Handled<G7> {
     EP_47.handle_with((RateLimitLayer, State(LocalState { value: 47 })), |req| async move {
@@ -746,7 +744,7 @@ fn handle_ep_47() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_48: Endpoint<Form<J2>, response::Ok<R0>, (), G0> = Endpoint::post("ep48", "/ep48")
+const EP_48: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<R0>, (), G0> = Endpoint::post("ep48", "/ep48")
 ;
 fn handle_ep_48() -> Handled<G0> {
     EP_48.handle(|req| async move {
@@ -755,7 +753,7 @@ fn handle_ep_48() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_49: Endpoint<Text, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep49", "/ep49")
+const EP_49: Endpoint<Input<(), (), (), Text>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep49", "/ep49")
     .annotate(OpenAPI::Tags(&["stress", "group1"]))
 ;
 fn handle_ep_49() -> Handled<G1> {
@@ -766,7 +764,7 @@ fn handle_ep_49() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep49") })))
     })
 }
-const EP_50: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep50", "/ep50")
+const EP_50: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep50", "/ep50")
     .annotate(OpenAPI::Summary("Endpoint 50"))
 ;
 fn handle_ep_50() -> Handled<G2> {
@@ -779,7 +777,7 @@ fn handle_ep_50() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_51: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep51", "/ep51")
+const EP_51: Endpoint<Input<(), Q2, H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep51", "/ep51")
 ;
 fn handle_ep_51() -> Handled<G3> {
     EP_51.handle(|req| async move {
@@ -790,7 +788,7 @@ fn handle_ep_51() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_52: Endpoint<(Path<P1>, Json<J4>), response::Ok<Form<R4>>, (), G4> = Endpoint::patch("ep52", "/ep52/:id/:slug")
+const EP_52: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<Form<R4>>, (), G4> = Endpoint::patch("ep52", "/ep52/:id/:slug")
 ;
 fn handle_ep_52() -> Handled<G4> {
     EP_52.handle(|req| async move {
@@ -798,7 +796,7 @@ fn handle_ep_52() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_53: Endpoint<(Headers<H0>, Json<J5>), response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep53", "/ep53")
+const EP_53: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep53", "/ep53")
 ;
 fn handle_ep_53() -> Handled<G5> {
     EP_53.handle(|req| async move {
@@ -808,7 +806,7 @@ fn handle_ep_53() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_54: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep54", "/ep54")
+const EP_54: Endpoint<Input<(), Q3, H1, Json<J1>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep54", "/ep54")
 ;
 fn handle_ep_54() -> Handled<G6> {
     EP_54.handle(|req| async move {
@@ -818,7 +816,7 @@ fn handle_ep_54() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_55: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep55", "/ep55")
+const EP_55: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep55", "/ep55")
     .annotate(OpenAPI::Summary("Endpoint 55"))
 ;
 fn handle_ep_55() -> Handled<G7> {
@@ -831,7 +829,7 @@ fn handle_ep_55() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_56: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<R2>, (), G0> = Endpoint::put("ep56", "/ep56/:id")
+const EP_56: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<R2>, (), G0> = Endpoint::put("ep56", "/ep56/:id")
     .annotate(OpenAPI::Tags(&["stress", "group0"]))
 ;
 fn handle_ep_56() -> Handled<G0> {
@@ -841,7 +839,7 @@ fn handle_ep_56() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_57: Endpoint<(), response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep57", "/ep57")
+const EP_57: Endpoint<Input, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep57", "/ep57")
 ;
 fn handle_ep_57() -> Handled<G1> {
     EP_57.handle(|req| async move {
@@ -850,7 +848,7 @@ fn handle_ep_57() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep57") })))
     })
 }
-const EP_58: Endpoint<Path<P0>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep58", "/ep58/:id")
+const EP_58: Endpoint<Input<P0>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep58", "/ep58/:id")
 ;
 fn handle_ep_58() -> Handled<G2> {
     EP_58.handle(|req| async move {
@@ -862,7 +860,7 @@ fn handle_ep_58() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_59: Endpoint<Query<Q0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep59", "/ep59")
+const EP_59: Endpoint<Input<(), Q0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep59", "/ep59")
 ;
 fn handle_ep_59() -> Handled<G3> {
     EP_59.handle(|req| async move {
@@ -873,7 +871,7 @@ fn handle_ep_59() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_60: Endpoint<Headers<H0>, response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep60", "/ep60")
+const EP_60: Endpoint<Input<(), (), H0>, response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep60", "/ep60")
     .annotate(OpenAPI::Summary("Endpoint 60"))
 ;
 fn handle_ep_60() -> Handled<G4> {
@@ -882,7 +880,7 @@ fn handle_ep_60() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_61: Endpoint<(Path<P0>, Query<Q1>), response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep61", "/ep61/:id")
+const EP_61: Endpoint<Input<P0, Q1>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep61", "/ep61/:id")
 ;
 fn handle_ep_61() -> Handled<G5> {
     EP_61.handle(|req| async move {
@@ -892,7 +890,7 @@ fn handle_ep_61() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_62: Endpoint<(Path<P0>, Headers<H0>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep62", "/ep62/:id")
+const EP_62: Endpoint<Input<P0, (), H0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep62", "/ep62/:id")
 ;
 fn handle_ep_62() -> Handled<G6> {
     EP_62.handle(|req| async move {
@@ -902,7 +900,7 @@ fn handle_ep_62() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_63: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep63", "/ep63/:id/:slug")
+const EP_63: Endpoint<Input<P1, Q1, H1>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep63", "/ep63/:id/:slug")
     .annotate(OpenAPI::Tags(&["stress", "group7"]))
 ;
 fn handle_ep_63() -> Handled<G7> {
@@ -915,7 +913,7 @@ fn handle_ep_63() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_64: Endpoint<Json<J0>, response::Ok<R4>, (), G0> = Endpoint::post("ep64", "/ep64")
+const EP_64: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<R4>, (), G0> = Endpoint::post("ep64", "/ep64")
 ;
 fn handle_ep_64() -> Handled<G0> {
     EP_64.handle(|req| async move {
@@ -924,7 +922,7 @@ fn handle_ep_64() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_65: Endpoint<(Path<P0>, Json<J1>), response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep65", "/ep65/:id")
+const EP_65: Endpoint<Input<P0, (), (), Json<J1>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep65", "/ep65/:id")
     .annotate(OpenAPI::Summary("Endpoint 65"))
 ;
 fn handle_ep_65() -> Handled<G1> {
@@ -935,7 +933,7 @@ fn handle_ep_65() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep65") })))
     })
 }
-const EP_66: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep66", "/ep66/:id")
+const EP_66: Endpoint<Input<P0, Q1, H1, Json<J2>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep66", "/ep66/:id")
 ;
 fn handle_ep_66() -> Handled<G2> {
     EP_66.handle(|req| async move {
@@ -947,7 +945,7 @@ fn handle_ep_66() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_67: Endpoint<Form<J2>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep67", "/ep67")
+const EP_67: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep67", "/ep67")
 ;
 fn handle_ep_67() -> Handled<G3> {
     EP_67.handle(|req| async move {
@@ -958,7 +956,7 @@ fn handle_ep_67() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_68: Endpoint<Text, response::Ok<Form<R2>>, (), G4> = Endpoint::post("ep68", "/ep68")
+const EP_68: Endpoint<Input<(), (), (), Text>, response::Ok<Form<R2>>, (), G4> = Endpoint::post("ep68", "/ep68")
 ;
 fn handle_ep_68() -> Handled<G4> {
     EP_68.handle(|req| async move {
@@ -966,7 +964,7 @@ fn handle_ep_68() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_69: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep69", "/ep69")
+const EP_69: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep69", "/ep69")
 ;
 fn handle_ep_69() -> Handled<G5> {
     EP_69.handle(|req| async move {
@@ -976,7 +974,7 @@ fn handle_ep_69() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_70: Endpoint<(Query<Q2>, Headers<H0>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep70", "/ep70")
+const EP_70: Endpoint<Input<(), Q2, H0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep70", "/ep70")
     .annotate(OpenAPI::Summary("Endpoint 70"))
     .annotate(OpenAPI::Tags(&["stress", "group6"]))
 ;
@@ -988,7 +986,7 @@ fn handle_ep_70() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_71: Endpoint<(Path<P1>, Json<J4>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::patch("ep71", "/ep71/:id/:slug")
+const EP_71: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::patch("ep71", "/ep71/:id/:slug")
 ;
 fn handle_ep_71() -> Handled<G7> {
     EP_71.handle(|req| async move {
@@ -1000,7 +998,7 @@ fn handle_ep_71() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_72: Endpoint<(Headers<H0>, Json<J5>), response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep72", "/ep72")
+const EP_72: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep72", "/ep72")
 ;
 fn handle_ep_72() -> Handled<G0> {
     EP_72.handle_with((State(LocalState { value: 72 }),), |req| async move {
@@ -1010,7 +1008,7 @@ fn handle_ep_72() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_73: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::put("ep73", "/ep73")
+const EP_73: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::put("ep73", "/ep73")
 ;
 fn handle_ep_73() -> Handled<G1> {
     EP_73.handle_with((State(LocalState { value: 73 }),), |req| async move {
@@ -1021,7 +1019,7 @@ fn handle_ep_73() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep73") })))
     })
 }
-const EP_74: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep74", "/ep74")
+const EP_74: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep74", "/ep74")
 ;
 fn handle_ep_74() -> Handled<G2> {
     EP_74.handle_with((RateLimitLayer, State(LocalState { value: 74 })), |req| async move {
@@ -1034,7 +1032,7 @@ fn handle_ep_74() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_75: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep75", "/ep75/:id")
+const EP_75: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep75", "/ep75/:id")
     .annotate(OpenAPI::Summary("Endpoint 75"))
 ;
 fn handle_ep_75() -> Handled<G3> {
@@ -1047,7 +1045,7 @@ fn handle_ep_75() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_76: Endpoint<(), response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep76", "/ep76")
+const EP_76: Endpoint<Input, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep76", "/ep76")
 ;
 fn handle_ep_76() -> Handled<G4> {
     EP_76.handle_with((State(LocalState { value: 76 }),), |req| async move {
@@ -1055,7 +1053,7 @@ fn handle_ep_76() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_77: Endpoint<Path<P0>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep77", "/ep77/:id")
+const EP_77: Endpoint<Input<P0>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep77", "/ep77/:id")
     .annotate(OpenAPI::Tags(&["stress", "group5"]))
 ;
 fn handle_ep_77() -> Handled<G5> {
@@ -1067,7 +1065,7 @@ fn handle_ep_77() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_78: Endpoint<Query<Q0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep78", "/ep78")
+const EP_78: Endpoint<Input<(), Q0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep78", "/ep78")
 ;
 fn handle_ep_78() -> Handled<G6> {
     EP_78.handle_with((State(LocalState { value: 78 }),), |req| async move {
@@ -1078,7 +1076,7 @@ fn handle_ep_78() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_79: Endpoint<Headers<H0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep79", "/ep79")
+const EP_79: Endpoint<Input<(), (), H0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep79", "/ep79")
 ;
 fn handle_ep_79() -> Handled<G7> {
     EP_79.handle_with((RateLimitLayer, State(LocalState { value: 79 })), |req| async move {
@@ -1091,7 +1089,7 @@ fn handle_ep_79() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_80: Endpoint<(Path<P0>, Query<Q1>), response::Ok<R2>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep80", "/ep80/:id")
+const EP_80: Endpoint<Input<P0, Q1>, response::Ok<R2>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep80", "/ep80/:id")
     .annotate(OpenAPI::Summary("Endpoint 80"))
 ;
 fn handle_ep_80() -> Handled<G0> {
@@ -1103,7 +1101,7 @@ fn handle_ep_80() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_81: Endpoint<(Path<P0>, Headers<H0>), response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep81", "/ep81/:id")
+const EP_81: Endpoint<Input<P0, (), H0>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep81", "/ep81/:id")
 ;
 fn handle_ep_81() -> Handled<G1> {
     EP_81.handle_with((State(LocalState { value: 81 }), State(LocalExtra { marker: 81 })), |req| async move {
@@ -1115,7 +1113,7 @@ fn handle_ep_81() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep81") })))
     })
 }
-const EP_82: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep82", "/ep82/:id/:slug")
+const EP_82: Endpoint<Input<P1, Q1, H1>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep82", "/ep82/:id/:slug")
 ;
 fn handle_ep_82() -> Handled<G2> {
     EP_82.handle_with((State(LocalState { value: 82 }), State(LocalExtra { marker: 82 })), |req| async move {
@@ -1129,7 +1127,7 @@ fn handle_ep_82() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_83: Endpoint<Json<J0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep83", "/ep83")
+const EP_83: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep83", "/ep83")
 ;
 fn handle_ep_83() -> Handled<G3> {
     EP_83.handle_with((State(LocalState { value: 83 }), State(LocalExtra { marker: 83 })), |req| async move {
@@ -1142,7 +1140,7 @@ fn handle_ep_83() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_84: Endpoint<(Path<P0>, Json<J1>), response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep84", "/ep84/:id")
+const EP_84: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep84", "/ep84/:id")
     .annotate(OpenAPI::Tags(&["stress", "group4"]))
 ;
 fn handle_ep_84() -> Handled<G4> {
@@ -1153,7 +1151,7 @@ fn handle_ep_84() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_85: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep85", "/ep85/:id")
+const EP_85: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep85", "/ep85/:id")
     .annotate(OpenAPI::Summary("Endpoint 85"))
 ;
 fn handle_ep_85() -> Handled<G5> {
@@ -1166,7 +1164,7 @@ fn handle_ep_85() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_86: Endpoint<Form<J2>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep86", "/ep86")
+const EP_86: Endpoint<Input<(), (), (), Form<J2>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep86", "/ep86")
 ;
 fn handle_ep_86() -> Handled<G6> {
     EP_86.handle_with((State(LocalState { value: 86 }), State(LocalExtra { marker: 86 })), |req| async move {
@@ -1178,7 +1176,7 @@ fn handle_ep_86() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_87: Endpoint<Text, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep87", "/ep87")
+const EP_87: Endpoint<Input<(), (), (), Text>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep87", "/ep87")
 ;
 fn handle_ep_87() -> Handled<G7> {
     EP_87.handle_with((State(LocalState { value: 87 }), State(LocalExtra { marker: 87 })), |req| async move {
@@ -1192,7 +1190,7 @@ fn handle_ep_87() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_88: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<R4>, (), G0> = Endpoint::post("ep88", "/ep88")
+const EP_88: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<R4>, (), G0> = Endpoint::post("ep88", "/ep88")
 ;
 fn handle_ep_88() -> Handled<G0> {
     EP_88.handle(|req| async move {
@@ -1201,7 +1199,7 @@ fn handle_ep_88() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_89: Endpoint<(Query<Q2>, Headers<H0>), response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep89", "/ep89")
+const EP_89: Endpoint<Input<(), Q2, H0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep89", "/ep89")
 ;
 fn handle_ep_89() -> Handled<G1> {
     EP_89.handle(|req| async move {
@@ -1211,7 +1209,7 @@ fn handle_ep_89() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep89") })))
     })
 }
-const EP_90: Endpoint<(Path<P1>, Json<J4>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::patch("ep90", "/ep90/:id/:slug")
+const EP_90: Endpoint<Input<P1, (), (), Json<J4>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::patch("ep90", "/ep90/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 90"))
 ;
 fn handle_ep_90() -> Handled<G2> {
@@ -1224,7 +1222,7 @@ fn handle_ep_90() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_91: Endpoint<(Headers<H0>, Json<J5>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep91", "/ep91")
+const EP_91: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep91", "/ep91")
     .annotate(OpenAPI::Tags(&["stress", "group3"]))
 ;
 fn handle_ep_91() -> Handled<G3> {
@@ -1236,7 +1234,7 @@ fn handle_ep_91() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_92: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Form<R2>>, (), G4> = Endpoint::put("ep92", "/ep92")
+const EP_92: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Form<R2>>, (), G4> = Endpoint::put("ep92", "/ep92")
 ;
 fn handle_ep_92() -> Handled<G4> {
     EP_92.handle(|req| async move {
@@ -1244,7 +1242,7 @@ fn handle_ep_92() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_93: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep93", "/ep93")
+const EP_93: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep93", "/ep93")
 ;
 fn handle_ep_93() -> Handled<G5> {
     EP_93.handle(|req| async move {
@@ -1254,7 +1252,7 @@ fn handle_ep_93() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_94: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep94", "/ep94/:id")
+const EP_94: Endpoint<Input<P0, (), H1, Json<J3>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep94", "/ep94/:id")
 ;
 fn handle_ep_94() -> Handled<G6> {
     EP_94.handle(|req| async move {
@@ -1264,7 +1262,7 @@ fn handle_ep_94() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_95: Endpoint<(), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep95", "/ep95")
+const EP_95: Endpoint<Input, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep95", "/ep95")
     .annotate(OpenAPI::Summary("Endpoint 95"))
 ;
 fn handle_ep_95() -> Handled<G7> {
@@ -1276,7 +1274,7 @@ fn handle_ep_95() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_96: Endpoint<Path<P0>, response::Ok<R0>, (), G0> = Endpoint::get("ep96", "/ep96/:id")
+const EP_96: Endpoint<Input<P0>, response::Ok<R0>, (), G0> = Endpoint::get("ep96", "/ep96/:id")
 ;
 fn handle_ep_96() -> Handled<G0> {
     EP_96.handle(|req| async move {
@@ -1285,7 +1283,7 @@ fn handle_ep_96() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_97: Endpoint<Query<Q0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep97", "/ep97")
+const EP_97: Endpoint<Input<(), Q0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep97", "/ep97")
 ;
 fn handle_ep_97() -> Handled<G1> {
     EP_97.handle(|req| async move {
@@ -1295,7 +1293,7 @@ fn handle_ep_97() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep97") })))
     })
 }
-const EP_98: Endpoint<Headers<H0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep98", "/ep98")
+const EP_98: Endpoint<Input<(), (), H0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep98", "/ep98")
     .annotate(OpenAPI::Tags(&["stress", "group2"]))
 ;
 fn handle_ep_98() -> Handled<G2> {
@@ -1308,7 +1306,7 @@ fn handle_ep_98() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_99: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep99", "/ep99/:id")
+const EP_99: Endpoint<Input<P0, Q1>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep99", "/ep99/:id")
 ;
 fn handle_ep_99() -> Handled<G3> {
     EP_99.handle(|req| async move {
@@ -1319,7 +1317,7 @@ fn handle_ep_99() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_100: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Form<R4>>, (), G4> = Endpoint::get("ep100", "/ep100/:id")
+const EP_100: Endpoint<Input<P0, (), H0>, response::Ok<Form<R4>>, (), G4> = Endpoint::get("ep100", "/ep100/:id")
     .annotate(OpenAPI::Summary("Endpoint 100"))
 ;
 fn handle_ep_100() -> Handled<G4> {
@@ -1328,7 +1326,7 @@ fn handle_ep_100() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_101: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::get("ep101", "/ep101/:id/:slug")
+const EP_101: Endpoint<Input<P1, Q1, H1>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::get("ep101", "/ep101/:id/:slug")
 ;
 fn handle_ep_101() -> Handled<G5> {
     EP_101.handle(|req| async move {
@@ -1338,7 +1336,7 @@ fn handle_ep_101() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_102: Endpoint<Json<J0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep102", "/ep102")
+const EP_102: Endpoint<Input<(), (), (), Json<J0>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep102", "/ep102")
 ;
 fn handle_ep_102() -> Handled<G6> {
     EP_102.handle(|req| async move {
@@ -1348,7 +1346,7 @@ fn handle_ep_102() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_103: Endpoint<(Path<P0>, Json<J1>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep103", "/ep103/:id")
+const EP_103: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep103", "/ep103/:id")
 ;
 fn handle_ep_103() -> Handled<G7> {
     EP_103.handle(|req| async move {
@@ -1360,7 +1358,7 @@ fn handle_ep_103() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_104: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::put("ep104", "/ep104/:id")
+const EP_104: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::put("ep104", "/ep104/:id")
 ;
 fn handle_ep_104() -> Handled<G0> {
     EP_104.handle_with((State(LocalState { value: 104 }),), |req| async move {
@@ -1370,7 +1368,7 @@ fn handle_ep_104() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_105: Endpoint<Form<J2>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep105", "/ep105")
+const EP_105: Endpoint<Input<(), (), (), Form<J2>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep105", "/ep105")
     .annotate(OpenAPI::Summary("Endpoint 105"))
     .annotate(OpenAPI::Tags(&["stress", "group1"]))
 ;
@@ -1383,7 +1381,7 @@ fn handle_ep_105() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep105") })))
     })
 }
-const EP_106: Endpoint<Text, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep106", "/ep106")
+const EP_106: Endpoint<Input<(), (), (), Text>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep106", "/ep106")
 ;
 fn handle_ep_106() -> Handled<G2> {
     EP_106.handle_with((RateLimitLayer, State(LocalState { value: 106 })), |req| async move {
@@ -1396,7 +1394,7 @@ fn handle_ep_106() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_107: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep107", "/ep107")
+const EP_107: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep107", "/ep107")
 ;
 fn handle_ep_107() -> Handled<G3> {
     EP_107.handle_with((RateLimitLayer, State(LocalState { value: 107 })), |req| async move {
@@ -1408,7 +1406,7 @@ fn handle_ep_107() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_108: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep108", "/ep108")
+const EP_108: Endpoint<Input<(), Q2, H0>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep108", "/ep108")
 ;
 fn handle_ep_108() -> Handled<G4> {
     EP_108.handle_with((State(LocalState { value: 108 }),), |req| async move {
@@ -1417,7 +1415,7 @@ fn handle_ep_108() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_109: Endpoint<(Path<P1>, Json<J4>), response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::patch("ep109", "/ep109/:id/:slug")
+const EP_109: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::patch("ep109", "/ep109/:id/:slug")
 ;
 fn handle_ep_109() -> Handled<G5> {
     EP_109.handle_with((State(LocalState { value: 109 }),), |req| async move {
@@ -1428,7 +1426,7 @@ fn handle_ep_109() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_110: Endpoint<(Headers<H0>, Json<J5>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep110", "/ep110")
+const EP_110: Endpoint<Input<(), (), H0, Json<J5>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep110", "/ep110")
     .annotate(OpenAPI::Summary("Endpoint 110"))
 ;
 fn handle_ep_110() -> Handled<G6> {
@@ -1440,7 +1438,7 @@ fn handle_ep_110() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_111: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep111", "/ep111")
+const EP_111: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep111", "/ep111")
 ;
 fn handle_ep_111() -> Handled<G7> {
     EP_111.handle_with((RateLimitLayer, State(LocalState { value: 111 })), |req| async move {
@@ -1453,7 +1451,7 @@ fn handle_ep_111() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_112: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<R4>, (), G0> = Endpoint::post("ep112", "/ep112")
+const EP_112: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<R4>, (), G0> = Endpoint::post("ep112", "/ep112")
     .annotate(OpenAPI::Tags(&["stress", "group0"]))
 ;
 fn handle_ep_112() -> Handled<G0> {
@@ -1463,7 +1461,7 @@ fn handle_ep_112() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_113: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep113", "/ep113/:id")
+const EP_113: Endpoint<Input<P0, (), H1, Json<J3>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep113", "/ep113/:id")
 ;
 fn handle_ep_113() -> Handled<G1> {
     EP_113.handle(|req| async move {
@@ -1473,7 +1471,7 @@ fn handle_ep_113() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep113") })))
     })
 }
-const EP_114: Endpoint<(), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep114", "/ep114")
+const EP_114: Endpoint<Input, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep114", "/ep114")
 ;
 fn handle_ep_114() -> Handled<G2> {
     EP_114.handle(|req| async move {
@@ -1484,7 +1482,7 @@ fn handle_ep_114() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_115: Endpoint<Path<P0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep115", "/ep115/:id")
+const EP_115: Endpoint<Input<P0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep115", "/ep115/:id")
     .annotate(OpenAPI::Summary("Endpoint 115"))
 ;
 fn handle_ep_115() -> Handled<G3> {
@@ -1496,7 +1494,7 @@ fn handle_ep_115() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_116: Endpoint<Query<Q0>, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep116", "/ep116")
+const EP_116: Endpoint<Input<(), Q0>, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep116", "/ep116")
 ;
 fn handle_ep_116() -> Handled<G4> {
     EP_116.handle(|req| async move {
@@ -1504,7 +1502,7 @@ fn handle_ep_116() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_117: Endpoint<Headers<H0>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep117", "/ep117")
+const EP_117: Endpoint<Input<(), (), H0>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep117", "/ep117")
 ;
 fn handle_ep_117() -> Handled<G5> {
     EP_117.handle(|req| async move {
@@ -1514,7 +1512,7 @@ fn handle_ep_117() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_118: Endpoint<(Path<P0>, Query<Q1>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep118", "/ep118/:id")
+const EP_118: Endpoint<Input<P0, Q1>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep118", "/ep118/:id")
 ;
 fn handle_ep_118() -> Handled<G6> {
     EP_118.handle(|req| async move {
@@ -1524,7 +1522,7 @@ fn handle_ep_118() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_119: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep119", "/ep119/:id")
+const EP_119: Endpoint<Input<P0, (), H0>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep119", "/ep119/:id")
     .annotate(OpenAPI::Tags(&["stress", "group7"]))
 ;
 fn handle_ep_119() -> Handled<G7> {
@@ -1537,7 +1535,7 @@ fn handle_ep_119() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_120: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<R0>, (), G0> = Endpoint::get("ep120", "/ep120/:id/:slug")
+const EP_120: Endpoint<Input<P1, Q1, H1>, response::Ok<R0>, (), G0> = Endpoint::get("ep120", "/ep120/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 120"))
 ;
 fn handle_ep_120() -> Handled<G0> {
@@ -1547,7 +1545,7 @@ fn handle_ep_120() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_121: Endpoint<Json<J0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep121", "/ep121")
+const EP_121: Endpoint<Input<(), (), (), Json<J0>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep121", "/ep121")
 ;
 fn handle_ep_121() -> Handled<G1> {
     EP_121.handle(|req| async move {
@@ -1557,7 +1555,7 @@ fn handle_ep_121() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep121") })))
     })
 }
-const EP_122: Endpoint<(Path<P0>, Json<J1>), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep122", "/ep122/:id")
+const EP_122: Endpoint<Input<P0, (), (), Json<J1>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep122", "/ep122/:id")
 ;
 fn handle_ep_122() -> Handled<G2> {
     EP_122.handle(|req| async move {
@@ -1569,7 +1567,7 @@ fn handle_ep_122() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_123: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep123", "/ep123/:id")
+const EP_123: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep123", "/ep123/:id")
 ;
 fn handle_ep_123() -> Handled<G3> {
     EP_123.handle(|req| async move {
@@ -1580,7 +1578,7 @@ fn handle_ep_123() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_124: Endpoint<Form<J2>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep124", "/ep124")
+const EP_124: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep124", "/ep124")
 ;
 fn handle_ep_124() -> Handled<G4> {
     EP_124.handle(|req| async move {
@@ -1588,7 +1586,7 @@ fn handle_ep_124() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_125: Endpoint<Text, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep125", "/ep125")
+const EP_125: Endpoint<Input<(), (), (), Text>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep125", "/ep125")
     .annotate(OpenAPI::Summary("Endpoint 125"))
 ;
 fn handle_ep_125() -> Handled<G5> {
@@ -1599,7 +1597,7 @@ fn handle_ep_125() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_126: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep126", "/ep126")
+const EP_126: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep126", "/ep126")
     .annotate(OpenAPI::Tags(&["stress", "group6"]))
 ;
 fn handle_ep_126() -> Handled<G6> {
@@ -1610,7 +1608,7 @@ fn handle_ep_126() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_127: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep127", "/ep127")
+const EP_127: Endpoint<Input<(), Q2, H0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep127", "/ep127")
 ;
 fn handle_ep_127() -> Handled<G7> {
     EP_127.handle(|req| async move {
@@ -1622,7 +1620,7 @@ fn handle_ep_127() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_128: Endpoint<(Path<P1>, Json<J4>), response::Ok<R2>, (), G0> = Endpoint::patch("ep128", "/ep128/:id/:slug")
+const EP_128: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<R2>, (), G0> = Endpoint::patch("ep128", "/ep128/:id/:slug")
 ;
 fn handle_ep_128() -> Handled<G0> {
     EP_128.handle(|req| async move {
@@ -1631,7 +1629,7 @@ fn handle_ep_128() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_129: Endpoint<(Headers<H0>, Json<J5>), response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep129", "/ep129")
+const EP_129: Endpoint<Input<(), (), H0, Json<J5>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep129", "/ep129")
 ;
 fn handle_ep_129() -> Handled<G1> {
     EP_129.handle(|req| async move {
@@ -1641,7 +1639,7 @@ fn handle_ep_129() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep129") })))
     })
 }
-const EP_130: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep130", "/ep130")
+const EP_130: Endpoint<Input<(), Q3, H1, Json<J1>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep130", "/ep130")
     .annotate(OpenAPI::Summary("Endpoint 130"))
 ;
 fn handle_ep_130() -> Handled<G2> {
@@ -1654,7 +1652,7 @@ fn handle_ep_130() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_131: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep131", "/ep131")
+const EP_131: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep131", "/ep131")
 ;
 fn handle_ep_131() -> Handled<G3> {
     EP_131.handle(|req| async move {
@@ -1665,7 +1663,7 @@ fn handle_ep_131() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_132: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<Form<R0>>, (), G4> = Endpoint::put("ep132", "/ep132/:id")
+const EP_132: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<Form<R0>>, (), G4> = Endpoint::put("ep132", "/ep132/:id")
 ;
 fn handle_ep_132() -> Handled<G4> {
     EP_132.handle(|req| async move {
@@ -1673,7 +1671,7 @@ fn handle_ep_132() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_133: Endpoint<(), response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep133", "/ep133")
+const EP_133: Endpoint<Input, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep133", "/ep133")
     .annotate(OpenAPI::Tags(&["stress", "group5"]))
 ;
 fn handle_ep_133() -> Handled<G5> {
@@ -1683,7 +1681,7 @@ fn handle_ep_133() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_134: Endpoint<Path<P0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep134", "/ep134/:id")
+const EP_134: Endpoint<Input<P0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep134", "/ep134/:id")
 ;
 fn handle_ep_134() -> Handled<G6> {
     EP_134.handle(|req| async move {
@@ -1693,7 +1691,7 @@ fn handle_ep_134() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_135: Endpoint<Query<Q0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep135", "/ep135")
+const EP_135: Endpoint<Input<(), Q0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep135", "/ep135")
     .annotate(OpenAPI::Summary("Endpoint 135"))
 ;
 fn handle_ep_135() -> Handled<G7> {
@@ -1706,7 +1704,7 @@ fn handle_ep_135() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_136: Endpoint<Headers<H0>, response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep136", "/ep136")
+const EP_136: Endpoint<Input<(), (), H0>, response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep136", "/ep136")
 ;
 fn handle_ep_136() -> Handled<G0> {
     EP_136.handle_with((State(LocalState { value: 136 }),), |req| async move {
@@ -1716,7 +1714,7 @@ fn handle_ep_136() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_137: Endpoint<(Path<P0>, Query<Q1>), response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep137", "/ep137/:id")
+const EP_137: Endpoint<Input<P0, Q1>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep137", "/ep137/:id")
 ;
 fn handle_ep_137() -> Handled<G1> {
     EP_137.handle_with((State(LocalState { value: 137 }),), |req| async move {
@@ -1727,7 +1725,7 @@ fn handle_ep_137() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep137") })))
     })
 }
-const EP_138: Endpoint<(Path<P0>, Headers<H0>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep138", "/ep138/:id")
+const EP_138: Endpoint<Input<P0, (), H0>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep138", "/ep138/:id")
 ;
 fn handle_ep_138() -> Handled<G2> {
     EP_138.handle_with((RateLimitLayer, State(LocalState { value: 138 })), |req| async move {
@@ -1740,7 +1738,7 @@ fn handle_ep_138() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_139: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep139", "/ep139/:id/:slug")
+const EP_139: Endpoint<Input<P1, Q1, H1>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep139", "/ep139/:id/:slug")
 ;
 fn handle_ep_139() -> Handled<G3> {
     EP_139.handle_with((RateLimitLayer, State(LocalState { value: 139 })), |req| async move {
@@ -1752,7 +1750,7 @@ fn handle_ep_139() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_140: Endpoint<Json<J0>, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep140", "/ep140")
+const EP_140: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep140", "/ep140")
     .annotate(OpenAPI::Summary("Endpoint 140"))
     .annotate(OpenAPI::Tags(&["stress", "group4"]))
 ;
@@ -1763,7 +1761,7 @@ fn handle_ep_140() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_141: Endpoint<(Path<P0>, Json<J1>), response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep141", "/ep141/:id")
+const EP_141: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep141", "/ep141/:id")
 ;
 fn handle_ep_141() -> Handled<G5> {
     EP_141.handle_with((State(LocalState { value: 141 }),), |req| async move {
@@ -1774,7 +1772,7 @@ fn handle_ep_141() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_142: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::put("ep142", "/ep142/:id")
+const EP_142: Endpoint<Input<P0, Q1, H1, Json<J2>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::put("ep142", "/ep142/:id")
 ;
 fn handle_ep_142() -> Handled<G6> {
     EP_142.handle_with((State(LocalState { value: 142 }),), |req| async move {
@@ -1785,7 +1783,7 @@ fn handle_ep_142() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_143: Endpoint<Form<J2>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep143", "/ep143")
+const EP_143: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep143", "/ep143")
 ;
 fn handle_ep_143() -> Handled<G7> {
     EP_143.handle_with((RateLimitLayer, State(LocalState { value: 143 })), |req| async move {
@@ -1798,7 +1796,7 @@ fn handle_ep_143() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_144: Endpoint<Text, response::Ok<R0>, (), G0> = Endpoint::post("ep144", "/ep144")
+const EP_144: Endpoint<Input<(), (), (), Text>, response::Ok<R0>, (), G0> = Endpoint::post("ep144", "/ep144")
 ;
 fn handle_ep_144() -> Handled<G0> {
     EP_144.handle(|req| async move {
@@ -1807,7 +1805,7 @@ fn handle_ep_144() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_145: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep145", "/ep145")
+const EP_145: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep145", "/ep145")
     .annotate(OpenAPI::Summary("Endpoint 145"))
 ;
 fn handle_ep_145() -> Handled<G1> {
@@ -1818,7 +1816,7 @@ fn handle_ep_145() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep145") })))
     })
 }
-const EP_146: Endpoint<(Query<Q2>, Headers<H0>), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep146", "/ep146")
+const EP_146: Endpoint<Input<(), Q2, H0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep146", "/ep146")
 ;
 fn handle_ep_146() -> Handled<G2> {
     EP_146.handle(|req| async move {
@@ -1830,7 +1828,7 @@ fn handle_ep_146() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_147: Endpoint<(Path<P1>, Json<J4>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::patch("ep147", "/ep147/:id/:slug")
+const EP_147: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::patch("ep147", "/ep147/:id/:slug")
     .annotate(OpenAPI::Tags(&["stress", "group3"]))
 ;
 fn handle_ep_147() -> Handled<G3> {
@@ -1842,7 +1840,7 @@ fn handle_ep_147() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_148: Endpoint<(Headers<H0>, Json<J5>), response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep148", "/ep148")
+const EP_148: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep148", "/ep148")
 ;
 fn handle_ep_148() -> Handled<G4> {
     EP_148.handle(|req| async move {
@@ -1850,7 +1848,7 @@ fn handle_ep_148() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_149: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::put("ep149", "/ep149")
+const EP_149: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::put("ep149", "/ep149")
 ;
 fn handle_ep_149() -> Handled<G5> {
     EP_149.handle(|req| async move {
@@ -1860,7 +1858,7 @@ fn handle_ep_149() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_150: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep150", "/ep150")
+const EP_150: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep150", "/ep150")
     .annotate(OpenAPI::Summary("Endpoint 150"))
 ;
 fn handle_ep_150() -> Handled<G6> {
@@ -1871,7 +1869,7 @@ fn handle_ep_150() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_151: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep151", "/ep151/:id")
+const EP_151: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep151", "/ep151/:id")
 ;
 fn handle_ep_151() -> Handled<G7> {
     EP_151.handle(|req| async move {
@@ -1883,7 +1881,7 @@ fn handle_ep_151() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_152: Endpoint<(), response::Ok<R2>, (), G0> = Endpoint::get("ep152", "/ep152")
+const EP_152: Endpoint<Input, response::Ok<R2>, (), G0> = Endpoint::get("ep152", "/ep152")
 ;
 fn handle_ep_152() -> Handled<G0> {
     EP_152.handle(|req| async move {
@@ -1891,7 +1889,7 @@ fn handle_ep_152() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_153: Endpoint<Path<P0>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep153", "/ep153/:id")
+const EP_153: Endpoint<Input<P0>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep153", "/ep153/:id")
 ;
 fn handle_ep_153() -> Handled<G1> {
     EP_153.handle(|req| async move {
@@ -1901,7 +1899,7 @@ fn handle_ep_153() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep153") })))
     })
 }
-const EP_154: Endpoint<Query<Q0>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep154", "/ep154")
+const EP_154: Endpoint<Input<(), Q0>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep154", "/ep154")
     .annotate(OpenAPI::Tags(&["stress", "group2"]))
 ;
 fn handle_ep_154() -> Handled<G2> {
@@ -1914,7 +1912,7 @@ fn handle_ep_154() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_155: Endpoint<Headers<H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep155", "/ep155")
+const EP_155: Endpoint<Input<(), (), H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep155", "/ep155")
     .annotate(OpenAPI::Summary("Endpoint 155"))
 ;
 fn handle_ep_155() -> Handled<G3> {
@@ -1926,7 +1924,7 @@ fn handle_ep_155() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_156: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep156", "/ep156/:id")
+const EP_156: Endpoint<Input<P0, Q1>, response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep156", "/ep156/:id")
 ;
 fn handle_ep_156() -> Handled<G4> {
     EP_156.handle(|req| async move {
@@ -1934,7 +1932,7 @@ fn handle_ep_156() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_157: Endpoint<(Path<P0>, Headers<H0>), response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep157", "/ep157/:id")
+const EP_157: Endpoint<Input<P0, (), H0>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep157", "/ep157/:id")
 ;
 fn handle_ep_157() -> Handled<G5> {
     EP_157.handle(|req| async move {
@@ -1944,7 +1942,7 @@ fn handle_ep_157() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_158: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep158", "/ep158/:id/:slug")
+const EP_158: Endpoint<Input<P1, Q1, H1>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep158", "/ep158/:id/:slug")
 ;
 fn handle_ep_158() -> Handled<G6> {
     EP_158.handle(|req| async move {
@@ -1954,7 +1952,7 @@ fn handle_ep_158() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_159: Endpoint<Json<J0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep159", "/ep159")
+const EP_159: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep159", "/ep159")
 ;
 fn handle_ep_159() -> Handled<G7> {
     EP_159.handle(|req| async move {
@@ -1966,7 +1964,7 @@ fn handle_ep_159() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_160: Endpoint<(Path<P0>, Json<J1>), response::Ok<R4>, (), G0> = Endpoint::post("ep160", "/ep160/:id")
+const EP_160: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<R4>, (), G0> = Endpoint::post("ep160", "/ep160/:id")
     .annotate(OpenAPI::Summary("Endpoint 160"))
 ;
 fn handle_ep_160() -> Handled<G0> {
@@ -1976,7 +1974,7 @@ fn handle_ep_160() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_161: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep161", "/ep161/:id")
+const EP_161: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep161", "/ep161/:id")
     .annotate(OpenAPI::Tags(&["stress", "group1"]))
 ;
 fn handle_ep_161() -> Handled<G1> {
@@ -1987,7 +1985,7 @@ fn handle_ep_161() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep161") })))
     })
 }
-const EP_162: Endpoint<Form<J2>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep162", "/ep162")
+const EP_162: Endpoint<Input<(), (), (), Form<J2>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep162", "/ep162")
 ;
 fn handle_ep_162() -> Handled<G2> {
     EP_162.handle(|req| async move {
@@ -1999,7 +1997,7 @@ fn handle_ep_162() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_163: Endpoint<Text, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep163", "/ep163")
+const EP_163: Endpoint<Input<(), (), (), Text>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep163", "/ep163")
 ;
 fn handle_ep_163() -> Handled<G3> {
     EP_163.handle(|req| async move {
@@ -2010,7 +2008,7 @@ fn handle_ep_163() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_164: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Form<R2>>, (), G4> = Endpoint::post("ep164", "/ep164")
+const EP_164: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Form<R2>>, (), G4> = Endpoint::post("ep164", "/ep164")
 ;
 fn handle_ep_164() -> Handled<G4> {
     EP_164.handle(|req| async move {
@@ -2018,7 +2016,7 @@ fn handle_ep_164() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_165: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep165", "/ep165")
+const EP_165: Endpoint<Input<(), Q2, H0>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep165", "/ep165")
     .annotate(OpenAPI::Summary("Endpoint 165"))
 ;
 fn handle_ep_165() -> Handled<G5> {
@@ -2029,7 +2027,7 @@ fn handle_ep_165() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_166: Endpoint<(Path<P1>, Json<J4>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::patch("ep166", "/ep166/:id/:slug")
+const EP_166: Endpoint<Input<P1, (), (), Json<J4>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::patch("ep166", "/ep166/:id/:slug")
 ;
 fn handle_ep_166() -> Handled<G6> {
     EP_166.handle(|req| async move {
@@ -2039,7 +2037,7 @@ fn handle_ep_166() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_167: Endpoint<(Headers<H0>, Json<J5>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep167", "/ep167")
+const EP_167: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep167", "/ep167")
 ;
 fn handle_ep_167() -> Handled<G7> {
     EP_167.handle(|req| async move {
@@ -2051,7 +2049,7 @@ fn handle_ep_167() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_168: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::put("ep168", "/ep168")
+const EP_168: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::put("ep168", "/ep168")
     .annotate(OpenAPI::Tags(&["stress", "group0"]))
 ;
 fn handle_ep_168() -> Handled<G0> {
@@ -2062,7 +2060,7 @@ fn handle_ep_168() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_169: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep169", "/ep169")
+const EP_169: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep169", "/ep169")
 ;
 fn handle_ep_169() -> Handled<G1> {
     EP_169.handle_with((State(LocalState { value: 169 }),), |req| async move {
@@ -2073,7 +2071,7 @@ fn handle_ep_169() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep169") })))
     })
 }
-const EP_170: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep170", "/ep170/:id")
+const EP_170: Endpoint<Input<P0, (), H1, Json<J3>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep170", "/ep170/:id")
     .annotate(OpenAPI::Summary("Endpoint 170"))
 ;
 fn handle_ep_170() -> Handled<G2> {
@@ -2087,7 +2085,7 @@ fn handle_ep_170() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_171: Endpoint<(), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep171", "/ep171")
+const EP_171: Endpoint<Input, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep171", "/ep171")
 ;
 fn handle_ep_171() -> Handled<G3> {
     EP_171.handle_with((RateLimitLayer, State(LocalState { value: 171 })), |req| async move {
@@ -2098,7 +2096,7 @@ fn handle_ep_171() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_172: Endpoint<Path<P0>, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep172", "/ep172/:id")
+const EP_172: Endpoint<Input<P0>, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep172", "/ep172/:id")
 ;
 fn handle_ep_172() -> Handled<G4> {
     EP_172.handle_with((State(LocalState { value: 172 }),), |req| async move {
@@ -2107,7 +2105,7 @@ fn handle_ep_172() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_173: Endpoint<Query<Q0>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep173", "/ep173")
+const EP_173: Endpoint<Input<(), Q0>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep173", "/ep173")
 ;
 fn handle_ep_173() -> Handled<G5> {
     EP_173.handle_with((State(LocalState { value: 173 }),), |req| async move {
@@ -2118,7 +2116,7 @@ fn handle_ep_173() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_174: Endpoint<Headers<H0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep174", "/ep174")
+const EP_174: Endpoint<Input<(), (), H0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep174", "/ep174")
 ;
 fn handle_ep_174() -> Handled<G6> {
     EP_174.handle_with((State(LocalState { value: 174 }),), |req| async move {
@@ -2129,7 +2127,7 @@ fn handle_ep_174() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_175: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep175", "/ep175/:id")
+const EP_175: Endpoint<Input<P0, Q1>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep175", "/ep175/:id")
     .annotate(OpenAPI::Summary("Endpoint 175"))
     .annotate(OpenAPI::Tags(&["stress", "group7"]))
 ;
@@ -2144,7 +2142,7 @@ fn handle_ep_175() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_176: Endpoint<(Path<P0>, Headers<H0>), response::Ok<R2>, (), G0> = Endpoint::get("ep176", "/ep176/:id")
+const EP_176: Endpoint<Input<P0, (), H0>, response::Ok<R2>, (), G0> = Endpoint::get("ep176", "/ep176/:id")
 ;
 fn handle_ep_176() -> Handled<G0> {
     EP_176.handle(|req| async move {
@@ -2153,7 +2151,7 @@ fn handle_ep_176() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_177: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep177", "/ep177/:id/:slug")
+const EP_177: Endpoint<Input<P1, Q1, H1>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep177", "/ep177/:id/:slug")
 ;
 fn handle_ep_177() -> Handled<G1> {
     EP_177.handle(|req| async move {
@@ -2163,7 +2161,7 @@ fn handle_ep_177() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep177") })))
     })
 }
-const EP_178: Endpoint<Json<J0>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep178", "/ep178")
+const EP_178: Endpoint<Input<(), (), (), Json<J0>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep178", "/ep178")
 ;
 fn handle_ep_178() -> Handled<G2> {
     EP_178.handle(|req| async move {
@@ -2175,7 +2173,7 @@ fn handle_ep_178() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_179: Endpoint<(Path<P0>, Json<J1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep179", "/ep179/:id")
+const EP_179: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep179", "/ep179/:id")
 ;
 fn handle_ep_179() -> Handled<G3> {
     EP_179.handle(|req| async move {
@@ -2186,7 +2184,7 @@ fn handle_ep_179() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_180: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Form<R0>>, (), G4> = Endpoint::put("ep180", "/ep180/:id")
+const EP_180: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Form<R0>>, (), G4> = Endpoint::put("ep180", "/ep180/:id")
     .annotate(OpenAPI::Summary("Endpoint 180"))
 ;
 fn handle_ep_180() -> Handled<G4> {
@@ -2195,7 +2193,7 @@ fn handle_ep_180() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_181: Endpoint<Form<J2>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::post("ep181", "/ep181")
+const EP_181: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::post("ep181", "/ep181")
 ;
 fn handle_ep_181() -> Handled<G5> {
     EP_181.handle(|req| async move {
@@ -2205,7 +2203,7 @@ fn handle_ep_181() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_182: Endpoint<Text, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep182", "/ep182")
+const EP_182: Endpoint<Input<(), (), (), Text>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep182", "/ep182")
     .annotate(OpenAPI::Tags(&["stress", "group6"]))
 ;
 fn handle_ep_182() -> Handled<G6> {
@@ -2216,7 +2214,7 @@ fn handle_ep_182() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_183: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep183", "/ep183")
+const EP_183: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep183", "/ep183")
 ;
 fn handle_ep_183() -> Handled<G7> {
     EP_183.handle(|req| async move {
@@ -2228,7 +2226,7 @@ fn handle_ep_183() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_184: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<R4>, (), G0> = Endpoint::get("ep184", "/ep184")
+const EP_184: Endpoint<Input<(), Q2, H0>, response::Ok<R4>, (), G0> = Endpoint::get("ep184", "/ep184")
 ;
 fn handle_ep_184() -> Handled<G0> {
     EP_184.handle(|req| async move {
@@ -2237,7 +2235,7 @@ fn handle_ep_184() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_185: Endpoint<(Path<P1>, Json<J4>), response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::patch("ep185", "/ep185/:id/:slug")
+const EP_185: Endpoint<Input<P1, (), (), Json<J4>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::patch("ep185", "/ep185/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 185"))
 ;
 fn handle_ep_185() -> Handled<G1> {
@@ -2248,7 +2246,7 @@ fn handle_ep_185() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep185") })))
     })
 }
-const EP_186: Endpoint<(Headers<H0>, Json<J5>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep186", "/ep186")
+const EP_186: Endpoint<Input<(), (), H0, Json<J5>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep186", "/ep186")
 ;
 fn handle_ep_186() -> Handled<G2> {
     EP_186.handle(|req| async move {
@@ -2260,7 +2258,7 @@ fn handle_ep_186() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_187: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep187", "/ep187")
+const EP_187: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep187", "/ep187")
 ;
 fn handle_ep_187() -> Handled<G3> {
     EP_187.handle(|req| async move {
@@ -2271,7 +2269,7 @@ fn handle_ep_187() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_188: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Form<R2>>, (), G4> = Endpoint::post("ep188", "/ep188")
+const EP_188: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Form<R2>>, (), G4> = Endpoint::post("ep188", "/ep188")
 ;
 fn handle_ep_188() -> Handled<G4> {
     EP_188.handle(|req| async move {
@@ -2279,7 +2277,7 @@ fn handle_ep_188() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_189: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::put("ep189", "/ep189/:id")
+const EP_189: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::put("ep189", "/ep189/:id")
     .annotate(OpenAPI::Tags(&["stress", "group5"]))
 ;
 fn handle_ep_189() -> Handled<G5> {
@@ -2290,7 +2288,7 @@ fn handle_ep_189() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_190: Endpoint<(), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep190", "/ep190")
+const EP_190: Endpoint<Input, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep190", "/ep190")
     .annotate(OpenAPI::Summary("Endpoint 190"))
 ;
 fn handle_ep_190() -> Handled<G6> {
@@ -2300,7 +2298,7 @@ fn handle_ep_190() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_191: Endpoint<Path<P0>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep191", "/ep191/:id")
+const EP_191: Endpoint<Input<P0>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep191", "/ep191/:id")
 ;
 fn handle_ep_191() -> Handled<G7> {
     EP_191.handle(|req| async move {
@@ -2312,7 +2310,7 @@ fn handle_ep_191() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_192: Endpoint<Query<Q0>, response::Ok<R0>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep192", "/ep192")
+const EP_192: Endpoint<Input<(), Q0>, response::Ok<R0>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep192", "/ep192")
 ;
 fn handle_ep_192() -> Handled<G0> {
     EP_192.handle_with((State(LocalState { value: 192 }), State(LocalExtra { marker: 192 })), |req| async move {
@@ -2323,7 +2321,7 @@ fn handle_ep_192() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_193: Endpoint<Headers<H0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep193", "/ep193")
+const EP_193: Endpoint<Input<(), (), H0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep193", "/ep193")
 ;
 fn handle_ep_193() -> Handled<G1> {
     EP_193.handle_with((State(LocalState { value: 193 }), State(LocalExtra { marker: 193 })), |req| async move {
@@ -2335,7 +2333,7 @@ fn handle_ep_193() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep193") })))
     })
 }
-const EP_194: Endpoint<(Path<P0>, Query<Q1>), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep194", "/ep194/:id")
+const EP_194: Endpoint<Input<P0, Q1>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep194", "/ep194/:id")
 ;
 fn handle_ep_194() -> Handled<G2> {
     EP_194.handle_with((State(LocalState { value: 194 }), State(LocalExtra { marker: 194 })), |req| async move {
@@ -2349,7 +2347,7 @@ fn handle_ep_194() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_195: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep195", "/ep195/:id")
+const EP_195: Endpoint<Input<P0, (), H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep195", "/ep195/:id")
     .annotate(OpenAPI::Summary("Endpoint 195"))
 ;
 fn handle_ep_195() -> Handled<G3> {
@@ -2363,7 +2361,7 @@ fn handle_ep_195() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_196: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep196", "/ep196/:id/:slug")
+const EP_196: Endpoint<Input<P1, Q1, H1>, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep196", "/ep196/:id/:slug")
     .annotate(OpenAPI::Tags(&["stress", "group4"]))
 ;
 fn handle_ep_196() -> Handled<G4> {
@@ -2374,7 +2372,7 @@ fn handle_ep_196() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_197: Endpoint<Json<J0>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep197", "/ep197")
+const EP_197: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep197", "/ep197")
 ;
 fn handle_ep_197() -> Handled<G5> {
     EP_197.handle_with((State(LocalState { value: 197 }), State(LocalExtra { marker: 197 })), |req| async move {
@@ -2386,7 +2384,7 @@ fn handle_ep_197() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_198: Endpoint<(Path<P0>, Json<J1>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep198", "/ep198/:id")
+const EP_198: Endpoint<Input<P0, (), (), Json<J1>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep198", "/ep198/:id")
 ;
 fn handle_ep_198() -> Handled<G6> {
     EP_198.handle_with((State(LocalState { value: 198 }), State(LocalExtra { marker: 198 })), |req| async move {
@@ -2398,7 +2396,7 @@ fn handle_ep_198() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_199: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep199", "/ep199/:id")
+const EP_199: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep199", "/ep199/:id")
 ;
 fn handle_ep_199() -> Handled<G7> {
     EP_199.handle_with((State(LocalState { value: 199 }), State(LocalExtra { marker: 199 })), |req| async move {
@@ -2412,7 +2410,7 @@ fn handle_ep_199() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_200: Endpoint<Form<J2>, response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep200", "/ep200")
+const EP_200: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep200", "/ep200")
     .annotate(OpenAPI::Summary("Endpoint 200"))
 ;
 fn handle_ep_200() -> Handled<G0> {
@@ -2423,7 +2421,7 @@ fn handle_ep_200() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_201: Endpoint<Text, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep201", "/ep201")
+const EP_201: Endpoint<Input<(), (), (), Text>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep201", "/ep201")
 ;
 fn handle_ep_201() -> Handled<G1> {
     EP_201.handle_with((State(LocalState { value: 201 }),), |req| async move {
@@ -2434,7 +2432,7 @@ fn handle_ep_201() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep201") })))
     })
 }
-const EP_202: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep202", "/ep202")
+const EP_202: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep202", "/ep202")
 ;
 fn handle_ep_202() -> Handled<G2> {
     EP_202.handle_with((RateLimitLayer, State(LocalState { value: 202 })), |req| async move {
@@ -2447,7 +2445,7 @@ fn handle_ep_202() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_203: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep203", "/ep203")
+const EP_203: Endpoint<Input<(), Q2, H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep203", "/ep203")
     .annotate(OpenAPI::Tags(&["stress", "group3"]))
 ;
 fn handle_ep_203() -> Handled<G3> {
@@ -2460,7 +2458,7 @@ fn handle_ep_203() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_204: Endpoint<(Path<P1>, Json<J4>), response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::patch("ep204", "/ep204/:id/:slug")
+const EP_204: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::patch("ep204", "/ep204/:id/:slug")
 ;
 fn handle_ep_204() -> Handled<G4> {
     EP_204.handle_with((State(LocalState { value: 204 }),), |req| async move {
@@ -2469,7 +2467,7 @@ fn handle_ep_204() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_205: Endpoint<(Headers<H0>, Json<J5>), response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep205", "/ep205")
+const EP_205: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep205", "/ep205")
     .annotate(OpenAPI::Summary("Endpoint 205"))
 ;
 fn handle_ep_205() -> Handled<G5> {
@@ -2481,7 +2479,7 @@ fn handle_ep_205() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_206: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::put("ep206", "/ep206")
+const EP_206: Endpoint<Input<(), Q3, H1, Json<J1>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::put("ep206", "/ep206")
 ;
 fn handle_ep_206() -> Handled<G6> {
     EP_206.handle_with((State(LocalState { value: 206 }),), |req| async move {
@@ -2492,7 +2490,7 @@ fn handle_ep_206() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_207: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep207", "/ep207")
+const EP_207: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep207", "/ep207")
 ;
 fn handle_ep_207() -> Handled<G7> {
     EP_207.handle_with((RateLimitLayer, State(LocalState { value: 207 })), |req| async move {
@@ -2505,7 +2503,7 @@ fn handle_ep_207() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_208: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<R4>, (), G0> = Endpoint::put("ep208", "/ep208/:id")
+const EP_208: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<R4>, (), G0> = Endpoint::put("ep208", "/ep208/:id")
 ;
 fn handle_ep_208() -> Handled<G0> {
     EP_208.handle(|req| async move {
@@ -2514,7 +2512,7 @@ fn handle_ep_208() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_209: Endpoint<(), response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep209", "/ep209")
+const EP_209: Endpoint<Input, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep209", "/ep209")
 ;
 fn handle_ep_209() -> Handled<G1> {
     EP_209.handle(|req| async move {
@@ -2523,7 +2521,7 @@ fn handle_ep_209() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep209") })))
     })
 }
-const EP_210: Endpoint<Path<P0>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep210", "/ep210/:id")
+const EP_210: Endpoint<Input<P0>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep210", "/ep210/:id")
     .annotate(OpenAPI::Summary("Endpoint 210"))
     .annotate(OpenAPI::Tags(&["stress", "group2"]))
 ;
@@ -2537,7 +2535,7 @@ fn handle_ep_210() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_211: Endpoint<Query<Q0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep211", "/ep211")
+const EP_211: Endpoint<Input<(), Q0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep211", "/ep211")
 ;
 fn handle_ep_211() -> Handled<G3> {
     EP_211.handle(|req| async move {
@@ -2548,7 +2546,7 @@ fn handle_ep_211() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_212: Endpoint<Headers<H0>, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep212", "/ep212")
+const EP_212: Endpoint<Input<(), (), H0>, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep212", "/ep212")
 ;
 fn handle_ep_212() -> Handled<G4> {
     EP_212.handle(|req| async move {
@@ -2556,7 +2554,7 @@ fn handle_ep_212() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_213: Endpoint<(Path<P0>, Query<Q1>), response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep213", "/ep213/:id")
+const EP_213: Endpoint<Input<P0, Q1>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep213", "/ep213/:id")
 ;
 fn handle_ep_213() -> Handled<G5> {
     EP_213.handle(|req| async move {
@@ -2566,7 +2564,7 @@ fn handle_ep_213() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_214: Endpoint<(Path<P0>, Headers<H0>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep214", "/ep214/:id")
+const EP_214: Endpoint<Input<P0, (), H0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep214", "/ep214/:id")
 ;
 fn handle_ep_214() -> Handled<G6> {
     EP_214.handle(|req| async move {
@@ -2576,7 +2574,7 @@ fn handle_ep_214() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_215: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep215", "/ep215/:id/:slug")
+const EP_215: Endpoint<Input<P1, Q1, H1>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep215", "/ep215/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 215"))
 ;
 fn handle_ep_215() -> Handled<G7> {
@@ -2589,7 +2587,7 @@ fn handle_ep_215() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_216: Endpoint<Json<J0>, response::Ok<R0>, (), G0> = Endpoint::post("ep216", "/ep216")
+const EP_216: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<R0>, (), G0> = Endpoint::post("ep216", "/ep216")
 ;
 fn handle_ep_216() -> Handled<G0> {
     EP_216.handle(|req| async move {
@@ -2598,7 +2596,7 @@ fn handle_ep_216() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_217: Endpoint<(Path<P0>, Json<J1>), response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep217", "/ep217/:id")
+const EP_217: Endpoint<Input<P0, (), (), Json<J1>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep217", "/ep217/:id")
     .annotate(OpenAPI::Tags(&["stress", "group1"]))
 ;
 fn handle_ep_217() -> Handled<G1> {
@@ -2609,7 +2607,7 @@ fn handle_ep_217() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep217") })))
     })
 }
-const EP_218: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep218", "/ep218/:id")
+const EP_218: Endpoint<Input<P0, Q1, H1, Json<J2>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep218", "/ep218/:id")
 ;
 fn handle_ep_218() -> Handled<G2> {
     EP_218.handle(|req| async move {
@@ -2621,7 +2619,7 @@ fn handle_ep_218() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_219: Endpoint<Form<J2>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep219", "/ep219")
+const EP_219: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep219", "/ep219")
 ;
 fn handle_ep_219() -> Handled<G3> {
     EP_219.handle(|req| async move {
@@ -2632,7 +2630,7 @@ fn handle_ep_219() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_220: Endpoint<Text, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep220", "/ep220")
+const EP_220: Endpoint<Input<(), (), (), Text>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep220", "/ep220")
     .annotate(OpenAPI::Summary("Endpoint 220"))
 ;
 fn handle_ep_220() -> Handled<G4> {
@@ -2641,7 +2639,7 @@ fn handle_ep_220() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_221: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep221", "/ep221")
+const EP_221: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep221", "/ep221")
 ;
 fn handle_ep_221() -> Handled<G5> {
     EP_221.handle(|req| async move {
@@ -2651,7 +2649,7 @@ fn handle_ep_221() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_222: Endpoint<(Query<Q2>, Headers<H0>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep222", "/ep222")
+const EP_222: Endpoint<Input<(), Q2, H0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep222", "/ep222")
 ;
 fn handle_ep_222() -> Handled<G6> {
     EP_222.handle(|req| async move {
@@ -2661,7 +2659,7 @@ fn handle_ep_222() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_223: Endpoint<(Path<P1>, Json<J4>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::patch("ep223", "/ep223/:id/:slug")
+const EP_223: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::patch("ep223", "/ep223/:id/:slug")
 ;
 fn handle_ep_223() -> Handled<G7> {
     EP_223.handle(|req| async move {
@@ -2673,7 +2671,7 @@ fn handle_ep_223() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_224: Endpoint<(Headers<H0>, Json<J5>), response::Ok<R2>, (), G0> = Endpoint::post("ep224", "/ep224")
+const EP_224: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<R2>, (), G0> = Endpoint::post("ep224", "/ep224")
     .annotate(OpenAPI::Tags(&["stress", "group0"]))
 ;
 fn handle_ep_224() -> Handled<G0> {
@@ -2683,7 +2681,7 @@ fn handle_ep_224() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_225: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep225", "/ep225")
+const EP_225: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep225", "/ep225")
     .annotate(OpenAPI::Summary("Endpoint 225"))
 ;
 fn handle_ep_225() -> Handled<G1> {
@@ -2694,7 +2692,7 @@ fn handle_ep_225() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep225") })))
     })
 }
-const EP_226: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep226", "/ep226")
+const EP_226: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep226", "/ep226")
 ;
 fn handle_ep_226() -> Handled<G2> {
     EP_226.handle(|req| async move {
@@ -2706,7 +2704,7 @@ fn handle_ep_226() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_227: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep227", "/ep227/:id")
+const EP_227: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep227", "/ep227/:id")
 ;
 fn handle_ep_227() -> Handled<G3> {
     EP_227.handle(|req| async move {
@@ -2717,7 +2715,7 @@ fn handle_ep_227() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_228: Endpoint<(), response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep228", "/ep228")
+const EP_228: Endpoint<Input, response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep228", "/ep228")
 ;
 fn handle_ep_228() -> Handled<G4> {
     EP_228.handle(|req| async move {
@@ -2725,7 +2723,7 @@ fn handle_ep_228() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_229: Endpoint<Path<P0>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep229", "/ep229/:id")
+const EP_229: Endpoint<Input<P0>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep229", "/ep229/:id")
 ;
 fn handle_ep_229() -> Handled<G5> {
     EP_229.handle(|req| async move {
@@ -2735,7 +2733,7 @@ fn handle_ep_229() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_230: Endpoint<Query<Q0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep230", "/ep230")
+const EP_230: Endpoint<Input<(), Q0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep230", "/ep230")
     .annotate(OpenAPI::Summary("Endpoint 230"))
 ;
 fn handle_ep_230() -> Handled<G6> {
@@ -2746,7 +2744,7 @@ fn handle_ep_230() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_231: Endpoint<Headers<H0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep231", "/ep231")
+const EP_231: Endpoint<Input<(), (), H0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep231", "/ep231")
     .annotate(OpenAPI::Tags(&["stress", "group7"]))
 ;
 fn handle_ep_231() -> Handled<G7> {
@@ -2759,7 +2757,7 @@ fn handle_ep_231() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_232: Endpoint<(Path<P0>, Query<Q1>), response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep232", "/ep232/:id")
+const EP_232: Endpoint<Input<P0, Q1>, response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep232", "/ep232/:id")
 ;
 fn handle_ep_232() -> Handled<G0> {
     EP_232.handle_with((State(LocalState { value: 232 }),), |req| async move {
@@ -2769,7 +2767,7 @@ fn handle_ep_232() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_233: Endpoint<(Path<P0>, Headers<H0>), response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep233", "/ep233/:id")
+const EP_233: Endpoint<Input<P0, (), H0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep233", "/ep233/:id")
 ;
 fn handle_ep_233() -> Handled<G1> {
     EP_233.handle_with((State(LocalState { value: 233 }),), |req| async move {
@@ -2780,7 +2778,7 @@ fn handle_ep_233() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep233") })))
     })
 }
-const EP_234: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep234", "/ep234/:id/:slug")
+const EP_234: Endpoint<Input<P1, Q1, H1>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep234", "/ep234/:id/:slug")
 ;
 fn handle_ep_234() -> Handled<G2> {
     EP_234.handle_with((RateLimitLayer, State(LocalState { value: 234 })), |req| async move {
@@ -2793,7 +2791,7 @@ fn handle_ep_234() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_235: Endpoint<Json<J0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep235", "/ep235")
+const EP_235: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep235", "/ep235")
     .annotate(OpenAPI::Summary("Endpoint 235"))
 ;
 fn handle_ep_235() -> Handled<G3> {
@@ -2806,7 +2804,7 @@ fn handle_ep_235() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_236: Endpoint<(Path<P0>, Json<J1>), response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep236", "/ep236/:id")
+const EP_236: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep236", "/ep236/:id")
 ;
 fn handle_ep_236() -> Handled<G4> {
     EP_236.handle_with((State(LocalState { value: 236 }),), |req| async move {
@@ -2815,7 +2813,7 @@ fn handle_ep_236() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_237: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::put("ep237", "/ep237/:id")
+const EP_237: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::put("ep237", "/ep237/:id")
 ;
 fn handle_ep_237() -> Handled<G5> {
     EP_237.handle_with((State(LocalState { value: 237 }),), |req| async move {
@@ -2826,7 +2824,7 @@ fn handle_ep_237() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_238: Endpoint<Form<J2>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep238", "/ep238")
+const EP_238: Endpoint<Input<(), (), (), Form<J2>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep238", "/ep238")
     .annotate(OpenAPI::Tags(&["stress", "group6"]))
 ;
 fn handle_ep_238() -> Handled<G6> {
@@ -2838,7 +2836,7 @@ fn handle_ep_238() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_239: Endpoint<Text, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep239", "/ep239")
+const EP_239: Endpoint<Input<(), (), (), Text>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep239", "/ep239")
 ;
 fn handle_ep_239() -> Handled<G7> {
     EP_239.handle_with((RateLimitLayer, State(LocalState { value: 239 })), |req| async move {
@@ -2851,7 +2849,7 @@ fn handle_ep_239() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_240: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<R0>, (), G0> = Endpoint::post("ep240", "/ep240")
+const EP_240: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<R0>, (), G0> = Endpoint::post("ep240", "/ep240")
     .annotate(OpenAPI::Summary("Endpoint 240"))
 ;
 fn handle_ep_240() -> Handled<G0> {
@@ -2861,7 +2859,7 @@ fn handle_ep_240() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_241: Endpoint<(Query<Q2>, Headers<H0>), response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep241", "/ep241")
+const EP_241: Endpoint<Input<(), Q2, H0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep241", "/ep241")
 ;
 fn handle_ep_241() -> Handled<G1> {
     EP_241.handle(|req| async move {
@@ -2871,7 +2869,7 @@ fn handle_ep_241() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep241") })))
     })
 }
-const EP_242: Endpoint<(Path<P1>, Json<J4>), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::patch("ep242", "/ep242/:id/:slug")
+const EP_242: Endpoint<Input<P1, (), (), Json<J4>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::patch("ep242", "/ep242/:id/:slug")
 ;
 fn handle_ep_242() -> Handled<G2> {
     EP_242.handle(|req| async move {
@@ -2883,7 +2881,7 @@ fn handle_ep_242() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_243: Endpoint<(Headers<H0>, Json<J5>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep243", "/ep243")
+const EP_243: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep243", "/ep243")
 ;
 fn handle_ep_243() -> Handled<G3> {
     EP_243.handle(|req| async move {
@@ -2894,7 +2892,7 @@ fn handle_ep_243() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_244: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Form<R4>>, (), G4> = Endpoint::put("ep244", "/ep244")
+const EP_244: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Form<R4>>, (), G4> = Endpoint::put("ep244", "/ep244")
 ;
 fn handle_ep_244() -> Handled<G4> {
     EP_244.handle(|req| async move {
@@ -2902,7 +2900,7 @@ fn handle_ep_244() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_245: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep245", "/ep245")
+const EP_245: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep245", "/ep245")
     .annotate(OpenAPI::Summary("Endpoint 245"))
     .annotate(OpenAPI::Tags(&["stress", "group5"]))
 ;
@@ -2914,7 +2912,7 @@ fn handle_ep_245() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_246: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep246", "/ep246/:id")
+const EP_246: Endpoint<Input<P0, (), H1, Json<J3>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep246", "/ep246/:id")
 ;
 fn handle_ep_246() -> Handled<G6> {
     EP_246.handle(|req| async move {
@@ -2924,7 +2922,7 @@ fn handle_ep_246() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_247: Endpoint<(), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep247", "/ep247")
+const EP_247: Endpoint<Input, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep247", "/ep247")
 ;
 fn handle_ep_247() -> Handled<G7> {
     EP_247.handle(|req| async move {
@@ -2935,7 +2933,7 @@ fn handle_ep_247() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_248: Endpoint<Path<P0>, response::Ok<R2>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep248", "/ep248/:id")
+const EP_248: Endpoint<Input<P0>, response::Ok<R2>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep248", "/ep248/:id")
 ;
 fn handle_ep_248() -> Handled<G0> {
     EP_248.handle_with((State(LocalState { value: 248 }), State(LocalExtra { marker: 248 })), |req| async move {
@@ -2946,7 +2944,7 @@ fn handle_ep_248() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_249: Endpoint<Query<Q0>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep249", "/ep249")
+const EP_249: Endpoint<Input<(), Q0>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep249", "/ep249")
 ;
 fn handle_ep_249() -> Handled<G1> {
     EP_249.handle_with((State(LocalState { value: 249 }), State(LocalExtra { marker: 249 })), |req| async move {
@@ -2958,7 +2956,7 @@ fn handle_ep_249() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep249") })))
     })
 }
-const EP_250: Endpoint<Headers<H0>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep250", "/ep250")
+const EP_250: Endpoint<Input<(), (), H0>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep250", "/ep250")
     .annotate(OpenAPI::Summary("Endpoint 250"))
 ;
 fn handle_ep_250() -> Handled<G2> {
@@ -2973,7 +2971,7 @@ fn handle_ep_250() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_251: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep251", "/ep251/:id")
+const EP_251: Endpoint<Input<P0, Q1>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep251", "/ep251/:id")
 ;
 fn handle_ep_251() -> Handled<G3> {
     EP_251.handle_with((State(LocalState { value: 251 }), State(LocalExtra { marker: 251 })), |req| async move {
@@ -2986,7 +2984,7 @@ fn handle_ep_251() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_252: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep252", "/ep252/:id")
+const EP_252: Endpoint<Input<P0, (), H0>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep252", "/ep252/:id")
     .annotate(OpenAPI::Tags(&["stress", "group4"]))
 ;
 fn handle_ep_252() -> Handled<G4> {
@@ -2997,7 +2995,7 @@ fn handle_ep_252() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_253: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep253", "/ep253/:id/:slug")
+const EP_253: Endpoint<Input<P1, Q1, H1>, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep253", "/ep253/:id/:slug")
 ;
 fn handle_ep_253() -> Handled<G5> {
     EP_253.handle_with((State(LocalState { value: 253 }), State(LocalExtra { marker: 253 })), |req| async move {
@@ -3009,7 +3007,7 @@ fn handle_ep_253() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_254: Endpoint<Json<J0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep254", "/ep254")
+const EP_254: Endpoint<Input<(), (), (), Json<J0>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep254", "/ep254")
 ;
 fn handle_ep_254() -> Handled<G6> {
     EP_254.handle_with((State(LocalState { value: 254 }), State(LocalExtra { marker: 254 })), |req| async move {
@@ -3021,7 +3019,7 @@ fn handle_ep_254() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_255: Endpoint<(Path<P0>, Json<J1>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep255", "/ep255/:id")
+const EP_255: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep255", "/ep255/:id")
     .annotate(OpenAPI::Summary("Endpoint 255"))
 ;
 fn handle_ep_255() -> Handled<G7> {
@@ -3036,7 +3034,7 @@ fn handle_ep_255() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_256: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<R4>, (), G0> = Endpoint::put("ep256", "/ep256/:id")
+const EP_256: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<R4>, (), G0> = Endpoint::put("ep256", "/ep256/:id")
 ;
 fn handle_ep_256() -> Handled<G0> {
     EP_256.handle(|req| async move {
@@ -3045,7 +3043,7 @@ fn handle_ep_256() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_257: Endpoint<Form<J2>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep257", "/ep257")
+const EP_257: Endpoint<Input<(), (), (), Form<J2>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep257", "/ep257")
 ;
 fn handle_ep_257() -> Handled<G1> {
     EP_257.handle(|req| async move {
@@ -3055,7 +3053,7 @@ fn handle_ep_257() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep257") })))
     })
 }
-const EP_258: Endpoint<Text, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep258", "/ep258")
+const EP_258: Endpoint<Input<(), (), (), Text>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep258", "/ep258")
 ;
 fn handle_ep_258() -> Handled<G2> {
     EP_258.handle(|req| async move {
@@ -3067,7 +3065,7 @@ fn handle_ep_258() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_259: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep259", "/ep259")
+const EP_259: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep259", "/ep259")
     .annotate(OpenAPI::Tags(&["stress", "group3"]))
 ;
 fn handle_ep_259() -> Handled<G3> {
@@ -3079,7 +3077,7 @@ fn handle_ep_259() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_260: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep260", "/ep260")
+const EP_260: Endpoint<Input<(), Q2, H0>, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep260", "/ep260")
     .annotate(OpenAPI::Summary("Endpoint 260"))
 ;
 fn handle_ep_260() -> Handled<G4> {
@@ -3088,7 +3086,7 @@ fn handle_ep_260() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_261: Endpoint<(Path<P1>, Json<J4>), response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::patch("ep261", "/ep261/:id/:slug")
+const EP_261: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::patch("ep261", "/ep261/:id/:slug")
 ;
 fn handle_ep_261() -> Handled<G5> {
     EP_261.handle(|req| async move {
@@ -3098,7 +3096,7 @@ fn handle_ep_261() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_262: Endpoint<(Headers<H0>, Json<J5>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep262", "/ep262")
+const EP_262: Endpoint<Input<(), (), H0, Json<J5>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep262", "/ep262")
 ;
 fn handle_ep_262() -> Handled<G6> {
     EP_262.handle(|req| async move {
@@ -3108,7 +3106,7 @@ fn handle_ep_262() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_263: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep263", "/ep263")
+const EP_263: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep263", "/ep263")
 ;
 fn handle_ep_263() -> Handled<G7> {
     EP_263.handle(|req| async move {
@@ -3120,7 +3118,7 @@ fn handle_ep_263() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_264: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep264", "/ep264")
+const EP_264: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep264", "/ep264")
 ;
 fn handle_ep_264() -> Handled<G0> {
     EP_264.handle_with((State(LocalState { value: 264 }),), |req| async move {
@@ -3130,7 +3128,7 @@ fn handle_ep_264() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_265: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::put("ep265", "/ep265/:id")
+const EP_265: Endpoint<Input<P0, (), H1, Json<J3>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::put("ep265", "/ep265/:id")
     .annotate(OpenAPI::Summary("Endpoint 265"))
 ;
 fn handle_ep_265() -> Handled<G1> {
@@ -3142,7 +3140,7 @@ fn handle_ep_265() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep265") })))
     })
 }
-const EP_266: Endpoint<(), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep266", "/ep266")
+const EP_266: Endpoint<Input, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep266", "/ep266")
     .annotate(OpenAPI::Tags(&["stress", "group2"]))
 ;
 fn handle_ep_266() -> Handled<G2> {
@@ -3155,7 +3153,7 @@ fn handle_ep_266() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_267: Endpoint<Path<P0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep267", "/ep267/:id")
+const EP_267: Endpoint<Input<P0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep267", "/ep267/:id")
 ;
 fn handle_ep_267() -> Handled<G3> {
     EP_267.handle_with((RateLimitLayer, State(LocalState { value: 267 })), |req| async move {
@@ -3167,7 +3165,7 @@ fn handle_ep_267() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_268: Endpoint<Query<Q0>, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep268", "/ep268")
+const EP_268: Endpoint<Input<(), Q0>, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep268", "/ep268")
 ;
 fn handle_ep_268() -> Handled<G4> {
     EP_268.handle_with((State(LocalState { value: 268 }),), |req| async move {
@@ -3176,7 +3174,7 @@ fn handle_ep_268() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_269: Endpoint<Headers<H0>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep269", "/ep269")
+const EP_269: Endpoint<Input<(), (), H0>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep269", "/ep269")
 ;
 fn handle_ep_269() -> Handled<G5> {
     EP_269.handle_with((State(LocalState { value: 269 }),), |req| async move {
@@ -3187,7 +3185,7 @@ fn handle_ep_269() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_270: Endpoint<(Path<P0>, Query<Q1>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep270", "/ep270/:id")
+const EP_270: Endpoint<Input<P0, Q1>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep270", "/ep270/:id")
     .annotate(OpenAPI::Summary("Endpoint 270"))
 ;
 fn handle_ep_270() -> Handled<G6> {
@@ -3199,7 +3197,7 @@ fn handle_ep_270() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_271: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep271", "/ep271/:id")
+const EP_271: Endpoint<Input<P0, (), H0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep271", "/ep271/:id")
 ;
 fn handle_ep_271() -> Handled<G7> {
     EP_271.handle_with((RateLimitLayer, State(LocalState { value: 271 })), |req| async move {
@@ -3212,7 +3210,7 @@ fn handle_ep_271() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_272: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<R2>, (), G0> = Endpoint::get("ep272", "/ep272/:id/:slug")
+const EP_272: Endpoint<Input<P1, Q1, H1>, response::Ok<R2>, (), G0> = Endpoint::get("ep272", "/ep272/:id/:slug")
 ;
 fn handle_ep_272() -> Handled<G0> {
     EP_272.handle(|req| async move {
@@ -3221,7 +3219,7 @@ fn handle_ep_272() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_273: Endpoint<Json<J0>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep273", "/ep273")
+const EP_273: Endpoint<Input<(), (), (), Json<J0>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep273", "/ep273")
     .annotate(OpenAPI::Tags(&["stress", "group1"]))
 ;
 fn handle_ep_273() -> Handled<G1> {
@@ -3232,7 +3230,7 @@ fn handle_ep_273() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep273") })))
     })
 }
-const EP_274: Endpoint<(Path<P0>, Json<J1>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep274", "/ep274/:id")
+const EP_274: Endpoint<Input<P0, (), (), Json<J1>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep274", "/ep274/:id")
 ;
 fn handle_ep_274() -> Handled<G2> {
     EP_274.handle(|req| async move {
@@ -3244,7 +3242,7 @@ fn handle_ep_274() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_275: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep275", "/ep275/:id")
+const EP_275: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep275", "/ep275/:id")
     .annotate(OpenAPI::Summary("Endpoint 275"))
 ;
 fn handle_ep_275() -> Handled<G3> {
@@ -3256,7 +3254,7 @@ fn handle_ep_275() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_276: Endpoint<Form<J2>, response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep276", "/ep276")
+const EP_276: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep276", "/ep276")
 ;
 fn handle_ep_276() -> Handled<G4> {
     EP_276.handle(|req| async move {
@@ -3264,7 +3262,7 @@ fn handle_ep_276() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_277: Endpoint<Text, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::post("ep277", "/ep277")
+const EP_277: Endpoint<Input<(), (), (), Text>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::post("ep277", "/ep277")
 ;
 fn handle_ep_277() -> Handled<G5> {
     EP_277.handle(|req| async move {
@@ -3274,7 +3272,7 @@ fn handle_ep_277() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_278: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep278", "/ep278")
+const EP_278: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep278", "/ep278")
 ;
 fn handle_ep_278() -> Handled<G6> {
     EP_278.handle(|req| async move {
@@ -3284,7 +3282,7 @@ fn handle_ep_278() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_279: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep279", "/ep279")
+const EP_279: Endpoint<Input<(), Q2, H0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep279", "/ep279")
 ;
 fn handle_ep_279() -> Handled<G7> {
     EP_279.handle(|req| async move {
@@ -3296,7 +3294,7 @@ fn handle_ep_279() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_280: Endpoint<(Path<P1>, Json<J4>), response::Ok<R4>, (), G0> = Endpoint::patch("ep280", "/ep280/:id/:slug")
+const EP_280: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<R4>, (), G0> = Endpoint::patch("ep280", "/ep280/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 280"))
     .annotate(OpenAPI::Tags(&["stress", "group0"]))
 ;
@@ -3307,7 +3305,7 @@ fn handle_ep_280() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_281: Endpoint<(Headers<H0>, Json<J5>), response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep281", "/ep281")
+const EP_281: Endpoint<Input<(), (), H0, Json<J5>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep281", "/ep281")
 ;
 fn handle_ep_281() -> Handled<G1> {
     EP_281.handle(|req| async move {
@@ -3317,7 +3315,7 @@ fn handle_ep_281() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep281") })))
     })
 }
-const EP_282: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep282", "/ep282")
+const EP_282: Endpoint<Input<(), Q3, H1, Json<J1>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep282", "/ep282")
 ;
 fn handle_ep_282() -> Handled<G2> {
     EP_282.handle(|req| async move {
@@ -3329,7 +3327,7 @@ fn handle_ep_282() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_283: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep283", "/ep283")
+const EP_283: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep283", "/ep283")
 ;
 fn handle_ep_283() -> Handled<G3> {
     EP_283.handle(|req| async move {
@@ -3340,7 +3338,7 @@ fn handle_ep_283() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_284: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<Form<R2>>, (), G4> = Endpoint::put("ep284", "/ep284/:id")
+const EP_284: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<Form<R2>>, (), G4> = Endpoint::put("ep284", "/ep284/:id")
 ;
 fn handle_ep_284() -> Handled<G4> {
     EP_284.handle(|req| async move {
@@ -3348,7 +3346,7 @@ fn handle_ep_284() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_285: Endpoint<(), response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep285", "/ep285")
+const EP_285: Endpoint<Input, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep285", "/ep285")
     .annotate(OpenAPI::Summary("Endpoint 285"))
 ;
 fn handle_ep_285() -> Handled<G5> {
@@ -3358,7 +3356,7 @@ fn handle_ep_285() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_286: Endpoint<Path<P0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep286", "/ep286/:id")
+const EP_286: Endpoint<Input<P0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep286", "/ep286/:id")
 ;
 fn handle_ep_286() -> Handled<G6> {
     EP_286.handle(|req| async move {
@@ -3368,7 +3366,7 @@ fn handle_ep_286() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_287: Endpoint<Query<Q0>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep287", "/ep287")
+const EP_287: Endpoint<Input<(), Q0>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep287", "/ep287")
     .annotate(OpenAPI::Tags(&["stress", "group7"]))
 ;
 fn handle_ep_287() -> Handled<G7> {
@@ -3381,7 +3379,7 @@ fn handle_ep_287() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_288: Endpoint<Headers<H0>, response::Ok<R0>, (), G0> = Endpoint::get("ep288", "/ep288")
+const EP_288: Endpoint<Input<(), (), H0>, response::Ok<R0>, (), G0> = Endpoint::get("ep288", "/ep288")
 ;
 fn handle_ep_288() -> Handled<G0> {
     EP_288.handle(|req| async move {
@@ -3390,7 +3388,7 @@ fn handle_ep_288() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_289: Endpoint<(Path<P0>, Query<Q1>), response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep289", "/ep289/:id")
+const EP_289: Endpoint<Input<P0, Q1>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep289", "/ep289/:id")
 ;
 fn handle_ep_289() -> Handled<G1> {
     EP_289.handle(|req| async move {
@@ -3400,7 +3398,7 @@ fn handle_ep_289() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep289") })))
     })
 }
-const EP_290: Endpoint<(Path<P0>, Headers<H0>), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep290", "/ep290/:id")
+const EP_290: Endpoint<Input<P0, (), H0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep290", "/ep290/:id")
     .annotate(OpenAPI::Summary("Endpoint 290"))
 ;
 fn handle_ep_290() -> Handled<G2> {
@@ -3413,7 +3411,7 @@ fn handle_ep_290() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_291: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep291", "/ep291/:id/:slug")
+const EP_291: Endpoint<Input<P1, Q1, H1>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep291", "/ep291/:id/:slug")
 ;
 fn handle_ep_291() -> Handled<G3> {
     EP_291.handle(|req| async move {
@@ -3424,7 +3422,7 @@ fn handle_ep_291() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_292: Endpoint<Json<J0>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep292", "/ep292")
+const EP_292: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep292", "/ep292")
 ;
 fn handle_ep_292() -> Handled<G4> {
     EP_292.handle(|req| async move {
@@ -3432,7 +3430,7 @@ fn handle_ep_292() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_293: Endpoint<(Path<P0>, Json<J1>), response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep293", "/ep293/:id")
+const EP_293: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep293", "/ep293/:id")
 ;
 fn handle_ep_293() -> Handled<G5> {
     EP_293.handle(|req| async move {
@@ -3442,7 +3440,7 @@ fn handle_ep_293() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_294: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep294", "/ep294/:id")
+const EP_294: Endpoint<Input<P0, Q1, H1, Json<J2>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep294", "/ep294/:id")
     .annotate(OpenAPI::Tags(&["stress", "group6"]))
 ;
 fn handle_ep_294() -> Handled<G6> {
@@ -3453,7 +3451,7 @@ fn handle_ep_294() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_295: Endpoint<Form<J2>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep295", "/ep295")
+const EP_295: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep295", "/ep295")
     .annotate(OpenAPI::Summary("Endpoint 295"))
 ;
 fn handle_ep_295() -> Handled<G7> {
@@ -3466,7 +3464,7 @@ fn handle_ep_295() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_296: Endpoint<Text, response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep296", "/ep296")
+const EP_296: Endpoint<Input<(), (), (), Text>, response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep296", "/ep296")
 ;
 fn handle_ep_296() -> Handled<G0> {
     EP_296.handle_with((State(LocalState { value: 296 }),), |req| async move {
@@ -3476,7 +3474,7 @@ fn handle_ep_296() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_297: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep297", "/ep297")
+const EP_297: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep297", "/ep297")
 ;
 fn handle_ep_297() -> Handled<G1> {
     EP_297.handle_with((State(LocalState { value: 297 }),), |req| async move {
@@ -3487,7 +3485,7 @@ fn handle_ep_297() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep297") })))
     })
 }
-const EP_298: Endpoint<(Query<Q2>, Headers<H0>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep298", "/ep298")
+const EP_298: Endpoint<Input<(), Q2, H0>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep298", "/ep298")
 ;
 fn handle_ep_298() -> Handled<G2> {
     EP_298.handle_with((RateLimitLayer, State(LocalState { value: 298 })), |req| async move {
@@ -3500,7 +3498,7 @@ fn handle_ep_298() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_299: Endpoint<(Path<P1>, Json<J4>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::patch("ep299", "/ep299/:id/:slug")
+const EP_299: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::patch("ep299", "/ep299/:id/:slug")
 ;
 fn handle_ep_299() -> Handled<G3> {
     EP_299.handle_with((RateLimitLayer, State(LocalState { value: 299 })), |req| async move {
@@ -3512,7 +3510,7 @@ fn handle_ep_299() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_300: Endpoint<(Headers<H0>, Json<J5>), response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep300", "/ep300")
+const EP_300: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep300", "/ep300")
     .annotate(OpenAPI::Summary("Endpoint 300"))
 ;
 fn handle_ep_300() -> Handled<G4> {
@@ -3522,7 +3520,7 @@ fn handle_ep_300() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_301: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::put("ep301", "/ep301")
+const EP_301: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::put("ep301", "/ep301")
     .annotate(OpenAPI::Tags(&["stress", "group5"]))
 ;
 fn handle_ep_301() -> Handled<G5> {
@@ -3534,7 +3532,7 @@ fn handle_ep_301() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_302: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep302", "/ep302")
+const EP_302: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep302", "/ep302")
 ;
 fn handle_ep_302() -> Handled<G6> {
     EP_302.handle_with((State(LocalState { value: 302 }),), |req| async move {
@@ -3545,7 +3543,7 @@ fn handle_ep_302() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_303: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep303", "/ep303/:id")
+const EP_303: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep303", "/ep303/:id")
 ;
 fn handle_ep_303() -> Handled<G7> {
     EP_303.handle_with((RateLimitLayer, State(LocalState { value: 303 })), |req| async move {
@@ -3558,7 +3556,7 @@ fn handle_ep_303() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_304: Endpoint<(), response::Ok<R4>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep304", "/ep304")
+const EP_304: Endpoint<Input, response::Ok<R4>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep304", "/ep304")
 ;
 fn handle_ep_304() -> Handled<G0> {
     EP_304.handle_with((State(LocalState { value: 304 }), State(LocalExtra { marker: 304 })), |req| async move {
@@ -3568,7 +3566,7 @@ fn handle_ep_304() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_305: Endpoint<Path<P0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep305", "/ep305/:id")
+const EP_305: Endpoint<Input<P0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep305", "/ep305/:id")
     .annotate(OpenAPI::Summary("Endpoint 305"))
 ;
 fn handle_ep_305() -> Handled<G1> {
@@ -3581,7 +3579,7 @@ fn handle_ep_305() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep305") })))
     })
 }
-const EP_306: Endpoint<Query<Q0>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep306", "/ep306")
+const EP_306: Endpoint<Input<(), Q0>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep306", "/ep306")
 ;
 fn handle_ep_306() -> Handled<G2> {
     EP_306.handle_with((State(LocalState { value: 306 }), State(LocalExtra { marker: 306 })), |req| async move {
@@ -3595,7 +3593,7 @@ fn handle_ep_306() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_307: Endpoint<Headers<H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep307", "/ep307")
+const EP_307: Endpoint<Input<(), (), H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep307", "/ep307")
 ;
 fn handle_ep_307() -> Handled<G3> {
     EP_307.handle_with((State(LocalState { value: 307 }), State(LocalExtra { marker: 307 })), |req| async move {
@@ -3608,7 +3606,7 @@ fn handle_ep_307() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_308: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep308", "/ep308/:id")
+const EP_308: Endpoint<Input<P0, Q1>, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep308", "/ep308/:id")
     .annotate(OpenAPI::Tags(&["stress", "group4"]))
 ;
 fn handle_ep_308() -> Handled<G4> {
@@ -3619,7 +3617,7 @@ fn handle_ep_308() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_309: Endpoint<(Path<P0>, Headers<H0>), response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep309", "/ep309/:id")
+const EP_309: Endpoint<Input<P0, (), H0>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep309", "/ep309/:id")
 ;
 fn handle_ep_309() -> Handled<G5> {
     EP_309.handle_with((State(LocalState { value: 309 }), State(LocalExtra { marker: 309 })), |req| async move {
@@ -3631,7 +3629,7 @@ fn handle_ep_309() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_310: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep310", "/ep310/:id/:slug")
+const EP_310: Endpoint<Input<P1, Q1, H1>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep310", "/ep310/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 310"))
 ;
 fn handle_ep_310() -> Handled<G6> {
@@ -3644,7 +3642,7 @@ fn handle_ep_310() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_311: Endpoint<Json<J0>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep311", "/ep311")
+const EP_311: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep311", "/ep311")
 ;
 fn handle_ep_311() -> Handled<G7> {
     EP_311.handle_with((State(LocalState { value: 311 }), State(LocalExtra { marker: 311 })), |req| async move {
@@ -3658,7 +3656,7 @@ fn handle_ep_311() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_312: Endpoint<(Path<P0>, Json<J1>), response::Ok<R0>, (), G0> = Endpoint::post("ep312", "/ep312/:id")
+const EP_312: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<R0>, (), G0> = Endpoint::post("ep312", "/ep312/:id")
 ;
 fn handle_ep_312() -> Handled<G0> {
     EP_312.handle(|req| async move {
@@ -3667,7 +3665,7 @@ fn handle_ep_312() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_313: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep313", "/ep313/:id")
+const EP_313: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep313", "/ep313/:id")
 ;
 fn handle_ep_313() -> Handled<G1> {
     EP_313.handle(|req| async move {
@@ -3677,7 +3675,7 @@ fn handle_ep_313() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep313") })))
     })
 }
-const EP_314: Endpoint<Form<J2>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep314", "/ep314")
+const EP_314: Endpoint<Input<(), (), (), Form<J2>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep314", "/ep314")
 ;
 fn handle_ep_314() -> Handled<G2> {
     EP_314.handle(|req| async move {
@@ -3689,7 +3687,7 @@ fn handle_ep_314() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_315: Endpoint<Text, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep315", "/ep315")
+const EP_315: Endpoint<Input<(), (), (), Text>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep315", "/ep315")
     .annotate(OpenAPI::Summary("Endpoint 315"))
     .annotate(OpenAPI::Tags(&["stress", "group3"]))
 ;
@@ -3702,7 +3700,7 @@ fn handle_ep_315() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_316: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep316", "/ep316")
+const EP_316: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep316", "/ep316")
 ;
 fn handle_ep_316() -> Handled<G4> {
     EP_316.handle(|req| async move {
@@ -3710,7 +3708,7 @@ fn handle_ep_316() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_317: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::get("ep317", "/ep317")
+const EP_317: Endpoint<Input<(), Q2, H0>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::get("ep317", "/ep317")
 ;
 fn handle_ep_317() -> Handled<G5> {
     EP_317.handle(|req| async move {
@@ -3720,7 +3718,7 @@ fn handle_ep_317() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_318: Endpoint<(Path<P1>, Json<J4>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::patch("ep318", "/ep318/:id/:slug")
+const EP_318: Endpoint<Input<P1, (), (), Json<J4>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::patch("ep318", "/ep318/:id/:slug")
 ;
 fn handle_ep_318() -> Handled<G6> {
     EP_318.handle(|req| async move {
@@ -3730,7 +3728,7 @@ fn handle_ep_318() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_319: Endpoint<(Headers<H0>, Json<J5>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep319", "/ep319")
+const EP_319: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep319", "/ep319")
 ;
 fn handle_ep_319() -> Handled<G7> {
     EP_319.handle(|req| async move {
@@ -3742,7 +3740,7 @@ fn handle_ep_319() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_320: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<R2>, (), G0> = Endpoint::put("ep320", "/ep320")
+const EP_320: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<R2>, (), G0> = Endpoint::put("ep320", "/ep320")
     .annotate(OpenAPI::Summary("Endpoint 320"))
 ;
 fn handle_ep_320() -> Handled<G0> {
@@ -3752,7 +3750,7 @@ fn handle_ep_320() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_321: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep321", "/ep321")
+const EP_321: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep321", "/ep321")
 ;
 fn handle_ep_321() -> Handled<G1> {
     EP_321.handle(|req| async move {
@@ -3762,7 +3760,7 @@ fn handle_ep_321() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep321") })))
     })
 }
-const EP_322: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep322", "/ep322/:id")
+const EP_322: Endpoint<Input<P0, (), H1, Json<J3>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep322", "/ep322/:id")
     .annotate(OpenAPI::Tags(&["stress", "group2"]))
 ;
 fn handle_ep_322() -> Handled<G2> {
@@ -3775,7 +3773,7 @@ fn handle_ep_322() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_323: Endpoint<(), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep323", "/ep323")
+const EP_323: Endpoint<Input, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep323", "/ep323")
 ;
 fn handle_ep_323() -> Handled<G3> {
     EP_323.handle(|req| async move {
@@ -3785,7 +3783,7 @@ fn handle_ep_323() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_324: Endpoint<Path<P0>, response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep324", "/ep324/:id")
+const EP_324: Endpoint<Input<P0>, response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep324", "/ep324/:id")
 ;
 fn handle_ep_324() -> Handled<G4> {
     EP_324.handle(|req| async move {
@@ -3793,7 +3791,7 @@ fn handle_ep_324() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_325: Endpoint<Query<Q0>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep325", "/ep325")
+const EP_325: Endpoint<Input<(), Q0>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep325", "/ep325")
     .annotate(OpenAPI::Summary("Endpoint 325"))
 ;
 fn handle_ep_325() -> Handled<G5> {
@@ -3804,7 +3802,7 @@ fn handle_ep_325() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_326: Endpoint<Headers<H0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep326", "/ep326")
+const EP_326: Endpoint<Input<(), (), H0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep326", "/ep326")
 ;
 fn handle_ep_326() -> Handled<G6> {
     EP_326.handle(|req| async move {
@@ -3814,7 +3812,7 @@ fn handle_ep_326() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_327: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep327", "/ep327/:id")
+const EP_327: Endpoint<Input<P0, Q1>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep327", "/ep327/:id")
 ;
 fn handle_ep_327() -> Handled<G7> {
     EP_327.handle(|req| async move {
@@ -3826,7 +3824,7 @@ fn handle_ep_327() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_328: Endpoint<(Path<P0>, Headers<H0>), response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep328", "/ep328/:id")
+const EP_328: Endpoint<Input<P0, (), H0>, response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep328", "/ep328/:id")
 ;
 fn handle_ep_328() -> Handled<G0> {
     EP_328.handle_with((State(LocalState { value: 328 }),), |req| async move {
@@ -3836,7 +3834,7 @@ fn handle_ep_328() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_329: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep329", "/ep329/:id/:slug")
+const EP_329: Endpoint<Input<P1, Q1, H1>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep329", "/ep329/:id/:slug")
     .annotate(OpenAPI::Tags(&["stress", "group1"]))
 ;
 fn handle_ep_329() -> Handled<G1> {
@@ -3848,7 +3846,7 @@ fn handle_ep_329() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep329") })))
     })
 }
-const EP_330: Endpoint<Json<J0>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep330", "/ep330")
+const EP_330: Endpoint<Input<(), (), (), Json<J0>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep330", "/ep330")
     .annotate(OpenAPI::Summary("Endpoint 330"))
 ;
 fn handle_ep_330() -> Handled<G2> {
@@ -3862,7 +3860,7 @@ fn handle_ep_330() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_331: Endpoint<(Path<P0>, Json<J1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep331", "/ep331/:id")
+const EP_331: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep331", "/ep331/:id")
 ;
 fn handle_ep_331() -> Handled<G3> {
     EP_331.handle_with((RateLimitLayer, State(LocalState { value: 331 })), |req| async move {
@@ -3874,7 +3872,7 @@ fn handle_ep_331() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_332: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::put("ep332", "/ep332/:id")
+const EP_332: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::put("ep332", "/ep332/:id")
 ;
 fn handle_ep_332() -> Handled<G4> {
     EP_332.handle_with((State(LocalState { value: 332 }),), |req| async move {
@@ -3883,7 +3881,7 @@ fn handle_ep_332() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_333: Endpoint<Form<J2>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep333", "/ep333")
+const EP_333: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep333", "/ep333")
 ;
 fn handle_ep_333() -> Handled<G5> {
     EP_333.handle_with((State(LocalState { value: 333 }),), |req| async move {
@@ -3894,7 +3892,7 @@ fn handle_ep_333() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_334: Endpoint<Text, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep334", "/ep334")
+const EP_334: Endpoint<Input<(), (), (), Text>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep334", "/ep334")
 ;
 fn handle_ep_334() -> Handled<G6> {
     EP_334.handle_with((State(LocalState { value: 334 }),), |req| async move {
@@ -3905,7 +3903,7 @@ fn handle_ep_334() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_335: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep335", "/ep335")
+const EP_335: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep335", "/ep335")
     .annotate(OpenAPI::Summary("Endpoint 335"))
 ;
 fn handle_ep_335() -> Handled<G7> {
@@ -3919,7 +3917,7 @@ fn handle_ep_335() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_336: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<R0>, (), G0> = Endpoint::get("ep336", "/ep336")
+const EP_336: Endpoint<Input<(), Q2, H0>, response::Ok<R0>, (), G0> = Endpoint::get("ep336", "/ep336")
     .annotate(OpenAPI::Tags(&["stress", "group0"]))
 ;
 fn handle_ep_336() -> Handled<G0> {
@@ -3929,7 +3927,7 @@ fn handle_ep_336() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_337: Endpoint<(Path<P1>, Json<J4>), response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::patch("ep337", "/ep337/:id/:slug")
+const EP_337: Endpoint<Input<P1, (), (), Json<J4>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::patch("ep337", "/ep337/:id/:slug")
 ;
 fn handle_ep_337() -> Handled<G1> {
     EP_337.handle(|req| async move {
@@ -3939,7 +3937,7 @@ fn handle_ep_337() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep337") })))
     })
 }
-const EP_338: Endpoint<(Headers<H0>, Json<J5>), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep338", "/ep338")
+const EP_338: Endpoint<Input<(), (), H0, Json<J5>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep338", "/ep338")
 ;
 fn handle_ep_338() -> Handled<G2> {
     EP_338.handle(|req| async move {
@@ -3951,7 +3949,7 @@ fn handle_ep_338() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_339: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep339", "/ep339")
+const EP_339: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep339", "/ep339")
 ;
 fn handle_ep_339() -> Handled<G3> {
     EP_339.handle(|req| async move {
@@ -3962,7 +3960,7 @@ fn handle_ep_339() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_340: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep340", "/ep340")
+const EP_340: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep340", "/ep340")
     .annotate(OpenAPI::Summary("Endpoint 340"))
 ;
 fn handle_ep_340() -> Handled<G4> {
@@ -3971,7 +3969,7 @@ fn handle_ep_340() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_341: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::put("ep341", "/ep341/:id")
+const EP_341: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::put("ep341", "/ep341/:id")
 ;
 fn handle_ep_341() -> Handled<G5> {
     EP_341.handle(|req| async move {
@@ -3981,7 +3979,7 @@ fn handle_ep_341() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_342: Endpoint<(), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep342", "/ep342")
+const EP_342: Endpoint<Input, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep342", "/ep342")
 ;
 fn handle_ep_342() -> Handled<G6> {
     EP_342.handle(|req| async move {
@@ -3990,7 +3988,7 @@ fn handle_ep_342() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_343: Endpoint<Path<P0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep343", "/ep343/:id")
+const EP_343: Endpoint<Input<P0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep343", "/ep343/:id")
     .annotate(OpenAPI::Tags(&["stress", "group7"]))
 ;
 fn handle_ep_343() -> Handled<G7> {
@@ -4003,7 +4001,7 @@ fn handle_ep_343() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_344: Endpoint<Query<Q0>, response::Ok<R2>, (), G0> = Endpoint::get("ep344", "/ep344")
+const EP_344: Endpoint<Input<(), Q0>, response::Ok<R2>, (), G0> = Endpoint::get("ep344", "/ep344")
 ;
 fn handle_ep_344() -> Handled<G0> {
     EP_344.handle(|req| async move {
@@ -4012,7 +4010,7 @@ fn handle_ep_344() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_345: Endpoint<Headers<H0>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep345", "/ep345")
+const EP_345: Endpoint<Input<(), (), H0>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep345", "/ep345")
     .annotate(OpenAPI::Summary("Endpoint 345"))
 ;
 fn handle_ep_345() -> Handled<G1> {
@@ -4023,7 +4021,7 @@ fn handle_ep_345() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep345") })))
     })
 }
-const EP_346: Endpoint<(Path<P0>, Query<Q1>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep346", "/ep346/:id")
+const EP_346: Endpoint<Input<P0, Q1>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep346", "/ep346/:id")
 ;
 fn handle_ep_346() -> Handled<G2> {
     EP_346.handle(|req| async move {
@@ -4035,7 +4033,7 @@ fn handle_ep_346() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_347: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep347", "/ep347/:id")
+const EP_347: Endpoint<Input<P0, (), H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep347", "/ep347/:id")
 ;
 fn handle_ep_347() -> Handled<G3> {
     EP_347.handle(|req| async move {
@@ -4046,7 +4044,7 @@ fn handle_ep_347() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_348: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep348", "/ep348/:id/:slug")
+const EP_348: Endpoint<Input<P1, Q1, H1>, response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep348", "/ep348/:id/:slug")
 ;
 fn handle_ep_348() -> Handled<G4> {
     EP_348.handle(|req| async move {
@@ -4054,7 +4052,7 @@ fn handle_ep_348() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_349: Endpoint<Json<J0>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::post("ep349", "/ep349")
+const EP_349: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::post("ep349", "/ep349")
 ;
 fn handle_ep_349() -> Handled<G5> {
     EP_349.handle(|req| async move {
@@ -4064,7 +4062,7 @@ fn handle_ep_349() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_350: Endpoint<(Path<P0>, Json<J1>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep350", "/ep350/:id")
+const EP_350: Endpoint<Input<P0, (), (), Json<J1>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep350", "/ep350/:id")
     .annotate(OpenAPI::Summary("Endpoint 350"))
     .annotate(OpenAPI::Tags(&["stress", "group6"]))
 ;
@@ -4076,7 +4074,7 @@ fn handle_ep_350() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_351: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep351", "/ep351/:id")
+const EP_351: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep351", "/ep351/:id")
 ;
 fn handle_ep_351() -> Handled<G7> {
     EP_351.handle(|req| async move {
@@ -4088,7 +4086,7 @@ fn handle_ep_351() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_352: Endpoint<Form<J2>, response::Ok<R4>, (), G0> = Endpoint::post("ep352", "/ep352")
+const EP_352: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<R4>, (), G0> = Endpoint::post("ep352", "/ep352")
 ;
 fn handle_ep_352() -> Handled<G0> {
     EP_352.handle(|req| async move {
@@ -4097,7 +4095,7 @@ fn handle_ep_352() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_353: Endpoint<Text, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep353", "/ep353")
+const EP_353: Endpoint<Input<(), (), (), Text>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep353", "/ep353")
 ;
 fn handle_ep_353() -> Handled<G1> {
     EP_353.handle(|req| async move {
@@ -4107,7 +4105,7 @@ fn handle_ep_353() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep353") })))
     })
 }
-const EP_354: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep354", "/ep354")
+const EP_354: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep354", "/ep354")
 ;
 fn handle_ep_354() -> Handled<G2> {
     EP_354.handle(|req| async move {
@@ -4119,7 +4117,7 @@ fn handle_ep_354() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_355: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep355", "/ep355")
+const EP_355: Endpoint<Input<(), Q2, H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep355", "/ep355")
     .annotate(OpenAPI::Summary("Endpoint 355"))
 ;
 fn handle_ep_355() -> Handled<G3> {
@@ -4131,7 +4129,7 @@ fn handle_ep_355() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_356: Endpoint<(Path<P1>, Json<J4>), response::Ok<Form<R2>>, (), G4> = Endpoint::patch("ep356", "/ep356/:id/:slug")
+const EP_356: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<Form<R2>>, (), G4> = Endpoint::patch("ep356", "/ep356/:id/:slug")
 ;
 fn handle_ep_356() -> Handled<G4> {
     EP_356.handle(|req| async move {
@@ -4139,7 +4137,7 @@ fn handle_ep_356() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_357: Endpoint<(Headers<H0>, Json<J5>), response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep357", "/ep357")
+const EP_357: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep357", "/ep357")
     .annotate(OpenAPI::Tags(&["stress", "group5"]))
 ;
 fn handle_ep_357() -> Handled<G5> {
@@ -4150,7 +4148,7 @@ fn handle_ep_357() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_358: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep358", "/ep358")
+const EP_358: Endpoint<Input<(), Q3, H1, Json<J1>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep358", "/ep358")
 ;
 fn handle_ep_358() -> Handled<G6> {
     EP_358.handle(|req| async move {
@@ -4160,7 +4158,7 @@ fn handle_ep_358() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_359: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep359", "/ep359")
+const EP_359: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep359", "/ep359")
 ;
 fn handle_ep_359() -> Handled<G7> {
     EP_359.handle(|req| async move {
@@ -4172,7 +4170,7 @@ fn handle_ep_359() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_360: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::put("ep360", "/ep360/:id")
+const EP_360: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::put("ep360", "/ep360/:id")
     .annotate(OpenAPI::Summary("Endpoint 360"))
 ;
 fn handle_ep_360() -> Handled<G0> {
@@ -4183,7 +4181,7 @@ fn handle_ep_360() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_361: Endpoint<(), response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep361", "/ep361")
+const EP_361: Endpoint<Input, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep361", "/ep361")
 ;
 fn handle_ep_361() -> Handled<G1> {
     EP_361.handle_with((State(LocalState { value: 361 }),), |req| async move {
@@ -4193,7 +4191,7 @@ fn handle_ep_361() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep361") })))
     })
 }
-const EP_362: Endpoint<Path<P0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep362", "/ep362/:id")
+const EP_362: Endpoint<Input<P0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep362", "/ep362/:id")
 ;
 fn handle_ep_362() -> Handled<G2> {
     EP_362.handle_with((RateLimitLayer, State(LocalState { value: 362 })), |req| async move {
@@ -4206,7 +4204,7 @@ fn handle_ep_362() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_363: Endpoint<Query<Q0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep363", "/ep363")
+const EP_363: Endpoint<Input<(), Q0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep363", "/ep363")
 ;
 fn handle_ep_363() -> Handled<G3> {
     EP_363.handle_with((RateLimitLayer, State(LocalState { value: 363 })), |req| async move {
@@ -4218,7 +4216,7 @@ fn handle_ep_363() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_364: Endpoint<Headers<H0>, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep364", "/ep364")
+const EP_364: Endpoint<Input<(), (), H0>, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep364", "/ep364")
     .annotate(OpenAPI::Tags(&["stress", "group4"]))
 ;
 fn handle_ep_364() -> Handled<G4> {
@@ -4228,7 +4226,7 @@ fn handle_ep_364() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_365: Endpoint<(Path<P0>, Query<Q1>), response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep365", "/ep365/:id")
+const EP_365: Endpoint<Input<P0, Q1>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep365", "/ep365/:id")
     .annotate(OpenAPI::Summary("Endpoint 365"))
 ;
 fn handle_ep_365() -> Handled<G5> {
@@ -4240,7 +4238,7 @@ fn handle_ep_365() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_366: Endpoint<(Path<P0>, Headers<H0>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep366", "/ep366/:id")
+const EP_366: Endpoint<Input<P0, (), H0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep366", "/ep366/:id")
 ;
 fn handle_ep_366() -> Handled<G6> {
     EP_366.handle_with((State(LocalState { value: 366 }),), |req| async move {
@@ -4251,7 +4249,7 @@ fn handle_ep_366() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_367: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep367", "/ep367/:id/:slug")
+const EP_367: Endpoint<Input<P1, Q1, H1>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep367", "/ep367/:id/:slug")
 ;
 fn handle_ep_367() -> Handled<G7> {
     EP_367.handle_with((RateLimitLayer, State(LocalState { value: 367 })), |req| async move {
@@ -4264,7 +4262,7 @@ fn handle_ep_367() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_368: Endpoint<Json<J0>, response::Ok<R2>, (), G0> = Endpoint::post("ep368", "/ep368")
+const EP_368: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<R2>, (), G0> = Endpoint::post("ep368", "/ep368")
 ;
 fn handle_ep_368() -> Handled<G0> {
     EP_368.handle(|req| async move {
@@ -4273,7 +4271,7 @@ fn handle_ep_368() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_369: Endpoint<(Path<P0>, Json<J1>), response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep369", "/ep369/:id")
+const EP_369: Endpoint<Input<P0, (), (), Json<J1>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep369", "/ep369/:id")
 ;
 fn handle_ep_369() -> Handled<G1> {
     EP_369.handle(|req| async move {
@@ -4283,7 +4281,7 @@ fn handle_ep_369() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep369") })))
     })
 }
-const EP_370: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep370", "/ep370/:id")
+const EP_370: Endpoint<Input<P0, Q1, H1, Json<J2>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep370", "/ep370/:id")
     .annotate(OpenAPI::Summary("Endpoint 370"))
 ;
 fn handle_ep_370() -> Handled<G2> {
@@ -4296,7 +4294,7 @@ fn handle_ep_370() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_371: Endpoint<Form<J2>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep371", "/ep371")
+const EP_371: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep371", "/ep371")
     .annotate(OpenAPI::Tags(&["stress", "group3"]))
 ;
 fn handle_ep_371() -> Handled<G3> {
@@ -4308,7 +4306,7 @@ fn handle_ep_371() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_372: Endpoint<Text, response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep372", "/ep372")
+const EP_372: Endpoint<Input<(), (), (), Text>, response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep372", "/ep372")
 ;
 fn handle_ep_372() -> Handled<G4> {
     EP_372.handle(|req| async move {
@@ -4316,7 +4314,7 @@ fn handle_ep_372() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_373: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::post("ep373", "/ep373")
+const EP_373: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::post("ep373", "/ep373")
 ;
 fn handle_ep_373() -> Handled<G5> {
     EP_373.handle(|req| async move {
@@ -4326,7 +4324,7 @@ fn handle_ep_373() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_374: Endpoint<(Query<Q2>, Headers<H0>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep374", "/ep374")
+const EP_374: Endpoint<Input<(), Q2, H0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep374", "/ep374")
 ;
 fn handle_ep_374() -> Handled<G6> {
     EP_374.handle(|req| async move {
@@ -4336,7 +4334,7 @@ fn handle_ep_374() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_375: Endpoint<(Path<P1>, Json<J4>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::patch("ep375", "/ep375/:id/:slug")
+const EP_375: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::patch("ep375", "/ep375/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 375"))
 ;
 fn handle_ep_375() -> Handled<G7> {
@@ -4349,7 +4347,7 @@ fn handle_ep_375() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_376: Endpoint<(Headers<H0>, Json<J5>), response::Ok<R4>, (), G0> = Endpoint::post("ep376", "/ep376")
+const EP_376: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<R4>, (), G0> = Endpoint::post("ep376", "/ep376")
 ;
 fn handle_ep_376() -> Handled<G0> {
     EP_376.handle(|req| async move {
@@ -4358,7 +4356,7 @@ fn handle_ep_376() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_377: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep377", "/ep377")
+const EP_377: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep377", "/ep377")
 ;
 fn handle_ep_377() -> Handled<G1> {
     EP_377.handle(|req| async move {
@@ -4368,7 +4366,7 @@ fn handle_ep_377() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep377") })))
     })
 }
-const EP_378: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep378", "/ep378")
+const EP_378: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep378", "/ep378")
     .annotate(OpenAPI::Tags(&["stress", "group2"]))
 ;
 fn handle_ep_378() -> Handled<G2> {
@@ -4381,7 +4379,7 @@ fn handle_ep_378() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_379: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep379", "/ep379/:id")
+const EP_379: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep379", "/ep379/:id")
 ;
 fn handle_ep_379() -> Handled<G3> {
     EP_379.handle(|req| async move {
@@ -4392,7 +4390,7 @@ fn handle_ep_379() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_380: Endpoint<(), response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep380", "/ep380")
+const EP_380: Endpoint<Input, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep380", "/ep380")
     .annotate(OpenAPI::Summary("Endpoint 380"))
 ;
 fn handle_ep_380() -> Handled<G4> {
@@ -4401,7 +4399,7 @@ fn handle_ep_380() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_381: Endpoint<Path<P0>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep381", "/ep381/:id")
+const EP_381: Endpoint<Input<P0>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep381", "/ep381/:id")
 ;
 fn handle_ep_381() -> Handled<G5> {
     EP_381.handle(|req| async move {
@@ -4411,7 +4409,7 @@ fn handle_ep_381() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_382: Endpoint<Query<Q0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep382", "/ep382")
+const EP_382: Endpoint<Input<(), Q0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep382", "/ep382")
 ;
 fn handle_ep_382() -> Handled<G6> {
     EP_382.handle(|req| async move {
@@ -4421,7 +4419,7 @@ fn handle_ep_382() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_383: Endpoint<Headers<H0>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep383", "/ep383")
+const EP_383: Endpoint<Input<(), (), H0>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep383", "/ep383")
 ;
 fn handle_ep_383() -> Handled<G7> {
     EP_383.handle(|req| async move {
@@ -4433,7 +4431,7 @@ fn handle_ep_383() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_384: Endpoint<(Path<P0>, Query<Q1>), response::Ok<R0>, (), G0> = Endpoint::get("ep384", "/ep384/:id")
+const EP_384: Endpoint<Input<P0, Q1>, response::Ok<R0>, (), G0> = Endpoint::get("ep384", "/ep384/:id")
 ;
 fn handle_ep_384() -> Handled<G0> {
     EP_384.handle(|req| async move {
@@ -4442,7 +4440,7 @@ fn handle_ep_384() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_385: Endpoint<(Path<P0>, Headers<H0>), response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep385", "/ep385/:id")
+const EP_385: Endpoint<Input<P0, (), H0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep385", "/ep385/:id")
     .annotate(OpenAPI::Summary("Endpoint 385"))
     .annotate(OpenAPI::Tags(&["stress", "group1"]))
 ;
@@ -4454,7 +4452,7 @@ fn handle_ep_385() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep385") })))
     })
 }
-const EP_386: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep386", "/ep386/:id/:slug")
+const EP_386: Endpoint<Input<P1, Q1, H1>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep386", "/ep386/:id/:slug")
 ;
 fn handle_ep_386() -> Handled<G2> {
     EP_386.handle(|req| async move {
@@ -4466,7 +4464,7 @@ fn handle_ep_386() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_387: Endpoint<Json<J0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep387", "/ep387")
+const EP_387: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep387", "/ep387")
 ;
 fn handle_ep_387() -> Handled<G3> {
     EP_387.handle(|req| async move {
@@ -4477,7 +4475,7 @@ fn handle_ep_387() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_388: Endpoint<(Path<P0>, Json<J1>), response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep388", "/ep388/:id")
+const EP_388: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep388", "/ep388/:id")
 ;
 fn handle_ep_388() -> Handled<G4> {
     EP_388.handle(|req| async move {
@@ -4485,7 +4483,7 @@ fn handle_ep_388() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_389: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::put("ep389", "/ep389/:id")
+const EP_389: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::put("ep389", "/ep389/:id")
 ;
 fn handle_ep_389() -> Handled<G5> {
     EP_389.handle(|req| async move {
@@ -4495,7 +4493,7 @@ fn handle_ep_389() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_390: Endpoint<Form<J2>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep390", "/ep390")
+const EP_390: Endpoint<Input<(), (), (), Form<J2>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep390", "/ep390")
     .annotate(OpenAPI::Summary("Endpoint 390"))
 ;
 fn handle_ep_390() -> Handled<G6> {
@@ -4506,7 +4504,7 @@ fn handle_ep_390() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_391: Endpoint<Text, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep391", "/ep391")
+const EP_391: Endpoint<Input<(), (), (), Text>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep391", "/ep391")
 ;
 fn handle_ep_391() -> Handled<G7> {
     EP_391.handle(|req| async move {
@@ -4518,7 +4516,7 @@ fn handle_ep_391() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_392: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep392", "/ep392")
+const EP_392: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep392", "/ep392")
     .annotate(OpenAPI::Tags(&["stress", "group0"]))
 ;
 fn handle_ep_392() -> Handled<G0> {
@@ -4529,7 +4527,7 @@ fn handle_ep_392() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_393: Endpoint<(Query<Q2>, Headers<H0>), response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep393", "/ep393")
+const EP_393: Endpoint<Input<(), Q2, H0>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep393", "/ep393")
 ;
 fn handle_ep_393() -> Handled<G1> {
     EP_393.handle_with((State(LocalState { value: 393 }),), |req| async move {
@@ -4540,7 +4538,7 @@ fn handle_ep_393() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep393") })))
     })
 }
-const EP_394: Endpoint<(Path<P1>, Json<J4>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::patch("ep394", "/ep394/:id/:slug")
+const EP_394: Endpoint<Input<P1, (), (), Json<J4>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::patch("ep394", "/ep394/:id/:slug")
 ;
 fn handle_ep_394() -> Handled<G2> {
     EP_394.handle_with((RateLimitLayer, State(LocalState { value: 394 })), |req| async move {
@@ -4553,7 +4551,7 @@ fn handle_ep_394() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_395: Endpoint<(Headers<H0>, Json<J5>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep395", "/ep395")
+const EP_395: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep395", "/ep395")
     .annotate(OpenAPI::Summary("Endpoint 395"))
 ;
 fn handle_ep_395() -> Handled<G3> {
@@ -4566,7 +4564,7 @@ fn handle_ep_395() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_396: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::put("ep396", "/ep396")
+const EP_396: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::put("ep396", "/ep396")
 ;
 fn handle_ep_396() -> Handled<G4> {
     EP_396.handle_with((State(LocalState { value: 396 }),), |req| async move {
@@ -4575,7 +4573,7 @@ fn handle_ep_396() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_397: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep397", "/ep397")
+const EP_397: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep397", "/ep397")
 ;
 fn handle_ep_397() -> Handled<G5> {
     EP_397.handle_with((State(LocalState { value: 397 }),), |req| async move {
@@ -4586,7 +4584,7 @@ fn handle_ep_397() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_398: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::put("ep398", "/ep398/:id")
+const EP_398: Endpoint<Input<P0, (), H1, Json<J3>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::put("ep398", "/ep398/:id")
 ;
 fn handle_ep_398() -> Handled<G6> {
     EP_398.handle_with((State(LocalState { value: 398 }),), |req| async move {
@@ -4597,7 +4595,7 @@ fn handle_ep_398() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_399: Endpoint<(), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep399", "/ep399")
+const EP_399: Endpoint<Input, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep399", "/ep399")
     .annotate(OpenAPI::Tags(&["stress", "group7"]))
 ;
 fn handle_ep_399() -> Handled<G7> {
@@ -4610,7 +4608,7 @@ fn handle_ep_399() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_400: Endpoint<Path<P0>, response::Ok<R4>, (), G0> = Endpoint::get("ep400", "/ep400/:id")
+const EP_400: Endpoint<Input<P0>, response::Ok<R4>, (), G0> = Endpoint::get("ep400", "/ep400/:id")
     .annotate(OpenAPI::Summary("Endpoint 400"))
 ;
 fn handle_ep_400() -> Handled<G0> {
@@ -4620,7 +4618,7 @@ fn handle_ep_400() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_401: Endpoint<Query<Q0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep401", "/ep401")
+const EP_401: Endpoint<Input<(), Q0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep401", "/ep401")
 ;
 fn handle_ep_401() -> Handled<G1> {
     EP_401.handle(|req| async move {
@@ -4630,7 +4628,7 @@ fn handle_ep_401() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep401") })))
     })
 }
-const EP_402: Endpoint<Headers<H0>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep402", "/ep402")
+const EP_402: Endpoint<Input<(), (), H0>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep402", "/ep402")
 ;
 fn handle_ep_402() -> Handled<G2> {
     EP_402.handle(|req| async move {
@@ -4642,7 +4640,7 @@ fn handle_ep_402() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_403: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep403", "/ep403/:id")
+const EP_403: Endpoint<Input<P0, Q1>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep403", "/ep403/:id")
 ;
 fn handle_ep_403() -> Handled<G3> {
     EP_403.handle(|req| async move {
@@ -4653,7 +4651,7 @@ fn handle_ep_403() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_404: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep404", "/ep404/:id")
+const EP_404: Endpoint<Input<P0, (), H0>, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep404", "/ep404/:id")
 ;
 fn handle_ep_404() -> Handled<G4> {
     EP_404.handle(|req| async move {
@@ -4661,7 +4659,7 @@ fn handle_ep_404() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_405: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep405", "/ep405/:id/:slug")
+const EP_405: Endpoint<Input<P1, Q1, H1>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep405", "/ep405/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 405"))
 ;
 fn handle_ep_405() -> Handled<G5> {
@@ -4672,7 +4670,7 @@ fn handle_ep_405() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_406: Endpoint<Json<J0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep406", "/ep406")
+const EP_406: Endpoint<Input<(), (), (), Json<J0>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep406", "/ep406")
     .annotate(OpenAPI::Tags(&["stress", "group6"]))
 ;
 fn handle_ep_406() -> Handled<G6> {
@@ -4683,7 +4681,7 @@ fn handle_ep_406() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_407: Endpoint<(Path<P0>, Json<J1>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep407", "/ep407/:id")
+const EP_407: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep407", "/ep407/:id")
 ;
 fn handle_ep_407() -> Handled<G7> {
     EP_407.handle(|req| async move {
@@ -4695,7 +4693,7 @@ fn handle_ep_407() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_408: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<R0>, (), G0> = Endpoint::put("ep408", "/ep408/:id")
+const EP_408: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<R0>, (), G0> = Endpoint::put("ep408", "/ep408/:id")
 ;
 fn handle_ep_408() -> Handled<G0> {
     EP_408.handle(|req| async move {
@@ -4704,7 +4702,7 @@ fn handle_ep_408() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_409: Endpoint<Form<J2>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep409", "/ep409")
+const EP_409: Endpoint<Input<(), (), (), Form<J2>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep409", "/ep409")
 ;
 fn handle_ep_409() -> Handled<G1> {
     EP_409.handle(|req| async move {
@@ -4714,7 +4712,7 @@ fn handle_ep_409() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep409") })))
     })
 }
-const EP_410: Endpoint<Text, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep410", "/ep410")
+const EP_410: Endpoint<Input<(), (), (), Text>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep410", "/ep410")
     .annotate(OpenAPI::Summary("Endpoint 410"))
 ;
 fn handle_ep_410() -> Handled<G2> {
@@ -4727,7 +4725,7 @@ fn handle_ep_410() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_411: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep411", "/ep411")
+const EP_411: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep411", "/ep411")
 ;
 fn handle_ep_411() -> Handled<G3> {
     EP_411.handle(|req| async move {
@@ -4738,7 +4736,7 @@ fn handle_ep_411() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_412: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Form<R4>>, (), G4> = Endpoint::get("ep412", "/ep412")
+const EP_412: Endpoint<Input<(), Q2, H0>, response::Ok<Form<R4>>, (), G4> = Endpoint::get("ep412", "/ep412")
 ;
 fn handle_ep_412() -> Handled<G4> {
     EP_412.handle(|req| async move {
@@ -4746,7 +4744,7 @@ fn handle_ep_412() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_413: Endpoint<(Path<P1>, Json<J4>), response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::patch("ep413", "/ep413/:id/:slug")
+const EP_413: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::patch("ep413", "/ep413/:id/:slug")
     .annotate(OpenAPI::Tags(&["stress", "group5"]))
 ;
 fn handle_ep_413() -> Handled<G5> {
@@ -4757,7 +4755,7 @@ fn handle_ep_413() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_414: Endpoint<(Headers<H0>, Json<J5>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep414", "/ep414")
+const EP_414: Endpoint<Input<(), (), H0, Json<J5>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep414", "/ep414")
 ;
 fn handle_ep_414() -> Handled<G6> {
     EP_414.handle(|req| async move {
@@ -4767,7 +4765,7 @@ fn handle_ep_414() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_415: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep415", "/ep415")
+const EP_415: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep415", "/ep415")
     .annotate(OpenAPI::Summary("Endpoint 415"))
 ;
 fn handle_ep_415() -> Handled<G7> {
@@ -4780,7 +4778,7 @@ fn handle_ep_415() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_416: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<R2>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep416", "/ep416")
+const EP_416: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<R2>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep416", "/ep416")
 ;
 fn handle_ep_416() -> Handled<G0> {
     EP_416.handle_with((State(LocalState { value: 416 }), State(LocalExtra { marker: 416 })), |req| async move {
@@ -4791,7 +4789,7 @@ fn handle_ep_416() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_417: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep417", "/ep417/:id")
+const EP_417: Endpoint<Input<P0, (), H1, Json<J3>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep417", "/ep417/:id")
 ;
 fn handle_ep_417() -> Handled<G1> {
     EP_417.handle_with((State(LocalState { value: 417 }), State(LocalExtra { marker: 417 })), |req| async move {
@@ -4803,7 +4801,7 @@ fn handle_ep_417() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep417") })))
     })
 }
-const EP_418: Endpoint<(), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep418", "/ep418")
+const EP_418: Endpoint<Input, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep418", "/ep418")
 ;
 fn handle_ep_418() -> Handled<G2> {
     EP_418.handle_with((State(LocalState { value: 418 }), State(LocalExtra { marker: 418 })), |req| async move {
@@ -4816,7 +4814,7 @@ fn handle_ep_418() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_419: Endpoint<Path<P0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep419", "/ep419/:id")
+const EP_419: Endpoint<Input<P0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep419", "/ep419/:id")
 ;
 fn handle_ep_419() -> Handled<G3> {
     EP_419.handle_with((State(LocalState { value: 419 }), State(LocalExtra { marker: 419 })), |req| async move {
@@ -4829,7 +4827,7 @@ fn handle_ep_419() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_420: Endpoint<Query<Q0>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep420", "/ep420")
+const EP_420: Endpoint<Input<(), Q0>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep420", "/ep420")
     .annotate(OpenAPI::Summary("Endpoint 420"))
     .annotate(OpenAPI::Tags(&["stress", "group4"]))
 ;
@@ -4841,7 +4839,7 @@ fn handle_ep_420() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_421: Endpoint<Headers<H0>, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep421", "/ep421")
+const EP_421: Endpoint<Input<(), (), H0>, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep421", "/ep421")
 ;
 fn handle_ep_421() -> Handled<G5> {
     EP_421.handle_with((State(LocalState { value: 421 }), State(LocalExtra { marker: 421 })), |req| async move {
@@ -4853,7 +4851,7 @@ fn handle_ep_421() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_422: Endpoint<(Path<P0>, Query<Q1>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep422", "/ep422/:id")
+const EP_422: Endpoint<Input<P0, Q1>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep422", "/ep422/:id")
 ;
 fn handle_ep_422() -> Handled<G6> {
     EP_422.handle_with((State(LocalState { value: 422 }), State(LocalExtra { marker: 422 })), |req| async move {
@@ -4865,7 +4863,7 @@ fn handle_ep_422() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_423: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep423", "/ep423/:id")
+const EP_423: Endpoint<Input<P0, (), H0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep423", "/ep423/:id")
 ;
 fn handle_ep_423() -> Handled<G7> {
     EP_423.handle_with((State(LocalState { value: 423 }), State(LocalExtra { marker: 423 })), |req| async move {
@@ -4879,7 +4877,7 @@ fn handle_ep_423() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_424: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep424", "/ep424/:id/:slug")
+const EP_424: Endpoint<Input<P1, Q1, H1>, response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep424", "/ep424/:id/:slug")
 ;
 fn handle_ep_424() -> Handled<G0> {
     EP_424.handle_with((State(LocalState { value: 424 }),), |req| async move {
@@ -4889,7 +4887,7 @@ fn handle_ep_424() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_425: Endpoint<Json<J0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep425", "/ep425")
+const EP_425: Endpoint<Input<(), (), (), Json<J0>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep425", "/ep425")
     .annotate(OpenAPI::Summary("Endpoint 425"))
 ;
 fn handle_ep_425() -> Handled<G1> {
@@ -4901,7 +4899,7 @@ fn handle_ep_425() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep425") })))
     })
 }
-const EP_426: Endpoint<(Path<P0>, Json<J1>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep426", "/ep426/:id")
+const EP_426: Endpoint<Input<P0, (), (), Json<J1>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep426", "/ep426/:id")
 ;
 fn handle_ep_426() -> Handled<G2> {
     EP_426.handle_with((RateLimitLayer, State(LocalState { value: 426 })), |req| async move {
@@ -4914,7 +4912,7 @@ fn handle_ep_426() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_427: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep427", "/ep427/:id")
+const EP_427: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep427", "/ep427/:id")
     .annotate(OpenAPI::Tags(&["stress", "group3"]))
 ;
 fn handle_ep_427() -> Handled<G3> {
@@ -4927,7 +4925,7 @@ fn handle_ep_427() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_428: Endpoint<Form<J2>, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep428", "/ep428")
+const EP_428: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep428", "/ep428")
 ;
 fn handle_ep_428() -> Handled<G4> {
     EP_428.handle_with((State(LocalState { value: 428 }),), |req| async move {
@@ -4936,7 +4934,7 @@ fn handle_ep_428() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_429: Endpoint<Text, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep429", "/ep429")
+const EP_429: Endpoint<Input<(), (), (), Text>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep429", "/ep429")
 ;
 fn handle_ep_429() -> Handled<G5> {
     EP_429.handle_with((State(LocalState { value: 429 }),), |req| async move {
@@ -4947,7 +4945,7 @@ fn handle_ep_429() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_430: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep430", "/ep430")
+const EP_430: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep430", "/ep430")
     .annotate(OpenAPI::Summary("Endpoint 430"))
 ;
 fn handle_ep_430() -> Handled<G6> {
@@ -4959,7 +4957,7 @@ fn handle_ep_430() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_431: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep431", "/ep431")
+const EP_431: Endpoint<Input<(), Q2, H0>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep431", "/ep431")
 ;
 fn handle_ep_431() -> Handled<G7> {
     EP_431.handle_with((RateLimitLayer, State(LocalState { value: 431 })), |req| async move {
@@ -4972,7 +4970,7 @@ fn handle_ep_431() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_432: Endpoint<(Path<P1>, Json<J4>), response::Ok<R0>, (), G0> = Endpoint::patch("ep432", "/ep432/:id/:slug")
+const EP_432: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<R0>, (), G0> = Endpoint::patch("ep432", "/ep432/:id/:slug")
 ;
 fn handle_ep_432() -> Handled<G0> {
     EP_432.handle(|req| async move {
@@ -4981,7 +4979,7 @@ fn handle_ep_432() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_433: Endpoint<(Headers<H0>, Json<J5>), response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep433", "/ep433")
+const EP_433: Endpoint<Input<(), (), H0, Json<J5>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep433", "/ep433")
 ;
 fn handle_ep_433() -> Handled<G1> {
     EP_433.handle(|req| async move {
@@ -4991,7 +4989,7 @@ fn handle_ep_433() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep433") })))
     })
 }
-const EP_434: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep434", "/ep434")
+const EP_434: Endpoint<Input<(), Q3, H1, Json<J1>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::put("ep434", "/ep434")
     .annotate(OpenAPI::Tags(&["stress", "group2"]))
 ;
 fn handle_ep_434() -> Handled<G2> {
@@ -5004,7 +5002,7 @@ fn handle_ep_434() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_435: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep435", "/ep435")
+const EP_435: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep435", "/ep435")
     .annotate(OpenAPI::Summary("Endpoint 435"))
 ;
 fn handle_ep_435() -> Handled<G3> {
@@ -5016,7 +5014,7 @@ fn handle_ep_435() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_436: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<Form<R4>>, (), G4> = Endpoint::put("ep436", "/ep436/:id")
+const EP_436: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<Form<R4>>, (), G4> = Endpoint::put("ep436", "/ep436/:id")
 ;
 fn handle_ep_436() -> Handled<G4> {
     EP_436.handle(|req| async move {
@@ -5024,7 +5022,7 @@ fn handle_ep_436() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_437: Endpoint<(), response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::get("ep437", "/ep437")
+const EP_437: Endpoint<Input, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::get("ep437", "/ep437")
 ;
 fn handle_ep_437() -> Handled<G5> {
     EP_437.handle(|req| async move {
@@ -5033,7 +5031,7 @@ fn handle_ep_437() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_438: Endpoint<Path<P0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep438", "/ep438/:id")
+const EP_438: Endpoint<Input<P0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep438", "/ep438/:id")
 ;
 fn handle_ep_438() -> Handled<G6> {
     EP_438.handle(|req| async move {
@@ -5043,7 +5041,7 @@ fn handle_ep_438() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_439: Endpoint<Query<Q0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep439", "/ep439")
+const EP_439: Endpoint<Input<(), Q0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep439", "/ep439")
 ;
 fn handle_ep_439() -> Handled<G7> {
     EP_439.handle(|req| async move {
@@ -5055,7 +5053,7 @@ fn handle_ep_439() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_440: Endpoint<Headers<H0>, response::Ok<R2>, (), G0> = Endpoint::get("ep440", "/ep440")
+const EP_440: Endpoint<Input<(), (), H0>, response::Ok<R2>, (), G0> = Endpoint::get("ep440", "/ep440")
     .annotate(OpenAPI::Summary("Endpoint 440"))
 ;
 fn handle_ep_440() -> Handled<G0> {
@@ -5065,7 +5063,7 @@ fn handle_ep_440() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_441: Endpoint<(Path<P0>, Query<Q1>), response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep441", "/ep441/:id")
+const EP_441: Endpoint<Input<P0, Q1>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep441", "/ep441/:id")
     .annotate(OpenAPI::Tags(&["stress", "group1"]))
 ;
 fn handle_ep_441() -> Handled<G1> {
@@ -5076,7 +5074,7 @@ fn handle_ep_441() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep441") })))
     })
 }
-const EP_442: Endpoint<(Path<P0>, Headers<H0>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep442", "/ep442/:id")
+const EP_442: Endpoint<Input<P0, (), H0>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep442", "/ep442/:id")
 ;
 fn handle_ep_442() -> Handled<G2> {
     EP_442.handle(|req| async move {
@@ -5088,7 +5086,7 @@ fn handle_ep_442() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_443: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep443", "/ep443/:id/:slug")
+const EP_443: Endpoint<Input<P1, Q1, H1>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep443", "/ep443/:id/:slug")
 ;
 fn handle_ep_443() -> Handled<G3> {
     EP_443.handle(|req| async move {
@@ -5099,7 +5097,7 @@ fn handle_ep_443() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_444: Endpoint<Json<J0>, response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep444", "/ep444")
+const EP_444: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep444", "/ep444")
 ;
 fn handle_ep_444() -> Handled<G4> {
     EP_444.handle(|req| async move {
@@ -5107,7 +5105,7 @@ fn handle_ep_444() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_445: Endpoint<(Path<P0>, Json<J1>), response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::post("ep445", "/ep445/:id")
+const EP_445: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::post("ep445", "/ep445/:id")
     .annotate(OpenAPI::Summary("Endpoint 445"))
 ;
 fn handle_ep_445() -> Handled<G5> {
@@ -5118,7 +5116,7 @@ fn handle_ep_445() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_446: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep446", "/ep446/:id")
+const EP_446: Endpoint<Input<P0, Q1, H1, Json<J2>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep446", "/ep446/:id")
 ;
 fn handle_ep_446() -> Handled<G6> {
     EP_446.handle(|req| async move {
@@ -5128,7 +5126,7 @@ fn handle_ep_446() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_447: Endpoint<Form<J2>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep447", "/ep447")
+const EP_447: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep447", "/ep447")
 ;
 fn handle_ep_447() -> Handled<G7> {
     EP_447.handle(|req| async move {
@@ -5140,7 +5138,7 @@ fn handle_ep_447() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_448: Endpoint<Text, response::Ok<R4>, (), G0> = Endpoint::post("ep448", "/ep448")
+const EP_448: Endpoint<Input<(), (), (), Text>, response::Ok<R4>, (), G0> = Endpoint::post("ep448", "/ep448")
     .annotate(OpenAPI::Tags(&["stress", "group0"]))
 ;
 fn handle_ep_448() -> Handled<G0> {
@@ -5150,7 +5148,7 @@ fn handle_ep_448() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_449: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep449", "/ep449")
+const EP_449: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep449", "/ep449")
 ;
 fn handle_ep_449() -> Handled<G1> {
     EP_449.handle(|req| async move {
@@ -5160,7 +5158,7 @@ fn handle_ep_449() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep449") })))
     })
 }
-const EP_450: Endpoint<(Query<Q2>, Headers<H0>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep450", "/ep450")
+const EP_450: Endpoint<Input<(), Q2, H0>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep450", "/ep450")
     .annotate(OpenAPI::Summary("Endpoint 450"))
 ;
 fn handle_ep_450() -> Handled<G2> {
@@ -5173,7 +5171,7 @@ fn handle_ep_450() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_451: Endpoint<(Path<P1>, Json<J4>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::patch("ep451", "/ep451/:id/:slug")
+const EP_451: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::patch("ep451", "/ep451/:id/:slug")
 ;
 fn handle_ep_451() -> Handled<G3> {
     EP_451.handle(|req| async move {
@@ -5184,7 +5182,7 @@ fn handle_ep_451() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_452: Endpoint<(Headers<H0>, Json<J5>), response::Ok<Form<R2>>, (), G4> = Endpoint::post("ep452", "/ep452")
+const EP_452: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<Form<R2>>, (), G4> = Endpoint::post("ep452", "/ep452")
 ;
 fn handle_ep_452() -> Handled<G4> {
     EP_452.handle(|req| async move {
@@ -5192,7 +5190,7 @@ fn handle_ep_452() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_453: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::put("ep453", "/ep453")
+const EP_453: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::put("ep453", "/ep453")
 ;
 fn handle_ep_453() -> Handled<G5> {
     EP_453.handle(|req| async move {
@@ -5202,7 +5200,7 @@ fn handle_ep_453() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_454: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep454", "/ep454")
+const EP_454: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep454", "/ep454")
 ;
 fn handle_ep_454() -> Handled<G6> {
     EP_454.handle(|req| async move {
@@ -5212,7 +5210,7 @@ fn handle_ep_454() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_455: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep455", "/ep455/:id")
+const EP_455: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep455", "/ep455/:id")
     .annotate(OpenAPI::Summary("Endpoint 455"))
     .annotate(OpenAPI::Tags(&["stress", "group7"]))
 ;
@@ -5226,7 +5224,7 @@ fn handle_ep_455() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_456: Endpoint<(), response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep456", "/ep456")
+const EP_456: Endpoint<Input, response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep456", "/ep456")
 ;
 fn handle_ep_456() -> Handled<G0> {
     EP_456.handle_with((State(LocalState { value: 456 }),), |req| async move {
@@ -5235,7 +5233,7 @@ fn handle_ep_456() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_457: Endpoint<Path<P0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep457", "/ep457/:id")
+const EP_457: Endpoint<Input<P0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep457", "/ep457/:id")
 ;
 fn handle_ep_457() -> Handled<G1> {
     EP_457.handle_with((State(LocalState { value: 457 }),), |req| async move {
@@ -5246,7 +5244,7 @@ fn handle_ep_457() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep457") })))
     })
 }
-const EP_458: Endpoint<Query<Q0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep458", "/ep458")
+const EP_458: Endpoint<Input<(), Q0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep458", "/ep458")
 ;
 fn handle_ep_458() -> Handled<G2> {
     EP_458.handle_with((RateLimitLayer, State(LocalState { value: 458 })), |req| async move {
@@ -5259,7 +5257,7 @@ fn handle_ep_458() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_459: Endpoint<Headers<H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep459", "/ep459")
+const EP_459: Endpoint<Input<(), (), H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep459", "/ep459")
 ;
 fn handle_ep_459() -> Handled<G3> {
     EP_459.handle_with((RateLimitLayer, State(LocalState { value: 459 })), |req| async move {
@@ -5271,7 +5269,7 @@ fn handle_ep_459() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_460: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep460", "/ep460/:id")
+const EP_460: Endpoint<Input<P0, Q1>, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep460", "/ep460/:id")
     .annotate(OpenAPI::Summary("Endpoint 460"))
 ;
 fn handle_ep_460() -> Handled<G4> {
@@ -5281,7 +5279,7 @@ fn handle_ep_460() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_461: Endpoint<(Path<P0>, Headers<H0>), response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep461", "/ep461/:id")
+const EP_461: Endpoint<Input<P0, (), H0>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep461", "/ep461/:id")
 ;
 fn handle_ep_461() -> Handled<G5> {
     EP_461.handle_with((State(LocalState { value: 461 }),), |req| async move {
@@ -5292,7 +5290,7 @@ fn handle_ep_461() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_462: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep462", "/ep462/:id/:slug")
+const EP_462: Endpoint<Input<P1, Q1, H1>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep462", "/ep462/:id/:slug")
     .annotate(OpenAPI::Tags(&["stress", "group6"]))
 ;
 fn handle_ep_462() -> Handled<G6> {
@@ -5304,7 +5302,7 @@ fn handle_ep_462() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_463: Endpoint<Json<J0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep463", "/ep463")
+const EP_463: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep463", "/ep463")
 ;
 fn handle_ep_463() -> Handled<G7> {
     EP_463.handle_with((RateLimitLayer, State(LocalState { value: 463 })), |req| async move {
@@ -5317,7 +5315,7 @@ fn handle_ep_463() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_464: Endpoint<(Path<P0>, Json<J1>), response::Ok<R2>, (), G0> = Endpoint::post("ep464", "/ep464/:id")
+const EP_464: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<R2>, (), G0> = Endpoint::post("ep464", "/ep464/:id")
 ;
 fn handle_ep_464() -> Handled<G0> {
     EP_464.handle(|req| async move {
@@ -5326,7 +5324,7 @@ fn handle_ep_464() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_465: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep465", "/ep465/:id")
+const EP_465: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep465", "/ep465/:id")
     .annotate(OpenAPI::Summary("Endpoint 465"))
 ;
 fn handle_ep_465() -> Handled<G1> {
@@ -5337,7 +5335,7 @@ fn handle_ep_465() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep465") })))
     })
 }
-const EP_466: Endpoint<Form<J2>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep466", "/ep466")
+const EP_466: Endpoint<Input<(), (), (), Form<J2>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep466", "/ep466")
 ;
 fn handle_ep_466() -> Handled<G2> {
     EP_466.handle(|req| async move {
@@ -5349,7 +5347,7 @@ fn handle_ep_466() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_467: Endpoint<Text, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep467", "/ep467")
+const EP_467: Endpoint<Input<(), (), (), Text>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep467", "/ep467")
 ;
 fn handle_ep_467() -> Handled<G3> {
     EP_467.handle(|req| async move {
@@ -5360,7 +5358,7 @@ fn handle_ep_467() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_468: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep468", "/ep468")
+const EP_468: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep468", "/ep468")
 ;
 fn handle_ep_468() -> Handled<G4> {
     EP_468.handle(|req| async move {
@@ -5368,7 +5366,7 @@ fn handle_ep_468() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_469: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep469", "/ep469")
+const EP_469: Endpoint<Input<(), Q2, H0>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep469", "/ep469")
     .annotate(OpenAPI::Tags(&["stress", "group5"]))
 ;
 fn handle_ep_469() -> Handled<G5> {
@@ -5379,7 +5377,7 @@ fn handle_ep_469() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_470: Endpoint<(Path<P1>, Json<J4>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::patch("ep470", "/ep470/:id/:slug")
+const EP_470: Endpoint<Input<P1, (), (), Json<J4>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::patch("ep470", "/ep470/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 470"))
 ;
 fn handle_ep_470() -> Handled<G6> {
@@ -5390,7 +5388,7 @@ fn handle_ep_470() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_471: Endpoint<(Headers<H0>, Json<J5>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep471", "/ep471")
+const EP_471: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep471", "/ep471")
 ;
 fn handle_ep_471() -> Handled<G7> {
     EP_471.handle(|req| async move {
@@ -5402,7 +5400,7 @@ fn handle_ep_471() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_472: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<R4>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep472", "/ep472")
+const EP_472: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<R4>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep472", "/ep472")
 ;
 fn handle_ep_472() -> Handled<G0> {
     EP_472.handle_with((State(LocalState { value: 472 }), State(LocalExtra { marker: 472 })), |req| async move {
@@ -5413,7 +5411,7 @@ fn handle_ep_472() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_473: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep473", "/ep473")
+const EP_473: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep473", "/ep473")
 ;
 fn handle_ep_473() -> Handled<G1> {
     EP_473.handle_with((State(LocalState { value: 473 }), State(LocalExtra { marker: 473 })), |req| async move {
@@ -5425,7 +5423,7 @@ fn handle_ep_473() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep473") })))
     })
 }
-const EP_474: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep474", "/ep474/:id")
+const EP_474: Endpoint<Input<P0, (), H1, Json<J3>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep474", "/ep474/:id")
 ;
 fn handle_ep_474() -> Handled<G2> {
     EP_474.handle_with((State(LocalState { value: 474 }), State(LocalExtra { marker: 474 })), |req| async move {
@@ -5439,7 +5437,7 @@ fn handle_ep_474() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_475: Endpoint<(), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep475", "/ep475")
+const EP_475: Endpoint<Input, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep475", "/ep475")
     .annotate(OpenAPI::Summary("Endpoint 475"))
 ;
 fn handle_ep_475() -> Handled<G3> {
@@ -5452,7 +5450,7 @@ fn handle_ep_475() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_476: Endpoint<Path<P0>, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep476", "/ep476/:id")
+const EP_476: Endpoint<Input<P0>, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep476", "/ep476/:id")
     .annotate(OpenAPI::Tags(&["stress", "group4"]))
 ;
 fn handle_ep_476() -> Handled<G4> {
@@ -5463,7 +5461,7 @@ fn handle_ep_476() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_477: Endpoint<Query<Q0>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep477", "/ep477")
+const EP_477: Endpoint<Input<(), Q0>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep477", "/ep477")
 ;
 fn handle_ep_477() -> Handled<G5> {
     EP_477.handle_with((State(LocalState { value: 477 }), State(LocalExtra { marker: 477 })), |req| async move {
@@ -5475,7 +5473,7 @@ fn handle_ep_477() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_478: Endpoint<Headers<H0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep478", "/ep478")
+const EP_478: Endpoint<Input<(), (), H0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep478", "/ep478")
 ;
 fn handle_ep_478() -> Handled<G6> {
     EP_478.handle_with((State(LocalState { value: 478 }), State(LocalExtra { marker: 478 })), |req| async move {
@@ -5487,7 +5485,7 @@ fn handle_ep_478() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_479: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep479", "/ep479/:id")
+const EP_479: Endpoint<Input<P0, Q1>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep479", "/ep479/:id")
 ;
 fn handle_ep_479() -> Handled<G7> {
     EP_479.handle_with((State(LocalState { value: 479 }), State(LocalExtra { marker: 479 })), |req| async move {
@@ -5501,7 +5499,7 @@ fn handle_ep_479() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_480: Endpoint<(Path<P0>, Headers<H0>), response::Ok<R0>, (), G0> = Endpoint::get("ep480", "/ep480/:id")
+const EP_480: Endpoint<Input<P0, (), H0>, response::Ok<R0>, (), G0> = Endpoint::get("ep480", "/ep480/:id")
     .annotate(OpenAPI::Summary("Endpoint 480"))
 ;
 fn handle_ep_480() -> Handled<G0> {
@@ -5511,7 +5509,7 @@ fn handle_ep_480() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_481: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep481", "/ep481/:id/:slug")
+const EP_481: Endpoint<Input<P1, Q1, H1>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep481", "/ep481/:id/:slug")
 ;
 fn handle_ep_481() -> Handled<G1> {
     EP_481.handle(|req| async move {
@@ -5521,7 +5519,7 @@ fn handle_ep_481() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep481") })))
     })
 }
-const EP_482: Endpoint<Json<J0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep482", "/ep482")
+const EP_482: Endpoint<Input<(), (), (), Json<J0>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep482", "/ep482")
 ;
 fn handle_ep_482() -> Handled<G2> {
     EP_482.handle(|req| async move {
@@ -5533,7 +5531,7 @@ fn handle_ep_482() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_483: Endpoint<(Path<P0>, Json<J1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep483", "/ep483/:id")
+const EP_483: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep483", "/ep483/:id")
     .annotate(OpenAPI::Tags(&["stress", "group3"]))
 ;
 fn handle_ep_483() -> Handled<G3> {
@@ -5545,7 +5543,7 @@ fn handle_ep_483() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_484: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Form<R4>>, (), G4> = Endpoint::put("ep484", "/ep484/:id")
+const EP_484: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Form<R4>>, (), G4> = Endpoint::put("ep484", "/ep484/:id")
 ;
 fn handle_ep_484() -> Handled<G4> {
     EP_484.handle(|req| async move {
@@ -5553,7 +5551,7 @@ fn handle_ep_484() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_485: Endpoint<Form<J2>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep485", "/ep485")
+const EP_485: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep485", "/ep485")
     .annotate(OpenAPI::Summary("Endpoint 485"))
 ;
 fn handle_ep_485() -> Handled<G5> {
@@ -5564,7 +5562,7 @@ fn handle_ep_485() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_486: Endpoint<Text, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep486", "/ep486")
+const EP_486: Endpoint<Input<(), (), (), Text>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep486", "/ep486")
 ;
 fn handle_ep_486() -> Handled<G6> {
     EP_486.handle(|req| async move {
@@ -5574,7 +5572,7 @@ fn handle_ep_486() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_487: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep487", "/ep487")
+const EP_487: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep487", "/ep487")
 ;
 fn handle_ep_487() -> Handled<G7> {
     EP_487.handle(|req| async move {
@@ -5586,7 +5584,7 @@ fn handle_ep_487() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_488: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep488", "/ep488")
+const EP_488: Endpoint<Input<(), Q2, H0>, response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep488", "/ep488")
 ;
 fn handle_ep_488() -> Handled<G0> {
     EP_488.handle_with((State(LocalState { value: 488 }),), |req| async move {
@@ -5596,7 +5594,7 @@ fn handle_ep_488() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_489: Endpoint<(Path<P1>, Json<J4>), response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::patch("ep489", "/ep489/:id/:slug")
+const EP_489: Endpoint<Input<P1, (), (), Json<J4>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::patch("ep489", "/ep489/:id/:slug")
 ;
 fn handle_ep_489() -> Handled<G1> {
     EP_489.handle_with((State(LocalState { value: 489 }),), |req| async move {
@@ -5607,7 +5605,7 @@ fn handle_ep_489() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep489") })))
     })
 }
-const EP_490: Endpoint<(Headers<H0>, Json<J5>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep490", "/ep490")
+const EP_490: Endpoint<Input<(), (), H0, Json<J5>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep490", "/ep490")
     .annotate(OpenAPI::Summary("Endpoint 490"))
     .annotate(OpenAPI::Tags(&["stress", "group2"]))
 ;
@@ -5622,7 +5620,7 @@ fn handle_ep_490() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_491: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep491", "/ep491")
+const EP_491: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep491", "/ep491")
 ;
 fn handle_ep_491() -> Handled<G3> {
     EP_491.handle_with((RateLimitLayer, State(LocalState { value: 491 })), |req| async move {
@@ -5634,7 +5632,7 @@ fn handle_ep_491() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_492: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep492", "/ep492")
+const EP_492: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep492", "/ep492")
 ;
 fn handle_ep_492() -> Handled<G4> {
     EP_492.handle_with((State(LocalState { value: 492 }),), |req| async move {
@@ -5643,7 +5641,7 @@ fn handle_ep_492() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_493: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::put("ep493", "/ep493/:id")
+const EP_493: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::put("ep493", "/ep493/:id")
 ;
 fn handle_ep_493() -> Handled<G5> {
     EP_493.handle_with((State(LocalState { value: 493 }),), |req| async move {
@@ -5654,7 +5652,7 @@ fn handle_ep_493() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_494: Endpoint<(), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep494", "/ep494")
+const EP_494: Endpoint<Input, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep494", "/ep494")
 ;
 fn handle_ep_494() -> Handled<G6> {
     EP_494.handle_with((State(LocalState { value: 494 }),), |req| async move {
@@ -5664,7 +5662,7 @@ fn handle_ep_494() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_495: Endpoint<Path<P0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep495", "/ep495/:id")
+const EP_495: Endpoint<Input<P0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep495", "/ep495/:id")
     .annotate(OpenAPI::Summary("Endpoint 495"))
 ;
 fn handle_ep_495() -> Handled<G7> {
@@ -5678,7 +5676,7 @@ fn handle_ep_495() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_496: Endpoint<Query<Q0>, response::Ok<R4>, (), G0> = Endpoint::get("ep496", "/ep496")
+const EP_496: Endpoint<Input<(), Q0>, response::Ok<R4>, (), G0> = Endpoint::get("ep496", "/ep496")
 ;
 fn handle_ep_496() -> Handled<G0> {
     EP_496.handle(|req| async move {
@@ -5687,7 +5685,7 @@ fn handle_ep_496() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_497: Endpoint<Headers<H0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep497", "/ep497")
+const EP_497: Endpoint<Input<(), (), H0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep497", "/ep497")
     .annotate(OpenAPI::Tags(&["stress", "group1"]))
 ;
 fn handle_ep_497() -> Handled<G1> {
@@ -5698,7 +5696,7 @@ fn handle_ep_497() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep497") })))
     })
 }
-const EP_498: Endpoint<(Path<P0>, Query<Q1>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep498", "/ep498/:id")
+const EP_498: Endpoint<Input<P0, Q1>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep498", "/ep498/:id")
 ;
 fn handle_ep_498() -> Handled<G2> {
     EP_498.handle(|req| async move {
@@ -5710,7 +5708,7 @@ fn handle_ep_498() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_499: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep499", "/ep499/:id")
+const EP_499: Endpoint<Input<P0, (), H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep499", "/ep499/:id")
 ;
 fn handle_ep_499() -> Handled<G3> {
     EP_499.handle(|req| async move {
@@ -5721,7 +5719,7 @@ fn handle_ep_499() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_500: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep500", "/ep500/:id/:slug")
+const EP_500: Endpoint<Input<P1, Q1, H1>, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep500", "/ep500/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 500"))
 ;
 fn handle_ep_500() -> Handled<G4> {
@@ -5730,7 +5728,7 @@ fn handle_ep_500() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_501: Endpoint<Json<J0>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep501", "/ep501")
+const EP_501: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep501", "/ep501")
 ;
 fn handle_ep_501() -> Handled<G5> {
     EP_501.handle(|req| async move {
@@ -5740,7 +5738,7 @@ fn handle_ep_501() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_502: Endpoint<(Path<P0>, Json<J1>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep502", "/ep502/:id")
+const EP_502: Endpoint<Input<P0, (), (), Json<J1>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep502", "/ep502/:id")
 ;
 fn handle_ep_502() -> Handled<G6> {
     EP_502.handle(|req| async move {
@@ -5750,7 +5748,7 @@ fn handle_ep_502() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_503: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep503", "/ep503/:id")
+const EP_503: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep503", "/ep503/:id")
 ;
 fn handle_ep_503() -> Handled<G7> {
     EP_503.handle(|req| async move {
@@ -5762,7 +5760,7 @@ fn handle_ep_503() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_504: Endpoint<Form<J2>, response::Ok<R0>, (), G0> = Endpoint::post("ep504", "/ep504")
+const EP_504: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<R0>, (), G0> = Endpoint::post("ep504", "/ep504")
     .annotate(OpenAPI::Tags(&["stress", "group0"]))
 ;
 fn handle_ep_504() -> Handled<G0> {
@@ -5772,7 +5770,7 @@ fn handle_ep_504() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_505: Endpoint<Text, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep505", "/ep505")
+const EP_505: Endpoint<Input<(), (), (), Text>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep505", "/ep505")
     .annotate(OpenAPI::Summary("Endpoint 505"))
 ;
 fn handle_ep_505() -> Handled<G1> {
@@ -5783,7 +5781,7 @@ fn handle_ep_505() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep505") })))
     })
 }
-const EP_506: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep506", "/ep506")
+const EP_506: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep506", "/ep506")
 ;
 fn handle_ep_506() -> Handled<G2> {
     EP_506.handle(|req| async move {
@@ -5795,7 +5793,7 @@ fn handle_ep_506() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_507: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep507", "/ep507")
+const EP_507: Endpoint<Input<(), Q2, H0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep507", "/ep507")
 ;
 fn handle_ep_507() -> Handled<G3> {
     EP_507.handle(|req| async move {
@@ -5806,7 +5804,7 @@ fn handle_ep_507() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_508: Endpoint<(Path<P1>, Json<J4>), response::Ok<Form<R4>>, (), G4> = Endpoint::patch("ep508", "/ep508/:id/:slug")
+const EP_508: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<Form<R4>>, (), G4> = Endpoint::patch("ep508", "/ep508/:id/:slug")
 ;
 fn handle_ep_508() -> Handled<G4> {
     EP_508.handle(|req| async move {
@@ -5814,7 +5812,7 @@ fn handle_ep_508() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_509: Endpoint<(Headers<H0>, Json<J5>), response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep509", "/ep509")
+const EP_509: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep509", "/ep509")
 ;
 fn handle_ep_509() -> Handled<G5> {
     EP_509.handle(|req| async move {
@@ -5824,7 +5822,7 @@ fn handle_ep_509() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_510: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep510", "/ep510")
+const EP_510: Endpoint<Input<(), Q3, H1, Json<J1>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep510", "/ep510")
     .annotate(OpenAPI::Summary("Endpoint 510"))
 ;
 fn handle_ep_510() -> Handled<G6> {
@@ -5835,7 +5833,7 @@ fn handle_ep_510() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_511: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep511", "/ep511")
+const EP_511: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep511", "/ep511")
     .annotate(OpenAPI::Tags(&["stress", "group7"]))
 ;
 fn handle_ep_511() -> Handled<G7> {
@@ -5848,7 +5846,7 @@ fn handle_ep_511() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_512: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<R2>, (), G0> = Endpoint::put("ep512", "/ep512/:id")
+const EP_512: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<R2>, (), G0> = Endpoint::put("ep512", "/ep512/:id")
 ;
 fn handle_ep_512() -> Handled<G0> {
     EP_512.handle(|req| async move {
@@ -5857,7 +5855,7 @@ fn handle_ep_512() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_513: Endpoint<(), response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep513", "/ep513")
+const EP_513: Endpoint<Input, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep513", "/ep513")
 ;
 fn handle_ep_513() -> Handled<G1> {
     EP_513.handle(|req| async move {
@@ -5866,7 +5864,7 @@ fn handle_ep_513() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep513") })))
     })
 }
-const EP_514: Endpoint<Path<P0>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep514", "/ep514/:id")
+const EP_514: Endpoint<Input<P0>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep514", "/ep514/:id")
 ;
 fn handle_ep_514() -> Handled<G2> {
     EP_514.handle(|req| async move {
@@ -5878,7 +5876,7 @@ fn handle_ep_514() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_515: Endpoint<Query<Q0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep515", "/ep515")
+const EP_515: Endpoint<Input<(), Q0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep515", "/ep515")
     .annotate(OpenAPI::Summary("Endpoint 515"))
 ;
 fn handle_ep_515() -> Handled<G3> {
@@ -5890,7 +5888,7 @@ fn handle_ep_515() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_516: Endpoint<Headers<H0>, response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep516", "/ep516")
+const EP_516: Endpoint<Input<(), (), H0>, response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep516", "/ep516")
 ;
 fn handle_ep_516() -> Handled<G4> {
     EP_516.handle(|req| async move {
@@ -5898,7 +5896,7 @@ fn handle_ep_516() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_517: Endpoint<(Path<P0>, Query<Q1>), response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep517", "/ep517/:id")
+const EP_517: Endpoint<Input<P0, Q1>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::get("ep517", "/ep517/:id")
 ;
 fn handle_ep_517() -> Handled<G5> {
     EP_517.handle(|req| async move {
@@ -5908,7 +5906,7 @@ fn handle_ep_517() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_518: Endpoint<(Path<P0>, Headers<H0>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep518", "/ep518/:id")
+const EP_518: Endpoint<Input<P0, (), H0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep518", "/ep518/:id")
     .annotate(OpenAPI::Tags(&["stress", "group6"]))
 ;
 fn handle_ep_518() -> Handled<G6> {
@@ -5919,7 +5917,7 @@ fn handle_ep_518() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_519: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep519", "/ep519/:id/:slug")
+const EP_519: Endpoint<Input<P1, Q1, H1>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep519", "/ep519/:id/:slug")
 ;
 fn handle_ep_519() -> Handled<G7> {
     EP_519.handle(|req| async move {
@@ -5931,7 +5929,7 @@ fn handle_ep_519() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_520: Endpoint<Json<J0>, response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep520", "/ep520")
+const EP_520: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<R4>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::post("ep520", "/ep520")
     .annotate(OpenAPI::Summary("Endpoint 520"))
 ;
 fn handle_ep_520() -> Handled<G0> {
@@ -5942,7 +5940,7 @@ fn handle_ep_520() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_521: Endpoint<(Path<P0>, Json<J1>), response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep521", "/ep521/:id")
+const EP_521: Endpoint<Input<P0, (), (), Json<J1>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep521", "/ep521/:id")
 ;
 fn handle_ep_521() -> Handled<G1> {
     EP_521.handle_with((State(LocalState { value: 521 }),), |req| async move {
@@ -5953,7 +5951,7 @@ fn handle_ep_521() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep521") })))
     })
 }
-const EP_522: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep522", "/ep522/:id")
+const EP_522: Endpoint<Input<P0, Q1, H1, Json<J2>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep522", "/ep522/:id")
 ;
 fn handle_ep_522() -> Handled<G2> {
     EP_522.handle_with((RateLimitLayer, State(LocalState { value: 522 })), |req| async move {
@@ -5966,7 +5964,7 @@ fn handle_ep_522() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_523: Endpoint<Form<J2>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep523", "/ep523")
+const EP_523: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep523", "/ep523")
 ;
 fn handle_ep_523() -> Handled<G3> {
     EP_523.handle_with((RateLimitLayer, State(LocalState { value: 523 })), |req| async move {
@@ -5978,7 +5976,7 @@ fn handle_ep_523() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_524: Endpoint<Text, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep524", "/ep524")
+const EP_524: Endpoint<Input<(), (), (), Text>, response::Ok<Form<R2>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::post("ep524", "/ep524")
 ;
 fn handle_ep_524() -> Handled<G4> {
     EP_524.handle_with((State(LocalState { value: 524 }),), |req| async move {
@@ -5987,7 +5985,7 @@ fn handle_ep_524() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_525: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep525", "/ep525")
+const EP_525: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<R3>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::post("ep525", "/ep525")
     .annotate(OpenAPI::Summary("Endpoint 525"))
     .annotate(OpenAPI::Tags(&["stress", "group5"]))
 ;
@@ -6000,7 +5998,7 @@ fn handle_ep_525() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_526: Endpoint<(Query<Q2>, Headers<H0>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep526", "/ep526")
+const EP_526: Endpoint<Input<(), Q2, H0>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep526", "/ep526")
 ;
 fn handle_ep_526() -> Handled<G6> {
     EP_526.handle_with((State(LocalState { value: 526 }),), |req| async move {
@@ -6011,7 +6009,7 @@ fn handle_ep_526() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_527: Endpoint<(Path<P1>, Json<J4>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::patch("ep527", "/ep527/:id/:slug")
+const EP_527: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::patch("ep527", "/ep527/:id/:slug")
 ;
 fn handle_ep_527() -> Handled<G7> {
     EP_527.handle_with((RateLimitLayer, State(LocalState { value: 527 })), |req| async move {
@@ -6024,7 +6022,7 @@ fn handle_ep_527() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_528: Endpoint<(Headers<H0>, Json<J5>), response::Ok<R0>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep528", "/ep528")
+const EP_528: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<R0>, (), With<G0, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep528", "/ep528")
 ;
 fn handle_ep_528() -> Handled<G0> {
     EP_528.handle_with((State(LocalState { value: 528 }), State(LocalExtra { marker: 528 })), |req| async move {
@@ -6035,7 +6033,7 @@ fn handle_ep_528() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_529: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep529", "/ep529")
+const EP_529: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep529", "/ep529")
 ;
 fn handle_ep_529() -> Handled<G1> {
     EP_529.handle_with((State(LocalState { value: 529 }), State(LocalExtra { marker: 529 })), |req| async move {
@@ -6047,7 +6045,7 @@ fn handle_ep_529() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep529") })))
     })
 }
-const EP_530: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep530", "/ep530")
+const EP_530: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::post("ep530", "/ep530")
     .annotate(OpenAPI::Summary("Endpoint 530"))
 ;
 fn handle_ep_530() -> Handled<G2> {
@@ -6062,7 +6060,7 @@ fn handle_ep_530() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_531: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep531", "/ep531/:id")
+const EP_531: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::put("ep531", "/ep531/:id")
 ;
 fn handle_ep_531() -> Handled<G3> {
     EP_531.handle_with((State(LocalState { value: 531 }), State(LocalExtra { marker: 531 })), |req| async move {
@@ -6075,7 +6073,7 @@ fn handle_ep_531() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_532: Endpoint<(), response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep532", "/ep532")
+const EP_532: Endpoint<Input, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep532", "/ep532")
     .annotate(OpenAPI::Tags(&["stress", "group4"]))
 ;
 fn handle_ep_532() -> Handled<G4> {
@@ -6085,7 +6083,7 @@ fn handle_ep_532() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_533: Endpoint<Path<P0>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep533", "/ep533/:id")
+const EP_533: Endpoint<Input<P0>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep533", "/ep533/:id")
 ;
 fn handle_ep_533() -> Handled<G5> {
     EP_533.handle_with((State(LocalState { value: 533 }), State(LocalExtra { marker: 533 })), |req| async move {
@@ -6097,7 +6095,7 @@ fn handle_ep_533() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_534: Endpoint<Query<Q0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep534", "/ep534")
+const EP_534: Endpoint<Input<(), Q0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep534", "/ep534")
 ;
 fn handle_ep_534() -> Handled<G6> {
     EP_534.handle_with((State(LocalState { value: 534 }), State(LocalExtra { marker: 534 })), |req| async move {
@@ -6109,7 +6107,7 @@ fn handle_ep_534() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_535: Endpoint<Headers<H0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep535", "/ep535")
+const EP_535: Endpoint<Input<(), (), H0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (Provide<LocalState>, Provide<LocalExtra>)>> = Endpoint::get("ep535", "/ep535")
     .annotate(OpenAPI::Summary("Endpoint 535"))
 ;
 fn handle_ep_535() -> Handled<G7> {
@@ -6124,7 +6122,7 @@ fn handle_ep_535() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_536: Endpoint<(Path<P0>, Query<Q1>), response::Ok<R2>, (), G0> = Endpoint::get("ep536", "/ep536/:id")
+const EP_536: Endpoint<Input<P0, Q1>, response::Ok<R2>, (), G0> = Endpoint::get("ep536", "/ep536/:id")
 ;
 fn handle_ep_536() -> Handled<G0> {
     EP_536.handle(|req| async move {
@@ -6133,7 +6131,7 @@ fn handle_ep_536() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_537: Endpoint<(Path<P0>, Headers<H0>), response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep537", "/ep537/:id")
+const EP_537: Endpoint<Input<P0, (), H0>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep537", "/ep537/:id")
 ;
 fn handle_ep_537() -> Handled<G1> {
     EP_537.handle(|req| async move {
@@ -6143,7 +6141,7 @@ fn handle_ep_537() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep537") })))
     })
 }
-const EP_538: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep538", "/ep538/:id/:slug")
+const EP_538: Endpoint<Input<P1, Q1, H1>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep538", "/ep538/:id/:slug")
 ;
 fn handle_ep_538() -> Handled<G2> {
     EP_538.handle(|req| async move {
@@ -6155,7 +6153,7 @@ fn handle_ep_538() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_539: Endpoint<Json<J0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep539", "/ep539")
+const EP_539: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep539", "/ep539")
     .annotate(OpenAPI::Tags(&["stress", "group3"]))
 ;
 fn handle_ep_539() -> Handled<G3> {
@@ -6167,7 +6165,7 @@ fn handle_ep_539() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_540: Endpoint<(Path<P0>, Json<J1>), response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep540", "/ep540/:id")
+const EP_540: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Form<R0>>, (), G4> = Endpoint::post("ep540", "/ep540/:id")
     .annotate(OpenAPI::Summary("Endpoint 540"))
 ;
 fn handle_ep_540() -> Handled<G4> {
@@ -6176,7 +6174,7 @@ fn handle_ep_540() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_541: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::put("ep541", "/ep541/:id")
+const EP_541: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::put("ep541", "/ep541/:id")
 ;
 fn handle_ep_541() -> Handled<G5> {
     EP_541.handle(|req| async move {
@@ -6186,7 +6184,7 @@ fn handle_ep_541() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_542: Endpoint<Form<J2>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep542", "/ep542")
+const EP_542: Endpoint<Input<(), (), (), Form<J2>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep542", "/ep542")
 ;
 fn handle_ep_542() -> Handled<G6> {
     EP_542.handle(|req| async move {
@@ -6196,7 +6194,7 @@ fn handle_ep_542() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_543: Endpoint<Text, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep543", "/ep543")
+const EP_543: Endpoint<Input<(), (), (), Text>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep543", "/ep543")
 ;
 fn handle_ep_543() -> Handled<G7> {
     EP_543.handle(|req| async move {
@@ -6208,7 +6206,7 @@ fn handle_ep_543() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_544: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<R4>, (), G0> = Endpoint::post("ep544", "/ep544")
+const EP_544: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<R4>, (), G0> = Endpoint::post("ep544", "/ep544")
 ;
 fn handle_ep_544() -> Handled<G0> {
     EP_544.handle(|req| async move {
@@ -6217,7 +6215,7 @@ fn handle_ep_544() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_545: Endpoint<(Query<Q2>, Headers<H0>), response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep545", "/ep545")
+const EP_545: Endpoint<Input<(), Q2, H0>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep545", "/ep545")
     .annotate(OpenAPI::Summary("Endpoint 545"))
 ;
 fn handle_ep_545() -> Handled<G1> {
@@ -6228,7 +6226,7 @@ fn handle_ep_545() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep545") })))
     })
 }
-const EP_546: Endpoint<(Path<P1>, Json<J4>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::patch("ep546", "/ep546/:id/:slug")
+const EP_546: Endpoint<Input<P1, (), (), Json<J4>>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::patch("ep546", "/ep546/:id/:slug")
     .annotate(OpenAPI::Tags(&["stress", "group2"]))
 ;
 fn handle_ep_546() -> Handled<G2> {
@@ -6241,7 +6239,7 @@ fn handle_ep_546() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_547: Endpoint<(Headers<H0>, Json<J5>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep547", "/ep547")
+const EP_547: Endpoint<Input<(), (), H0, Json<J5>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep547", "/ep547")
 ;
 fn handle_ep_547() -> Handled<G3> {
     EP_547.handle(|req| async move {
@@ -6252,7 +6250,7 @@ fn handle_ep_547() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_548: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Form<R2>>, (), G4> = Endpoint::put("ep548", "/ep548")
+const EP_548: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Form<R2>>, (), G4> = Endpoint::put("ep548", "/ep548")
 ;
 fn handle_ep_548() -> Handled<G4> {
     EP_548.handle(|req| async move {
@@ -6260,7 +6258,7 @@ fn handle_ep_548() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_549: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep549", "/ep549")
+const EP_549: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep549", "/ep549")
 ;
 fn handle_ep_549() -> Handled<G5> {
     EP_549.handle(|req| async move {
@@ -6270,7 +6268,7 @@ fn handle_ep_549() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_550: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep550", "/ep550/:id")
+const EP_550: Endpoint<Input<P0, (), H1, Json<J3>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep550", "/ep550/:id")
     .annotate(OpenAPI::Summary("Endpoint 550"))
 ;
 fn handle_ep_550() -> Handled<G6> {
@@ -6281,7 +6279,7 @@ fn handle_ep_550() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_551: Endpoint<(), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep551", "/ep551")
+const EP_551: Endpoint<Input, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep551", "/ep551")
 ;
 fn handle_ep_551() -> Handled<G7> {
     EP_551.handle(|req| async move {
@@ -6292,7 +6290,7 @@ fn handle_ep_551() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_552: Endpoint<Path<P0>, response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep552", "/ep552/:id")
+const EP_552: Endpoint<Input<P0>, response::Ok<R0>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::get("ep552", "/ep552/:id")
 ;
 fn handle_ep_552() -> Handled<G0> {
     EP_552.handle_with((State(LocalState { value: 552 }),), |req| async move {
@@ -6302,7 +6300,7 @@ fn handle_ep_552() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_553: Endpoint<Query<Q0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep553", "/ep553")
+const EP_553: Endpoint<Input<(), Q0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::get("ep553", "/ep553")
     .annotate(OpenAPI::Tags(&["stress", "group1"]))
 ;
 fn handle_ep_553() -> Handled<G1> {
@@ -6314,7 +6312,7 @@ fn handle_ep_553() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep553") })))
     })
 }
-const EP_554: Endpoint<Headers<H0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep554", "/ep554")
+const EP_554: Endpoint<Input<(), (), H0>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep554", "/ep554")
 ;
 fn handle_ep_554() -> Handled<G2> {
     EP_554.handle_with((RateLimitLayer, State(LocalState { value: 554 })), |req| async move {
@@ -6327,7 +6325,7 @@ fn handle_ep_554() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_555: Endpoint<(Path<P0>, Query<Q1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep555", "/ep555/:id")
+const EP_555: Endpoint<Input<P0, Q1>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep555", "/ep555/:id")
     .annotate(OpenAPI::Summary("Endpoint 555"))
 ;
 fn handle_ep_555() -> Handled<G3> {
@@ -6340,7 +6338,7 @@ fn handle_ep_555() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_556: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep556", "/ep556/:id")
+const EP_556: Endpoint<Input<P0, (), H0>, response::Ok<Form<R4>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::get("ep556", "/ep556/:id")
 ;
 fn handle_ep_556() -> Handled<G4> {
     EP_556.handle_with((State(LocalState { value: 556 }),), |req| async move {
@@ -6349,7 +6347,7 @@ fn handle_ep_556() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_557: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep557", "/ep557/:id/:slug")
+const EP_557: Endpoint<Input<P1, Q1, H1>, response::Ok<R5>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep557", "/ep557/:id/:slug")
 ;
 fn handle_ep_557() -> Handled<G5> {
     EP_557.handle_with((State(LocalState { value: 557 }),), |req| async move {
@@ -6360,7 +6358,7 @@ fn handle_ep_557() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_558: Endpoint<Json<J0>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep558", "/ep558")
+const EP_558: Endpoint<Input<(), (), (), Json<J0>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::post("ep558", "/ep558")
 ;
 fn handle_ep_558() -> Handled<G6> {
     EP_558.handle_with((State(LocalState { value: 558 }),), |req| async move {
@@ -6371,7 +6369,7 @@ fn handle_ep_558() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_559: Endpoint<(Path<P0>, Json<J1>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep559", "/ep559/:id")
+const EP_559: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep559", "/ep559/:id")
 ;
 fn handle_ep_559() -> Handled<G7> {
     EP_559.handle_with((RateLimitLayer, State(LocalState { value: 559 })), |req| async move {
@@ -6384,7 +6382,7 @@ fn handle_ep_559() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_560: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<R2>, (), G0> = Endpoint::put("ep560", "/ep560/:id")
+const EP_560: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<R2>, (), G0> = Endpoint::put("ep560", "/ep560/:id")
     .annotate(OpenAPI::Summary("Endpoint 560"))
     .annotate(OpenAPI::Tags(&["stress", "group0"]))
 ;
@@ -6395,7 +6393,7 @@ fn handle_ep_560() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_561: Endpoint<Form<J2>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep561", "/ep561")
+const EP_561: Endpoint<Input<(), (), (), Form<J2>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep561", "/ep561")
 ;
 fn handle_ep_561() -> Handled<G1> {
     EP_561.handle(|req| async move {
@@ -6405,7 +6403,7 @@ fn handle_ep_561() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep561") })))
     })
 }
-const EP_562: Endpoint<Text, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep562", "/ep562")
+const EP_562: Endpoint<Input<(), (), (), Text>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep562", "/ep562")
 ;
 fn handle_ep_562() -> Handled<G2> {
     EP_562.handle(|req| async move {
@@ -6417,7 +6415,7 @@ fn handle_ep_562() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_563: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep563", "/ep563")
+const EP_563: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::post("ep563", "/ep563")
 ;
 fn handle_ep_563() -> Handled<G3> {
     EP_563.handle(|req| async move {
@@ -6428,7 +6426,7 @@ fn handle_ep_563() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_564: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep564", "/ep564")
+const EP_564: Endpoint<Input<(), Q2, H0>, response::Ok<Form<R0>>, (), G4> = Endpoint::get("ep564", "/ep564")
 ;
 fn handle_ep_564() -> Handled<G4> {
     EP_564.handle(|req| async move {
@@ -6436,7 +6434,7 @@ fn handle_ep_564() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_565: Endpoint<(Path<P1>, Json<J4>), response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::patch("ep565", "/ep565/:id/:slug")
+const EP_565: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<R1>, response::Of<NotFoundError>, G5> = Endpoint::patch("ep565", "/ep565/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 565"))
 ;
 fn handle_ep_565() -> Handled<G5> {
@@ -6447,7 +6445,7 @@ fn handle_ep_565() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_566: Endpoint<(Headers<H0>, Json<J5>), (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep566", "/ep566")
+const EP_566: Endpoint<Input<(), (), H0, Json<J5>>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep566", "/ep566")
 ;
 fn handle_ep_566() -> Handled<G6> {
     EP_566.handle(|req| async move {
@@ -6457,7 +6455,7 @@ fn handle_ep_566() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_567: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep567", "/ep567")
+const EP_567: Endpoint<Input<(), Q3, H1, Json<J1>>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::put("ep567", "/ep567")
     .annotate(OpenAPI::Tags(&["stress", "group7"]))
 ;
 fn handle_ep_567() -> Handled<G7> {
@@ -6470,7 +6468,7 @@ fn handle_ep_567() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_568: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<R4>, (), G0> = Endpoint::post("ep568", "/ep568")
+const EP_568: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<R4>, (), G0> = Endpoint::post("ep568", "/ep568")
 ;
 fn handle_ep_568() -> Handled<G0> {
     EP_568.handle(|req| async move {
@@ -6479,7 +6477,7 @@ fn handle_ep_568() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_569: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep569", "/ep569/:id")
+const EP_569: Endpoint<Input<P0, (), H1, Json<J3>>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::put("ep569", "/ep569/:id")
 ;
 fn handle_ep_569() -> Handled<G1> {
     EP_569.handle(|req| async move {
@@ -6489,7 +6487,7 @@ fn handle_ep_569() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep569") })))
     })
 }
-const EP_570: Endpoint<(), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep570", "/ep570")
+const EP_570: Endpoint<Input, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep570", "/ep570")
     .annotate(OpenAPI::Summary("Endpoint 570"))
 ;
 fn handle_ep_570() -> Handled<G2> {
@@ -6501,7 +6499,7 @@ fn handle_ep_570() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_571: Endpoint<Path<P0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep571", "/ep571/:id")
+const EP_571: Endpoint<Input<P0>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep571", "/ep571/:id")
 ;
 fn handle_ep_571() -> Handled<G3> {
     EP_571.handle(|req| async move {
@@ -6512,7 +6510,7 @@ fn handle_ep_571() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_572: Endpoint<Query<Q0>, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep572", "/ep572")
+const EP_572: Endpoint<Input<(), Q0>, response::Ok<Form<R2>>, (), G4> = Endpoint::get("ep572", "/ep572")
 ;
 fn handle_ep_572() -> Handled<G4> {
     EP_572.handle(|req| async move {
@@ -6520,7 +6518,7 @@ fn handle_ep_572() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_573: Endpoint<Headers<H0>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep573", "/ep573")
+const EP_573: Endpoint<Input<(), (), H0>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::get("ep573", "/ep573")
 ;
 fn handle_ep_573() -> Handled<G5> {
     EP_573.handle(|req| async move {
@@ -6530,7 +6528,7 @@ fn handle_ep_573() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_574: Endpoint<(Path<P0>, Query<Q1>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep574", "/ep574/:id")
+const EP_574: Endpoint<Input<P0, Q1>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::get("ep574", "/ep574/:id")
     .annotate(OpenAPI::Tags(&["stress", "group6"]))
 ;
 fn handle_ep_574() -> Handled<G6> {
@@ -6541,7 +6539,7 @@ fn handle_ep_574() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_575: Endpoint<(Path<P0>, Headers<H0>), response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep575", "/ep575/:id")
+const EP_575: Endpoint<Input<P0, (), H0>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep575", "/ep575/:id")
     .annotate(OpenAPI::Summary("Endpoint 575"))
 ;
 fn handle_ep_575() -> Handled<G7> {
@@ -6554,7 +6552,7 @@ fn handle_ep_575() -> Handled<G7> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_576: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<R0>, (), G0> = Endpoint::get("ep576", "/ep576/:id/:slug")
+const EP_576: Endpoint<Input<P1, Q1, H1>, response::Ok<R0>, (), G0> = Endpoint::get("ep576", "/ep576/:id/:slug")
 ;
 fn handle_ep_576() -> Handled<G0> {
     EP_576.handle(|req| async move {
@@ -6563,7 +6561,7 @@ fn handle_ep_576() -> Handled<G0> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_577: Endpoint<Json<J0>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep577", "/ep577")
+const EP_577: Endpoint<Input<(), (), (), Json<J0>>, response::Created<R1, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::post("ep577", "/ep577")
 ;
 fn handle_ep_577() -> Handled<G1> {
     EP_577.handle(|req| async move {
@@ -6573,7 +6571,7 @@ fn handle_ep_577() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R1 { items: vec![], next: None }, LocationH { location: format!("/ep577") })))
     })
 }
-const EP_578: Endpoint<(Path<P0>, Json<J1>), (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep578", "/ep578/:id")
+const EP_578: Endpoint<Input<P0, (), (), Json<J1>>, (response::Ok<R2>, response::Accepted<R4>, response::Created<R0>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::post("ep578", "/ep578/:id")
 ;
 fn handle_ep_578() -> Handled<G2> {
     EP_578.handle(|req| async move {
@@ -6585,7 +6583,7 @@ fn handle_ep_578() -> Handled<G2> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_579: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep579", "/ep579/:id")
+const EP_579: Endpoint<Input<P0, Q1, H1, Json<J2>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::put("ep579", "/ep579/:id")
 ;
 fn handle_ep_579() -> Handled<G3> {
     EP_579.handle(|req| async move {
@@ -6596,7 +6594,7 @@ fn handle_ep_579() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_580: Endpoint<Form<J2>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep580", "/ep580")
+const EP_580: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Form<R4>>, (), G4> = Endpoint::post("ep580", "/ep580")
     .annotate(OpenAPI::Summary("Endpoint 580"))
 ;
 fn handle_ep_580() -> Handled<G4> {
@@ -6605,7 +6603,7 @@ fn handle_ep_580() -> Handled<G4> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_581: Endpoint<Text, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep581", "/ep581")
+const EP_581: Endpoint<Input<(), (), (), Text>, response::Ok<R5>, response::Of<NotFoundError>, G5> = Endpoint::post("ep581", "/ep581")
     .annotate(OpenAPI::Tags(&["stress", "group5"]))
 ;
 fn handle_ep_581() -> Handled<G5> {
@@ -6616,7 +6614,7 @@ fn handle_ep_581() -> Handled<G5> {
         Ok(Responses::new(R5 { token: "t".into(), expires: 0 }))
     })
 }
-const EP_582: Endpoint<Accepts<J3, (codec::Json, codec::Form)>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep582", "/ep582")
+const EP_582: Endpoint<Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>, (response::Ok<R0>, response::Created<R2, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::post("ep582", "/ep582")
 ;
 fn handle_ep_582() -> Handled<G6> {
     EP_582.handle(|req| async move {
@@ -6626,7 +6624,7 @@ fn handle_ep_582() -> Handled<G6> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_583: Endpoint<(Query<Q2>, Headers<H0>), response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep583", "/ep583")
+const EP_583: Endpoint<Input<(), Q2, H0>, response::Ok<Form<R1>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::get("ep583", "/ep583")
 ;
 fn handle_ep_583() -> Handled<G7> {
     EP_583.handle(|req| async move {
@@ -6638,7 +6636,7 @@ fn handle_ep_583() -> Handled<G7> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_584: Endpoint<(Path<P1>, Json<J4>), response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::patch("ep584", "/ep584/:id/:slug")
+const EP_584: Endpoint<Input<P1, (), (), Json<J4>>, response::Ok<R2>, (), With<G0, (Provide<LocalState>,)>> = Endpoint::patch("ep584", "/ep584/:id/:slug")
 ;
 fn handle_ep_584() -> Handled<G0> {
     EP_584.handle_with((State(LocalState { value: 584 }),), |req| async move {
@@ -6648,7 +6646,7 @@ fn handle_ep_584() -> Handled<G0> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_585: Endpoint<(Headers<H0>, Json<J5>), response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep585", "/ep585")
+const EP_585: Endpoint<Input<(), (), H0, Json<J5>>, response::Created<R3, LocationH>, response::Of<NotFoundError>, With<G1, (Provide<LocalState>,)>> = Endpoint::post("ep585", "/ep585")
     .annotate(OpenAPI::Summary("Endpoint 585"))
 ;
 fn handle_ep_585() -> Handled<G1> {
@@ -6660,7 +6658,7 @@ fn handle_ep_585() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R3 { id: 3, tags: vec![] }, LocationH { location: format!("/ep585") })))
     })
 }
-const EP_586: Endpoint<(Query<Q3>, Headers<H1>, Json<J1>), (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep586", "/ep586")
+const EP_586: Endpoint<Input<(), Q3, H1, Json<J1>>, (response::Ok<R4>, response::Accepted<R0>, response::Created<R2>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G2, (RateLimit, Provide<LocalState>)>> = Endpoint::put("ep586", "/ep586")
 ;
 fn handle_ep_586() -> Handled<G2> {
     EP_586.handle_with((RateLimitLayer, State(LocalState { value: 586 })), |req| async move {
@@ -6673,7 +6671,7 @@ fn handle_ep_586() -> Handled<G2> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_587: Endpoint<Accepts<J2, (codec::Json, codec::Form)>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep587", "/ep587")
+const EP_587: Endpoint<Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G3, (RateLimit, Provide<LocalState>)>> = Endpoint::post("ep587", "/ep587")
 ;
 fn handle_ep_587() -> Handled<G3> {
     EP_587.handle_with((RateLimitLayer, State(LocalState { value: 587 })), |req| async move {
@@ -6685,7 +6683,7 @@ fn handle_ep_587() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_588: Endpoint<(Path<P0>, Headers<H1>, Json<J3>), response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::put("ep588", "/ep588/:id")
+const EP_588: Endpoint<Input<P0, (), H1, Json<J3>>, response::Ok<Form<R0>>, (), With<G4, (Provide<LocalState>,)>> = Endpoint::put("ep588", "/ep588/:id")
     .annotate(OpenAPI::Tags(&["stress", "group4"]))
 ;
 fn handle_ep_588() -> Handled<G4> {
@@ -6695,7 +6693,7 @@ fn handle_ep_588() -> Handled<G4> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_589: Endpoint<(), response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep589", "/ep589")
+const EP_589: Endpoint<Input, response::Ok<R1>, response::Of<NotFoundError>, With<G5, (Provide<LocalState>,)>> = Endpoint::get("ep589", "/ep589")
 ;
 fn handle_ep_589() -> Handled<G5> {
     EP_589.handle_with((State(LocalState { value: 589 }),), |req| async move {
@@ -6705,7 +6703,7 @@ fn handle_ep_589() -> Handled<G5> {
         Ok(Responses::new(R1 { items: vec![], next: None }))
     })
 }
-const EP_590: Endpoint<Path<P0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep590", "/ep590/:id")
+const EP_590: Endpoint<Input<P0>, (response::Ok<R2>, response::Created<R4, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), With<G6, (Provide<LocalState>,)>> = Endpoint::get("ep590", "/ep590/:id")
     .annotate(OpenAPI::Summary("Endpoint 590"))
 ;
 fn handle_ep_590() -> Handled<G6> {
@@ -6717,7 +6715,7 @@ fn handle_ep_590() -> Handled<G6> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_591: Endpoint<Query<Q0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep591", "/ep591")
+const EP_591: Endpoint<Input<(), Q0>, response::Ok<Form<R3>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), With<G7, (RateLimit, Provide<LocalState>)>> = Endpoint::get("ep591", "/ep591")
 ;
 fn handle_ep_591() -> Handled<G7> {
     EP_591.handle_with((RateLimitLayer, State(LocalState { value: 591 })), |req| async move {
@@ -6730,7 +6728,7 @@ fn handle_ep_591() -> Handled<G7> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_592: Endpoint<Headers<H0>, response::Ok<R4>, (), G0> = Endpoint::get("ep592", "/ep592")
+const EP_592: Endpoint<Input<(), (), H0>, response::Ok<R4>, (), G0> = Endpoint::get("ep592", "/ep592")
 ;
 fn handle_ep_592() -> Handled<G0> {
     EP_592.handle(|req| async move {
@@ -6739,7 +6737,7 @@ fn handle_ep_592() -> Handled<G0> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_593: Endpoint<(Path<P0>, Query<Q1>), response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep593", "/ep593/:id")
+const EP_593: Endpoint<Input<P0, Q1>, response::Created<R5, LocationH>, response::Of<NotFoundError>, G1> = Endpoint::get("ep593", "/ep593/:id")
 ;
 fn handle_ep_593() -> Handled<G1> {
     EP_593.handle(|req| async move {
@@ -6749,7 +6747,7 @@ fn handle_ep_593() -> Handled<G1> {
         Ok(Responses::new(WithHeaders(R5 { token: "t".into(), expires: 0 }, LocationH { location: format!("/ep593") })))
     })
 }
-const EP_594: Endpoint<(Path<P0>, Headers<H0>), (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep594", "/ep594/:id")
+const EP_594: Endpoint<Input<P0, (), H0>, (response::Ok<R0>, response::Accepted<R2>, response::Created<R4>), (response::Of<NotFoundError>, response::Of<ValidationError>), G2> = Endpoint::get("ep594", "/ep594/:id")
 ;
 fn handle_ep_594() -> Handled<G2> {
     EP_594.handle(|req| async move {
@@ -6761,7 +6759,7 @@ fn handle_ep_594() -> Handled<G2> {
         Ok(Responses::new(R0 { id: 1, name: "user".into() }))
     })
 }
-const EP_595: Endpoint<(Path<P1>, Query<Q1>, Headers<H1>), response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep595", "/ep595/:id/:slug")
+const EP_595: Endpoint<Input<P1, Q1, H1>, response::Ok<Text>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G3> = Endpoint::get("ep595", "/ep595/:id/:slug")
     .annotate(OpenAPI::Summary("Endpoint 595"))
     .annotate(OpenAPI::Tags(&["stress", "group3"]))
 ;
@@ -6774,7 +6772,7 @@ fn handle_ep_595() -> Handled<G3> {
         Ok(Responses::new(String::from("ok")))
     })
 }
-const EP_596: Endpoint<Json<J0>, response::Ok<Form<R2>>, (), G4> = Endpoint::post("ep596", "/ep596")
+const EP_596: Endpoint<Input<(), (), (), Json<J0>>, response::Ok<Form<R2>>, (), G4> = Endpoint::post("ep596", "/ep596")
 ;
 fn handle_ep_596() -> Handled<G4> {
     EP_596.handle(|req| async move {
@@ -6782,7 +6780,7 @@ fn handle_ep_596() -> Handled<G4> {
         Ok(Responses::new(R2 { queued: true, job: 2 }))
     })
 }
-const EP_597: Endpoint<(Path<P0>, Json<J1>), response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep597", "/ep597/:id")
+const EP_597: Endpoint<Input<P0, (), (), Json<J1>>, response::Ok<R3>, response::Of<NotFoundError>, G5> = Endpoint::post("ep597", "/ep597/:id")
 ;
 fn handle_ep_597() -> Handled<G5> {
     EP_597.handle(|req| async move {
@@ -6792,7 +6790,7 @@ fn handle_ep_597() -> Handled<G5> {
         Ok(Responses::new(R3 { id: 3, tags: vec![] }))
     })
 }
-const EP_598: Endpoint<(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>), (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep598", "/ep598/:id")
+const EP_598: Endpoint<Input<P0, Q1, H1, Json<J2>>, (response::Ok<R4>, response::Created<R0, LocationH>), (response::Of<NotFoundError>, response::Of<ValidationError>), G6> = Endpoint::put("ep598", "/ep598/:id")
 ;
 fn handle_ep_598() -> Handled<G6> {
     EP_598.handle(|req| async move {
@@ -6802,7 +6800,7 @@ fn handle_ep_598() -> Handled<G6> {
         Ok(Responses::new(R4 { ok: true }))
     })
 }
-const EP_599: Endpoint<Form<J2>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep599", "/ep599")
+const EP_599: Endpoint<Input<(), (), (), Form<J2>>, response::Ok<Form<R5>>, (response::Of<NotFoundError>, response::Of<ValidationError>, response::Of<TooManyRequests>), G7> = Endpoint::post("ep599", "/ep599")
 ;
 fn handle_ep_599() -> Handled<G7> {
     EP_599.handle(|req| async move {
@@ -6816,7 +6814,7 @@ fn handle_ep_599() -> Handled<G7> {
 }
 // ---- Ungrouped endpoints with own middleware -------------------------------
 
-const EP_LOCAL: Endpoint<(), response::Ok<Text>, (), With<(), (Provide<LocalState>,)>> =
+const EP_LOCAL: Endpoint<Input, response::Ok<Text>, (), With<(), (Provide<LocalState>,)>> =
     Endpoint::get("local", "/local");
 
 fn handle_local() -> ErasedEndpoint {
@@ -6826,7 +6824,7 @@ fn handle_local() -> ErasedEndpoint {
     })
 }
 
-const EP_PLAIN: Endpoint<(Path<P0>, Query<Q2>), response::Ok<R1>, response::Of<NotFoundError>> =
+const EP_PLAIN: Endpoint<Input<P0, Q2>, response::Ok<R1>, response::Of<NotFoundError>> =
     Endpoint::get("plain", "/plain/:id");
 
 fn handle_plain() -> ErasedEndpoint {

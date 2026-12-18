@@ -1,8 +1,7 @@
 use http::Response as HttpResponse;
 #[allow(unused_imports)]
 use ruse::{
-    Body, Endpoint, Errors, Group, GroupDef, Layer, LayerRequest, Middleware, Next, ReplyOf,
-    RequestOf, Responses, Router, With, response,
+    Body, Endpoint, Errors, Group, GroupDef, Layer, LayerRequest, Middleware, Next, ReplyOf, RequestOf, Responses, Router, With, response, Input,
 };
 
 struct Session;
@@ -56,10 +55,10 @@ impl GroupDef for Users {
     type Middleware = (SessionAuth,);
 }
 
-type PingApi = Endpoint<(), response::Ok<()>, (), Users>;
+type PingApi = Endpoint<Input, response::Ok<()>, (), Users>;
 const PING: PingApi = Endpoint::get("ping", "/ping");
 
-type LimitedApi = Endpoint<(), response::Ok<()>, (), With<Users, (RateLimit,)>>;
+type LimitedApi = Endpoint<Input, response::Ok<()>, (), With<Users, (RateLimit,)>>;
 const LIMITED: LimitedApi = Endpoint::get("limited", "/limited");
 
 async fn ping(_req: RequestOf<PingApi>) -> ReplyOf<PingApi> {

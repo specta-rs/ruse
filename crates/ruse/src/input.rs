@@ -1,4 +1,8 @@
-use std::{future::Future, marker::PhantomData};
+use std::{
+    any::{Any, TypeId},
+    future::Future,
+    marker::PhantomData,
+};
 
 use http::HeaderValue;
 use serde::de::DeserializeOwned;
@@ -22,7 +26,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Json, Path, Responses, response};
+/// use ruse::{Endpoint, Json, Responses, response, Input};
 ///
 /// #[derive(serde::Deserialize, specta::Type)]
 /// struct UserPath {
@@ -34,7 +38,7 @@ use crate::{
 ///     name: String,
 /// }
 ///
-/// const UPDATE_USER: Endpoint<(Path<UserPath>, Json<UpdateUser>), response::NoContent> =
+/// const UPDATE_USER: Endpoint<Input<UserPath, (), (), Json<UpdateUser>>, response::NoContent> =
 ///     Endpoint::put("updateUser", "/users/:id");
 ///
 /// let endpoint = UPDATE_USER.handle(|_req| async { Ok(Responses::new(())) });
@@ -57,19 +61,19 @@ pub struct InputMeta {
 
 impl InputMeta {
     /// The schema of the path parameters, if the endpoint declares
-    /// [`Path`](crate::Path).
+    /// path type, `P` in [`Input`].
     pub const fn path(self) -> Option<Schema> {
         self.path
     }
 
     /// The schema of the query parameters, if the endpoint declares
-    /// [`Query`](crate::Query).
+    /// query type, `Q` in [`Input`].
     pub const fn query(self) -> Option<Schema> {
         self.query
     }
 
     /// The schema of the typed headers, if the endpoint declares
-    /// [`Headers`](crate::Headers).
+    /// headers type, `H` in [`Input`].
     pub const fn headers(self) -> Option<Schema> {
         self.headers
     }
@@ -128,14 +132,14 @@ impl InputMeta {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, NoPayload, Path, Responses, Router, client::Args, response};
+/// use ruse::{Endpoint, NoPayload, Responses, Router, client::Args, response, Input};
 ///
 /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// struct UserPath {
 ///     id: u32,
 /// }
 ///
-/// const GET_USER_NAME: Endpoint<Path<UserPath>, response::Ok<String>> =
+/// const GET_USER_NAME: Endpoint<Input<UserPath>, response::Ok<String>> =
 ///     Endpoint::get("getUserName", "/users/:id/name");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -403,14 +407,14 @@ impl Alternative for Body {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Body, Endpoint, Json, Raw, Responses, Router, Text, response};
+/// use ruse::{Body, Endpoint, Json, Raw, Responses, Router, Text, response, Input};
 ///
 /// #[derive(serde::Deserialize, specta::Type)]
 /// struct Webhook {
 ///     event: String,
 /// }
 ///
-/// const WEBHOOK: Endpoint<Raw<Json<Webhook>>, response::Ok<Text>> =
+/// const WEBHOOK: Endpoint<Input<(), (), (), Raw<Json<Webhook>>>, response::Ok<Text>> =
 ///     Endpoint::post("webhook", "/webhooks/github");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -515,6 +519,36 @@ pub(crate) fn match_media(
         .map(|alternative| (alternative, 0))
 }
 
+/// An endpoint's request parts, by position: path `P`, query `Q`, headers
+/// `H` and payload `B`.
+///
+/// A part the endpoint doesn't declare is `()` (or [`NoPayload`] for the
+/// payload), so `Input` alone takes nothing. Write it as the first type
+/// parameter of [`Endpoint`](crate::Endpoint):
+///
+/// ```
+/// use ruse::{Endpoint, Input, Json};
+/// # #[derive(serde::Deserialize, specta::Type)]
+/// # struct UserPath { id: u32 }
+/// # #[derive(serde::Deserialize, specta::Type)]
+/// # struct UpdateUser { name: String }
+///
+/// const UPDATE_USER: Endpoint<Input<UserPath, (), (), Json<UpdateUser>>> =
+///     Endpoint::put("updateUser", "/users/:id");
+/// ```
+///
+/// `P`, `Q` and `H` are flat structs decoded from strings; `()` is
+/// reserved for "not declared". The payload type picks the encoding as well
+/// as the type, as listed on [`Endpoint`](crate::Endpoint).
+#[allow(clippy::type_complexity)]
+pub struct Input<P = (), Q = (), H = (), B = NoPayload>(PhantomData<fn() -> (P, Q, H, B)>);
+
+impl<P, Q, H, B> std::fmt::Debug for Input<P, Q, H, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Input")
+    }
+}
+
 /// A declared payload type, which [`Endpoint::payload`](crate::Endpoint::payload)
 /// can annotate.
 ///
@@ -524,7 +558,7 @@ pub(crate) fn match_media(
 #[diagnostic::on_unimplemented(
     message = "this endpoint has no payload to annotate",
     label = "the endpoint's payload is `{Self}`",
-    note = "declare the payload in the endpoint's input, for example `Endpoint<Json<CreateUser>, ..>`"
+    note = "declare the payload in the endpoint's input, for example `Endpoint<Input<(), (), (), Json<CreateUser>>, ..>`"
 )]
 pub trait DeclaredPayload {}
 
@@ -541,51 +575,86 @@ impl DeclaredPayload for Body {}
 
 impl<P: PayloadPart> DeclaredPayload for Raw<P> {}
 
-crate::parts::payload_part!([P] Raw<P>);
-
 /// Exposes an input's part types and runtime metadata.
 ///
 /// This is how [`Request`](crate::Request) and
-/// [`Args`](crate::client::Args) name the decoded values: an undeclared
-/// path, query or headers part is `()` and an undeclared payload is
-/// [`NoPayload`]. It is implemented for everything that implements
-/// [`InputParts`](crate::InputParts). Users never implement it by hand.
-///
-/// Path, query and header parts are decoded with serde, so a type that
-/// doesn't implement `Deserialize` fails to compile when the endpoint is
-/// handled.
+/// [`Args`](crate::client::Args) name the decoded values. It is only
+/// implemented for [`Input`]. Users never implement it by hand.
 #[doc(hidden)]
-pub trait InputType {
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not an endpoint input",
+    label = "expected `Input<Path, Query, Headers, Payload>`"
+)]
+pub trait InputType: 'static {
     /// The decoded path type.
-    type Path: DeserializeOwned + Send;
+    type Path: DeserializeOwned + Send + 'static;
     /// The decoded query type.
-    type Query: DeserializeOwned + Send;
+    type Query: DeserializeOwned + Send + 'static;
     /// The decoded headers type.
-    type Headers: DeserializeOwned + Send;
+    type Headers: DeserializeOwned + Send + 'static;
     /// The payload declaration.
     type Payload: PayloadPart;
-
-    /// Whether the input declares no path, query or headers part at all.
-    const EMPTY: bool = false;
 
     /// The runtime metadata of every part, with the payload's options.
     fn metadata(payload: PayloadOptions) -> InputMeta;
 
-    /// The empty path value when the input doesn't declare `Path`.
+    /// The empty path value when the input doesn't declare a path.
     #[doc(hidden)]
     fn empty_path() -> Option<Self::Path> {
-        None
+        unit()
     }
 
-    /// The empty query value when the input doesn't declare `Query`.
+    /// The empty query value when the input doesn't declare a query.
     #[doc(hidden)]
     fn empty_query() -> Option<Self::Query> {
-        None
+        unit()
     }
 
-    /// The empty headers value when the input doesn't declare `Headers`.
+    /// The empty headers value when the input doesn't declare headers.
     #[doc(hidden)]
     fn empty_headers() -> Option<Self::Headers> {
-        None
+        unit()
+    }
+}
+
+/// `()` as a `T`, when `T` is `()`: an undeclared part.
+fn unit<T: 'static>() -> Option<T> {
+    let mut unit = Some(());
+    (&mut unit as &mut dyn Any)
+        .downcast_mut::<Option<T>>()
+        .and_then(Option::take)
+}
+
+/// Whether `T` is `()`, an undeclared part. It compiles to a constant.
+#[inline(always)]
+pub(crate) fn is_unit<T: 'static>() -> bool {
+    TypeId::of::<T>() == TypeId::of::<()>()
+}
+
+/// The schema of a declared part, or `None` for `()`.
+fn declared<T: Type + 'static>() -> Option<Schema> {
+    (!is_unit::<T>()).then(Schema::of::<T>)
+}
+
+impl<P, Q, H, B> InputType for Input<P, Q, H, B>
+where
+    P: DeserializeOwned + Type + Send + 'static,
+    Q: DeserializeOwned + Type + Send + 'static,
+    H: DeserializeOwned + Type + Send + 'static,
+    B: PayloadPart,
+{
+    type Path = P;
+    type Query = Q;
+    type Headers = H;
+    type Payload = B;
+
+    fn metadata(payload: PayloadOptions) -> InputMeta {
+        InputMeta {
+            path: declared::<P>(),
+            query: declared::<Q>(),
+            headers: declared::<H>(),
+            payload: B::meta(payload),
+            raw: B::RAW,
+        }
     }
 }

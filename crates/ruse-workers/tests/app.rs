@@ -1,13 +1,13 @@
 //! Validation at the Worker boundary and the lazy builder's public signature.
 
-use ruse::{Endpoint, Request, Responses, Result, Router};
+use ruse::{Endpoint, Input, Request, Responses, Result, Router};
 
-async fn ok(_request: Request<()>) -> Result<Responses<()>> {
+async fn ok(_request: Request<Input>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 fn ping(id: &'static str, path: &'static str) -> ruse::ErasedEndpoint {
-    Endpoint::<()>::get(id, path).handle(ok)
+    Endpoint::<Input>::get(id, path).handle(ok)
 }
 
 #[test]

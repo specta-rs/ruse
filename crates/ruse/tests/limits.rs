@@ -16,7 +16,7 @@ use bytes::Bytes;
 use futures_util::stream;
 use http::{Request as HttpRequest, StatusCode};
 use http_body::{Frame, SizeHint};
-use ruse::{Body, Endpoint, Json, Payload, Query, Responses, Router, Text, response};
+use ruse::{Body, Endpoint, Input, Json, Payload, Responses, Router, Text, response};
 use serde::Deserialize;
 use specta::Type;
 
@@ -32,17 +32,17 @@ struct SearchQuery {
     tags: Vec<String>,
 }
 
-type JsonApi = Endpoint<Json<PayloadBody>, (response::Ok<Text>,)>;
+type JsonApi = Endpoint<Input<(), (), (), Json<PayloadBody>>, (response::Ok<Text>,)>;
 
 const JSON_API: JsonApi =
     Endpoint::post("jsonLimit", "/json-limit").payload(Payload::new().max_size(16));
 
-type TextUploadApi = Endpoint<Text, (response::Ok<Text>,)>;
+type TextUploadApi = Endpoint<Input<(), (), (), Text>, (response::Ok<Text>,)>;
 
 const TEXT_UPLOAD: TextUploadApi =
     Endpoint::post("textLimit", "/text-limit").payload(Payload::new().max_size(16));
 
-type SearchApi = Endpoint<Query<SearchQuery>, (response::Ok<Text>,)>;
+type SearchApi = Endpoint<Input<(), SearchQuery>, (response::Ok<Text>,)>;
 
 const SEARCH: SearchApi = Endpoint::get("search", "/search");
 
@@ -110,7 +110,7 @@ async fn a_huge_declared_body_is_413_without_being_polled_for_multipart() {
             name: String,
         }
 
-        type FormApi = Endpoint<ruse::Multipart<Form>, (response::Ok<Text>,)>;
+        type FormApi = Endpoint<Input<(), (), (), ruse::Multipart<Form>>, (response::Ok<Text>,)>;
         const FORM_API: FormApi =
             Endpoint::post("formLimit", "/form-limit").payload(Payload::new().max_size(64));
         let router =
@@ -189,7 +189,7 @@ async fn a_buffered_form_with_many_distinct_fields_decodes() {
         title: String,
     }
 
-    type FormApi = Endpoint<ruse::Multipart<Form>, (response::Ok<Text>,)>;
+    type FormApi = Endpoint<Input<(), (), (), ruse::Multipart<Form>>, (response::Ok<Text>,)>;
     const FORM_API: FormApi = Endpoint::post("manyFields", "/many-fields");
 
     let mut body = Vec::new();

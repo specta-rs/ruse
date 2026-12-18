@@ -14,7 +14,7 @@ A declaration is an empty type implementing `Middleware`; write every
 associated type out (`()` means none):
 
 ```rust
-use ruse::{Middleware, errors, response};
+use ruse::{Middleware, errors, response, Input};
 
 struct SessionAuth;
 impl Middleware for SessionAuth {
@@ -39,13 +39,13 @@ impl Middleware for SessionAuth {
 Order, outermost first: API → group → endpoint. A middleware's `Requires` must
 be provided by one earlier in that order (compile-time check).
 
-The endpoint never lists middleware errors itself: `ME: Endpoint<(),
+The endpoint never lists middleware errors itself: `ME: Endpoint<Input,
 response::Ok<User>, (), Users>` can still fail with `Unauthorized`.
 
 ## Implement
 
 ```rust
-use ruse::{Body, Errors, LayerRequest, Next};
+use ruse::{Body, Errors, LayerRequest, Next, Input};
 use http::Response as HttpResponse;
 
 struct RequestIdsLayer { next: std::sync::atomic::AtomicU64 }

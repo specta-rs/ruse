@@ -14,8 +14,8 @@ use std::sync::{
 };
 
 use ruse::{
-    Declared, Endpoint, ErasedEndpoint, Errors, Headers, HttpStatus, Json, Path, Payload, Query,
-    Response, Responses, Router, StatusCode, WithHeaders, response,
+    Declared, Endpoint, ErasedEndpoint, Errors, HttpStatus, Input, Json, Payload, Response,
+    Responses, Router, StatusCode, WithHeaders, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -115,10 +115,10 @@ struct Unauthorized;
 //
 // The endpoint's type declares everything:
 //
-//   `Endpoint<In = (), Out = (), Err = ()>`
-//   - `In` lists the request parts the endpoint has, in any order:
-//     `Path<T>`, `Query<T>`, `Headers<T>` and a payload such as `Json<T>`.
-//     One part stands alone; several go in a tuple.
+//   `Endpoint<In = Input, Out = (), Err = ()>`
+//   - `In` is `Input<Path, Query, Headers, Payload>`, by position. A part
+//     the endpoint doesn't take is `()` (`NoPayload` for the payload), and
+//     trailing ones can be left off: `Input<UserPath>` takes just a path.
 //   - `Out` and `Err` are response declarations,
 //     `Response<Status, Body, Headers = NoHeaders>`: one alone, or several
 //     in a tuple. The aliases in `ruse::response` name the common statuses,
@@ -130,7 +130,7 @@ struct Unauthorized;
 // ---------------------------------------------------------------------------
 
 const GET_USER: Endpoint<
-    (Path<UserPath>, Headers<CommonHeaders>),
+    Input<UserPath, (), CommonHeaders>,
     response::Ok<User>,
     response::Of<UserNotFound>,
 > =
@@ -144,7 +144,7 @@ const GET_USER: Endpoint<
 
 /// A GET's input goes in the query. A payload isn't allowed on GET, HEAD or
 /// OPTIONS.
-const LIST_USERS: Endpoint<Query<ListUsersQuery>, response::Ok<UserPage>> =
+const LIST_USERS: Endpoint<Input<(), ListUsersQuery>, response::Ok<UserPage>> =
     Endpoint::get("listUsers", "/users")
         .annotate(OpenAPI::Tags(&["users"]))
         .annotate(OpenAPI::Deprecated(false));
@@ -152,7 +152,7 @@ const LIST_USERS: Endpoint<Query<ListUsersQuery>, response::Ok<UserPage>> =
 const CREATE_USER: Endpoint<
     // JSON body. The request needs `Content-Type: application/json`,
     // otherwise it gets a 415.
-    Json<CreateUser>,
+    Input<(), (), (), Json<CreateUser>>,
     (
         // Typed headers: the handler supplies `WithHeaders(user, location)`.
         response::Created<User, Location>,
@@ -172,12 +172,12 @@ const CREATE_USER: Endpoint<
     .annotate(OpenAPI::Tags(&["users"]));
 
 /// No responses declared, so this responds `204 No Content`.
-const DELETE_USER: Endpoint<Path<UserPath>> =
+const DELETE_USER: Endpoint<Input<UserPath>> =
     Endpoint::delete("deleteUser", "/users/:id").annotate(OpenAPI::Exclude(true)); // routed, but left out of the spec
 
 // Router validation (in `serve`, `generate` and `Router::validate()`) rejects:
 //
-//   Endpoint<Path<ListUsersQuery>> at "/users/:id"
+//   Endpoint<Input<ListUsersQuery>> at "/users/:id"
 //       -> `:id` doesn't match the fields of `ListUsersQuery`
 //   a GET with `Json<CreateUser>`
 //       -> GET can't take a payload
@@ -278,7 +278,7 @@ fn delete_user() -> ErasedEndpoint {
 // ---------------------------------------------------------------------------
 
 fn list_nobody() -> ErasedEndpoint {
-    Endpoint::<(), response::Ok<UserPage>>::get("listNobody", "/inline/users").handle(
+    Endpoint::<Input, response::Ok<UserPage>>::get("listNobody", "/inline/users").handle(
         |_req| async {
             Ok(Responses::new(UserPage {
                 users: vec![],

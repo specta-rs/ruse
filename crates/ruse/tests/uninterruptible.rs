@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use ruse::{Body, Endpoint, Group, Request, Responses, Router, Spawner};
+use ruse::{Body, Endpoint, Group, Input, Request, Responses, Router, Spawner};
 use tokio::sync::Barrier;
 
 fn spawner() -> Spawner {
@@ -37,9 +37,9 @@ fn slow_endpoint(
         Arc::clone(finished),
         Arc::clone(barrier),
     );
-    Endpoint::<()>::get("slow", "/slow")
+    Endpoint::<Input>::get("slow", "/slow")
         .uninterruptible()
-        .handle(move |_request: Request<()>| {
+        .handle(move |_request: Request<Input>| {
             let (started, finished, barrier) = (
                 Arc::clone(&started),
                 Arc::clone(&finished),
@@ -118,8 +118,8 @@ async fn a_group_marks_its_endpoints_uninterruptible() {
 
     let router = Router::new().group(
         Group::<Pings>::new().uninterruptible(true).with(
-            Endpoint::<(), (), (), Pings>::get("ping", "/ping")
-                .handle(|_request: Request<()>| async { Ok(Responses::empty()) }),
+            Endpoint::<Input, (), (), Pings>::get("ping", "/ping")
+                .handle(|_request: Request<Input>| async { Ok(Responses::empty()) }),
         ),
     );
 

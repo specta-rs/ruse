@@ -33,8 +33,7 @@ use crate::{
 ///
 /// ```
 /// use ruse::{
-///     Api, ApiDef, Endpoint, Group, GroupDef, NoPayload, Provide, Responses, Router,
-///     client::Args, response,
+///     Api, ApiDef, Endpoint, Group, GroupDef, NoPayload, Provide, Responses, Router, client::Args, response, Input,
 /// };
 ///
 /// #[derive(Clone)]
@@ -57,7 +56,7 @@ use crate::{
 ///     type Middleware = ();
 /// }
 ///
-/// const REGION: Endpoint<(), response::Ok<String>, (), Status> =
+/// const REGION: Endpoint<Input, response::Ok<String>, (), Status> =
 ///     Endpoint::get("region", "/region");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -84,7 +83,7 @@ use crate::{
 /// would skip the API's middleware; add it with [`Api::group`]:
 ///
 /// ```compile_fail
-/// use ruse::{ApiDef, Group, GroupDef, Provide, Router};
+/// use ruse::{ApiDef, Group, GroupDef, Provide, Router, Input};
 ///
 /// #[derive(Clone)]
 /// struct Config;

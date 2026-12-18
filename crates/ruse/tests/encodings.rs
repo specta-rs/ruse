@@ -3,8 +3,8 @@
 
 use http::{HeaderMap, Request as HttpRequest, StatusCode};
 use ruse::{
-    Accepts, Body, Bytes, DecodeError, DecodeLocation, Endpoint, Form, Json, Payload, ReplyOf,
-    RequestOf, Response, Responses, Router, Text, codec, response,
+    Accepts, Body, Bytes, DecodeError, DecodeLocation, Endpoint, Form, Input, Json, Payload,
+    ReplyOf, RequestOf, Response, Responses, Router, Text, codec, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -61,7 +61,7 @@ async fn send(
     }
 }
 
-type FormApi = Endpoint<Form<CreateUser>, (response::Ok<CreateUser>,)>;
+type FormApi = Endpoint<Input<(), (), (), Form<CreateUser>>, (response::Ok<CreateUser>,)>;
 
 const FORM_API: FormApi = Endpoint::post("form", "/form");
 
@@ -72,7 +72,7 @@ async fn echo_form(req: RequestOf<FormApi>) -> ReplyOf<FormApi> {
 }
 
 type AcceptsApi = Endpoint<
-    Accepts<CreateUser, (codec::Json, codec::Form)>,
+    Input<(), (), (), Accepts<CreateUser, (codec::Json, codec::Form)>>,
     (response::Ok<Accepts<CreateUser, (codec::Json, codec::Form)>>,),
 >;
 
@@ -80,18 +80,18 @@ async fn echo_accepts(req: RequestOf<AcceptsApi>) -> ReplyOf<AcceptsApi> {
     Ok(Responses::new(req.payload))
 }
 
-type TextApi = Endpoint<Text, (response::Ok<Text>,)>;
+type TextApi = Endpoint<Input<(), (), (), Text>, (response::Ok<Text>,)>;
 
 async fn shout(req: RequestOf<TextApi>) -> ReplyOf<TextApi> {
     Ok(Responses::new(req.payload.to_uppercase()))
 }
 
-type CsvApi = Endpoint<(), (response::Ok<Text<&'static str>>,)>;
+type CsvApi = Endpoint<Input, (response::Ok<Text<&'static str>>,)>;
 
 const CSV: CsvApi =
     Endpoint::get("csv", "/csv").responses((Response::new().content_type("text/csv"),));
 
-type BytesApi = Endpoint<Bytes, (response::Ok<Bytes<Vec<u8>>>,)>;
+type BytesApi = Endpoint<Input<(), (), (), Bytes>, (response::Ok<Bytes<Vec<u8>>>,)>;
 
 async fn reverse(req: RequestOf<BytesApi>) -> ReplyOf<BytesApi> {
     let mut bytes = req.payload.to_vec();
@@ -99,18 +99,18 @@ async fn reverse(req: RequestOf<BytesApi>) -> ReplyOf<BytesApi> {
     Ok(Responses::new(bytes))
 }
 
-type PngApi = Endpoint<Bytes, (response::Ok,)>;
+type PngApi = Endpoint<Input<(), (), (), Bytes>, (response::Ok,)>;
 
 const PNG: PngApi = Endpoint::post("png", "/png").payload(Payload::new().content_type("image/png"));
 
-type LimitedApi = Endpoint<Json<CreateUser>, (response::Ok,)>;
+type LimitedApi = Endpoint<Input<(), (), (), Json<CreateUser>>, (response::Ok,)>;
 
 const LIMITED: LimitedApi =
     Endpoint::post("limited", "/limited").payload(Payload::new().max_size(16));
 
-type JsonApi = Endpoint<Json<CreateUser>, (response::Created<Json<User>>,)>;
+type JsonApi = Endpoint<Input<(), (), (), Json<CreateUser>>, (response::Created<Json<User>>,)>;
 
-const PROBLEM: Endpoint<(), (response::Ok<User>,)> = Endpoint::get("problem", "/problem")
+const PROBLEM: Endpoint<Input, (response::Ok<User>,)> = Endpoint::get("problem", "/problem")
     .responses((Response::new().content_type("application/problem+json"),));
 
 fn router() -> Router {
@@ -395,7 +395,7 @@ mod xml {
     use super::*;
     use ruse::Xml;
 
-    type XmlApi = Endpoint<Xml<User>, (response::Ok<Xml<User>>,)>;
+    type XmlApi = Endpoint<Input<(), (), (), Xml<User>>, (response::Ok<Xml<User>>,)>;
 
     #[tokio::test]
     async fn round_trips_xml() {
@@ -421,14 +421,14 @@ mod xml {
 
 mod one_of {
     use super::*;
-    use ruse::{OneOf, ValidationErrorKind, one_of::Two};
+    use ruse::{Input, OneOf, ValidationErrorKind, one_of::Two};
 
     #[derive(Deserialize, Type)]
     struct Note {
         text: String,
     }
 
-    type NoteApi = Endpoint<OneOf<(Json<Note>, Text)>, (response::Ok<Text>,)>;
+    type NoteApi = Endpoint<Input<(), (), (), OneOf<(Json<Note>, Text)>>, (response::Ok<Text>,)>;
 
     async fn note(req: RequestOf<NoteApi>) -> ReplyOf<NoteApi> {
         Ok(Responses::new(match req.payload {
@@ -470,7 +470,8 @@ mod one_of {
         assert_eq!(other.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
-    type RawOrJsonApi = Endpoint<OneOf<(Json<Note>, Bytes)>, (response::Ok<Text>,)>;
+    type RawOrJsonApi =
+        Endpoint<Input<(), (), (), OneOf<(Json<Note>, Bytes)>>, (response::Ok<Text>,)>;
 
     #[tokio::test]
     async fn bytes_are_the_fallback() {
@@ -503,7 +504,7 @@ mod one_of {
 
     #[test]
     fn alternatives_must_not_share_a_content_type() {
-        type Ambiguous = Endpoint<OneOf<(Json<Note>, CreateUser)>>;
+        type Ambiguous = Endpoint<Input<(), (), (), OneOf<(Json<Note>, CreateUser)>>>;
         let router = Router::new()
             .with(Ambiguous::post("ambiguous", "/x").handle(|_| async { Ok(Responses::empty()) }));
         assert_eq!(

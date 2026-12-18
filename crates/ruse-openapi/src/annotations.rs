@@ -10,14 +10,14 @@ use ruse::{Annotation, ErasedEndpoint, Schema};
 /// definitions:
 ///
 /// ```
-/// use ruse::{Endpoint, Path, response};
+/// use ruse::{Endpoint, response, Input};
 /// use ruse_openapi::OpenAPI;
 /// # #[derive(serde::Deserialize, specta::Type)]
 /// # struct UserPath { id: u32 }
 /// # #[derive(serde::Serialize, specta::Type)]
 /// # struct User { id: u32 }
 ///
-/// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>> =
+/// const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>> =
 ///     Endpoint::get("getUser", "/users/:id")
 ///         .annotate(OpenAPI::Summary("Fetch a user by id"))
 ///         .annotate(OpenAPI::Tags(&["users"]));
@@ -82,7 +82,7 @@ impl OpenAPI {
     /// - **Router** passed to [`generate`](crate::generate): `info.summary`.
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router};
+    /// use ruse::{Endpoint, Responses, Router, Input};
     /// use ruse_openapi::{Info, OpenAPI};
     ///
     /// const PING: Endpoint = Endpoint::get("ping", "/ping").annotate(OpenAPI::Summary("Check the API is up"));
@@ -114,14 +114,14 @@ impl OpenAPI {
     ///   `info.description`.
     ///
     /// ```
-    /// use ruse::{Endpoint, Json, Payload, Response, Responses, Router, response};
+    /// use ruse::{Endpoint, Json, Payload, Response, Responses, Router, response, Input};
     /// use ruse_openapi::{Info, OpenAPI};
     /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
     /// # struct CreateUser { name: String }
     /// # #[derive(serde::Serialize, specta::Type)]
     /// # struct User { id: u32, name: String }
     ///
-    /// const CREATE_USER: Endpoint<Json<CreateUser>, response::Created<User>> =
+    /// const CREATE_USER: Endpoint<Input<(), (), (), Json<CreateUser>>, response::Created<User>> =
     ///     Endpoint::post("createUser", "/users")
     ///         .annotate(OpenAPI::Description("Creates a user."))
     ///         .payload(Payload::new().annotate(OpenAPI::Description("The new user")))
@@ -212,7 +212,7 @@ impl OpenAPI {
     ///   `externalDocs`.
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router};
+    /// use ruse::{Endpoint, Responses, Router, Input};
     /// use ruse_openapi::{ExternalDocs, Info, OpenAPI};
     ///
     /// const PING: Endpoint = Endpoint::get("ping", "/ping").annotate(OpenAPI::ExternalDocs(&ExternalDocs {
@@ -255,7 +255,7 @@ impl OpenAPI {
     /// promoted on its own, so the inline form wraps it in a `const` block.
     ///
     /// ```
-    /// use ruse::{Router, Schema};
+    /// use ruse::{Router, Schema, Input};
     /// use ruse_openapi::{Info, OpenAPI};
     ///
     /// #[derive(serde::Serialize, specta::Type)]
@@ -297,7 +297,7 @@ impl OpenAPI {
     /// [`Error::Override`](crate::Error::Override).
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router};
+    /// use ruse::{Endpoint, Responses, Router, Input};
     /// use ruse_openapi::{Info, OpenAPI};
     ///
     /// const PING: Endpoint = Endpoint::get("ping", "/ping")
@@ -356,7 +356,7 @@ impl OpenAPI {
     /// endpoint overrides a group's `Deprecated(true)` default.
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router};
+    /// use ruse::{Endpoint, Responses, Router, Input};
     /// use ruse_openapi::{Info, OpenAPI};
     ///
     /// const OLD: Endpoint = Endpoint::get("oldPing", "/v1/ping").annotate(OpenAPI::Deprecated(true));
@@ -383,7 +383,7 @@ impl OpenAPI {
     /// get an entry in the document's `tags` list.
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router};
+    /// use ruse::{Endpoint, Responses, Router, Input};
     /// use ruse_openapi::{Info, OpenAPI};
     ///
     /// const PING: Endpoint = Endpoint::get("ping", "/ping")
@@ -416,7 +416,7 @@ impl OpenAPI {
     /// excluded this way.
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router};
+    /// use ruse::{Endpoint, Responses, Router, Input};
     /// use ruse_openapi::{Info, OpenAPI};
     ///
     /// const DEBUG: Endpoint = Endpoint::get("debug", "/debug").annotate(OpenAPI::Exclude(true));
@@ -441,7 +441,7 @@ impl OpenAPI {
 /// marker key is private to this crate.
 ///
 /// ```
-/// use ruse::{Endpoint, Responses};
+/// use ruse::{Endpoint, Responses, Input};
 /// use ruse_openapi::OpenAPI;
 ///
 /// const PING: Endpoint = Endpoint::get("ping", "/ping").annotate(OpenAPI::Summary("Check the API is up"));

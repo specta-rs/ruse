@@ -34,11 +34,11 @@ pub const DEFAULT_MAX_SIZE: u64 = 2 * 1024 * 1024;
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Json, Payload, Responses, response};
+/// use ruse::{Endpoint, Json, Payload, Responses, response, Input};
 /// # #[derive(serde::Deserialize, specta::Type)]
 /// # struct CreateUser { name: String }
 ///
-/// const CREATE_USER: Endpoint<Json<CreateUser>, response::Created> =
+/// const CREATE_USER: Endpoint<Input<(), (), (), Json<CreateUser>>, response::Created> =
 ///     Endpoint::post("createUser", "/users").payload(Payload::new().max_size(64 * 1024));
 ///
 /// let endpoint = CREATE_USER.handle(|_req| async { Ok(Responses::new(())) });
@@ -133,9 +133,9 @@ impl PayloadOptions {
 /// A request over a limit is answered with `413` before the handler runs:
 ///
 /// ```
-/// use ruse::{Body, Endpoint, Payload, Responses, Router, Text, response};
+/// use ruse::{Body, Endpoint, Payload, Responses, Router, Text, response, Input};
 ///
-/// const NOTE: Endpoint<Text, response::Ok<Text>> =
+/// const NOTE: Endpoint<Input<(), (), (), Text>, response::Ok<Text>> =
 ///     Endpoint::post("note", "/notes").payload(Payload::new().max_size(8));
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -158,7 +158,7 @@ impl PayloadOptions {
 /// A multipart upload usually sets several limits at once:
 ///
 /// ```
-/// use ruse::{Endpoint, File, Multipart, Payload, response};
+/// use ruse::{Endpoint, File, Multipart, Payload, response, Input};
 ///
 /// #[derive(serde::Deserialize, specta::Type)]
 /// struct Upload {
@@ -166,7 +166,7 @@ impl PayloadOptions {
 ///     attachments: Vec<File>,
 /// }
 ///
-/// const UPLOAD: Endpoint<Multipart<Upload>, response::Created> =
+/// const UPLOAD: Endpoint<Input<(), (), (), Multipart<Upload>>, response::Created> =
 ///     Endpoint::post("upload", "/uploads").payload(
 ///         Payload::new()
 ///             .max_size(100 * 1024 * 1024)
@@ -210,9 +210,9 @@ impl<B> Payload<B> {
     /// accepts any content type until one is set here.
     ///
     /// ```
-    /// use ruse::{Body, Bytes, Endpoint, Payload, Responses, Router, response};
+    /// use ruse::{Body, Bytes, Endpoint, Payload, Responses, Router, response, Input};
     ///
-    /// const SET_AVATAR: Endpoint<Bytes, response::NoContent> =
+    /// const SET_AVATAR: Endpoint<Input<(), (), (), Bytes>, response::NoContent> =
     ///     Endpoint::put("setAvatar", "/avatar").payload(Payload::new().content_type("image/png"));
     ///
     /// # #[tokio::main(flavor = "current_thread")]

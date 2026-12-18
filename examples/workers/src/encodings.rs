@@ -12,8 +12,9 @@ use std::{
 
 use futures_util::stream;
 use ruse::{
-    Accepts, Body, Endpoint, ErasedEndpoint, Event, File, Form, Json, Multipart, MultipartStream,
-    OneOf, Response, Responses, Router, Sse, Text, WebSocket, codec, one_of::Two, response,
+    Accepts, Body, Endpoint, ErasedEndpoint, Event, File, Form, Input, Json, Multipart,
+    MultipartStream, OneOf, Response, Responses, Router, Sse, Text, WebSocket, codec, one_of::Two,
+    response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -26,7 +27,7 @@ struct Signup {
 }
 
 const SIGNUP: Endpoint<
-    Accepts<Signup, (codec::Form, codec::Json)>,
+    Input<(), (), (), Accepts<Signup, (codec::Form, codec::Json)>>,
     response::Created<Accepts<Signup, (codec::Json, codec::Form)>>,
 > = Endpoint::post("signup", "/signup");
 
@@ -34,7 +35,8 @@ fn signup() -> ErasedEndpoint {
     SIGNUP.handle(|req| async move { Ok(Responses::new(req.payload)) })
 }
 
-const SHOUT: Endpoint<Form<Signup>, response::Ok<Text>> = Endpoint::post("shout", "/shout");
+const SHOUT: Endpoint<Input<(), (), (), Form<Signup>>, response::Ok<Text>> =
+    Endpoint::post("shout", "/shout");
 
 fn shout() -> ErasedEndpoint {
     SHOUT.handle(|req| async move { Ok(Responses::new(req.payload.email.to_uppercase())) })
@@ -53,7 +55,7 @@ struct Stored {
     parts: u32,
 }
 
-const AVATAR: Endpoint<Multipart<Avatar>, response::Created<Stored>> =
+const AVATAR: Endpoint<Input<(), (), (), Multipart<Avatar>>, response::Created<Stored>> =
     Endpoint::post("uploadAvatar", "/avatar");
 
 fn avatar() -> ErasedEndpoint {
@@ -71,7 +73,7 @@ fn avatar() -> ErasedEndpoint {
     })
 }
 
-const VIDEO: Endpoint<MultipartStream<Avatar>, response::Created<Stored>> =
+const VIDEO: Endpoint<Input<(), (), (), MultipartStream<Avatar>>, response::Created<Stored>> =
     Endpoint::post("uploadVideo", "/videos");
 
 fn video() -> ErasedEndpoint {
@@ -88,7 +90,8 @@ fn video() -> ErasedEndpoint {
     })
 }
 
-const COUNT: Endpoint<Body, response::Ok<Stored>> = Endpoint::post("count", "/count");
+const COUNT: Endpoint<Input<(), (), (), Body>, response::Ok<Stored>> =
+    Endpoint::post("count", "/count");
 
 fn count() -> ErasedEndpoint {
     COUNT.handle(|req| async move {
@@ -102,7 +105,7 @@ fn count() -> ErasedEndpoint {
     })
 }
 
-const DOWNLOAD: Endpoint<(), response::Ok<Body>> = Endpoint::get("download", "/download")
+const DOWNLOAD: Endpoint<Input, response::Ok<Body>> = Endpoint::get("download", "/download")
     .responses(Response::new().content_type("application/zip"));
 
 fn download() -> ErasedEndpoint {
@@ -119,7 +122,7 @@ struct Note {
     text: String,
 }
 
-const NOTE: Endpoint<OneOf<(Json<Note>, Text)>, response::Ok<Text>> =
+const NOTE: Endpoint<Input<(), (), (), OneOf<(Json<Note>, Text)>>, response::Ok<Text>> =
     Endpoint::post("note", "/note");
 
 fn note() -> ErasedEndpoint {
@@ -141,7 +144,7 @@ struct Done {
     after: u32,
 }
 
-const TICKS: Endpoint<(), response::Ok<Sse<Tick, Done>>> = Endpoint::get("ticks", "/ticks");
+const TICKS: Endpoint<Input, response::Ok<Sse<Tick, Done>>> = Endpoint::get("ticks", "/ticks");
 
 #[derive(Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -157,7 +160,7 @@ struct ServerMessage {
 
 type Chat = WebSocket<ClientMessage, ServerMessage>;
 
-const CHAT: Endpoint<(), response::SwitchingProtocols<Chat>> = Endpoint::get("chat", "/chat");
+const CHAT: Endpoint<Input, response::SwitchingProtocols<Chat>> = Endpoint::get("chat", "/chat");
 
 /// A Workers `Delay`, which never leaves the runtime's single thread.
 struct Sleep(SendWrapper<Pin<Box<Delay>>>);

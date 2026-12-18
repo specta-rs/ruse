@@ -1,7 +1,7 @@
 error[E0283]: type annotations needed
-  --> tests/ui/middleware_provides_duplicate.rs:38:5
+  --> tests/ui/middleware_provides_duplicate.rs:37:5
    |
-38 |     well_formed::<Users, _>();
+37 |     well_formed::<Users, _>();
    |     ^^^^^^^^^^^^^^^^^^^^^^^ cannot infer type of the type parameter `Idx` declared on the function `well_formed`
    |
    = note: multiple `impl`s satisfying `Cons<Session, Cons<Session, Nil>>: Has<Session, _>` found in the `ruse` crate:
@@ -13,9 +13,9 @@ error[E0283]: type annotations needed
    = note: 2 redundant requirements hidden
    = note: required for `Cons<Auth, Cons<Auth, Nil>>` to implement `ruse::middleware::Chain<Nil, Cons<Nil, Cons<Nil, Cons<_, Cons<_, Nil>>>>>`
 note: required by a bound in `well_formed`
-  --> tests/ui/middleware_provides_duplicate.rs:26:20
+  --> tests/ui/middleware_provides_duplicate.rs:25:20
    |
-24 | fn well_formed<S: Stack, Idx>()
-25 | where
-26 |     S::Middleware: Chain<Nil, Idx>,
+23 | fn well_formed<S: Stack, Idx>()
+24 | where
+25 |     S::Middleware: Chain<Nil, Idx>,
    |                    ^^^^^^^^^^^^^^^ required by this bound in `well_formed`

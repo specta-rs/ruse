@@ -1,6 +1,5 @@
 use ruse::{
-    Endpoint, GroupDef, Middleware, Router, errors, response,
-    security::{Bearer, Name},
+    Endpoint, GroupDef, Middleware, Router, errors, response, security::{Bearer, Name}, Input,
 };
 
 struct Session;
@@ -23,7 +22,7 @@ impl GroupDef for Users {
     type Middleware = (SessionAuth,);
 }
 
-const ME: Endpoint<(), response::Ok<()>, (), Users> = Endpoint::get("me", "/me");
+const ME: Endpoint<Input, response::Ok<()>, (), Users> = Endpoint::get("me", "/me");
 
 async fn call() {
     // The client never authenticated for `SessionAuth`.

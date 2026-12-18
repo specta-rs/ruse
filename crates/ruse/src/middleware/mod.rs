@@ -66,11 +66,7 @@
 //! ```
 //! use http::Response as HttpResponse;
 //! use ruse::{
-//!     Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Layer, LayerRequest, Middleware,
-//!     Next, Responses, Router, With,
-//!     client::{Args, Client, ClientError},
-//!     errors, response,
-//!     test::RouterTransport,
+//!     Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Layer, LayerRequest, Middleware, Next, Responses, Router, With, client::{Args, Client, ClientError}, errors, response, test::RouterTransport, Input,
 //! };
 //!
 //! /// The request's id, provided by `RequestIds`.
@@ -122,9 +118,9 @@
 //! }
 //!
 //! // `WHOAMI` runs `RequestIds`, then `UserHeader`. `RESET` runs `RootOnly` too.
-//! const WHOAMI: Endpoint<(), response::Ok<String>, (), Admin> =
+//! const WHOAMI: Endpoint<Input, response::Ok<String>, (), Admin> =
 //!     Endpoint::get("whoami", "/whoami");
-//! const RESET: Endpoint<(), response::Ok<String>, (), With<Admin, (RootOnly,)>> =
+//! const RESET: Endpoint<Input, response::Ok<String>, (), With<Admin, (RootOnly,)>> =
 //!     Endpoint::post("reset", "/reset");
 //!
 //! // Layers: the behaviour. Dependencies would be fields.
@@ -250,6 +246,7 @@
 //! - an API policy that rejects an endpoint ([`Admits`]);
 //! - calling a secured endpoint from a client that hasn't authenticated
 //!   ([`Authenticated`]).
+#[rustfmt::skip] // generated impls, kept on one line each
 pub mod list;
 mod runtime;
 
@@ -295,7 +292,7 @@ use list::{AllUnique, Concat, Cons, Has, List, Nil, Remove, Subset, TypeList};
 /// provides:
 ///
 /// ```
-/// use ruse::{Middleware, errors, response};
+/// use ruse::{Middleware, errors, response, Input};
 ///
 /// struct Session {
 ///     tenant: u64,
@@ -322,7 +319,7 @@ use list::{AllUnique, Concat, Cons, Has, List, Nil, Remove, Subset, TypeList};
 ///
 /// ```compile_fail,E0277
 /// # use http::Response as HttpResponse;
-/// # use ruse::{Body, Endpoint, Errors, GroupDef, Layer, LayerRequest, Middleware, Next, Responses, response};
+/// # use ruse::{Body, Endpoint, Errors, GroupDef, Layer, LayerRequest, Middleware, Next, Responses, response, Input};
 /// struct Session;
 ///
 /// struct Auth;
@@ -349,7 +346,7 @@ use list::{AllUnique, Concat, Cons, Has, List, Nil, Remove, Subset, TypeList};
 ///     type Middleware = (NeedsSession, Auth);
 /// }
 ///
-/// const ME: Endpoint<(), response::Ok<String>, (), Users> = Endpoint::get("me", "/me");
+/// const ME: Endpoint<Input, response::Ok<String>, (), Users> = Endpoint::get("me", "/me");
 /// let _ = ME.handle(|_req| async { Ok(Responses::new(String::new())) });
 /// ```
 ///
@@ -359,7 +356,7 @@ use list::{AllUnique, Concat, Cons, Has, List, Nil, Remove, Subset, TypeList};
 /// of the values in a newtype:
 ///
 /// ```compile_fail,E0283
-/// # use ruse::{Endpoint, GroupDef, Middleware, Responses, response};
+/// # use ruse::{Endpoint, GroupDef, Middleware, Responses, response, Input};
 /// struct Session;
 ///
 /// struct Auth;
@@ -377,7 +374,7 @@ use list::{AllUnique, Concat, Cons, Has, List, Nil, Remove, Subset, TypeList};
 ///     type Middleware = (Auth, Auth);
 /// }
 ///
-/// const ME: Endpoint<(), response::Ok<String>, (), Users> = Endpoint::get("me", "/me");
+/// const ME: Endpoint<Input, response::Ok<String>, (), Users> = Endpoint::get("me", "/me");
 /// let _ = ME.handle(|_req| async { Ok(Responses::new(String::new())) });
 /// ```
 pub trait Middleware: 'static {
@@ -414,7 +411,7 @@ pub trait Middleware: 'static {
     /// The default has none. Override it to describe an error in `OpenAPI`:
     ///
     /// ```
-    /// use ruse::{Middleware, Response, errors, response};
+    /// use ruse::{Middleware, Response, errors, response, Input};
     /// use ruse_openapi::OpenAPI;
     ///
     /// struct SessionAuth;
@@ -439,7 +436,7 @@ pub trait Middleware: 'static {
     /// layer does:
     ///
     /// ```
-    /// use ruse::{Endpoint, Middleware, Router, With, response, security::{Bearer, Name}};
+    /// use ruse::{Endpoint, Middleware, Router, With, response, security::{Bearer, Name}, Input};
     /// # use ruse::{Body, Errors, LayerRequest, Next, Responses, security::{CredentialOf, SecurityLayer}};
     /// # use http::Response as HttpResponse;
     ///
@@ -469,7 +466,7 @@ pub trait Middleware: 'static {
     /// #     }
     /// # }
     ///
-    /// const APPROVE: Endpoint<(), response::Ok<String>, (), With<(), (CanApprove,)>> =
+    /// const APPROVE: Endpoint<Input, response::Ok<String>, (), With<(), (CanApprove,)>> =
     ///     Endpoint::post("approve", "/approve");
     ///
     /// let router = Router::new().with(APPROVE.handle_with((CanApproveLayer,), |_req| async {
@@ -594,8 +591,7 @@ impl<T: TypeList<List: Middlewares>> MiddlewareList for T {}
 /// ```
 /// use http::Response as HttpResponse;
 /// use ruse::{
-///     Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Layer, LayerRequest, Middleware,
-///     Next, Responses, response,
+///     Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Layer, LayerRequest, Middleware, Next, Responses, response, Input,
 /// };
 ///
 /// /// Adds `x-powered-by` to every response.
@@ -635,7 +631,7 @@ impl<T: TypeList<List: Middlewares>> MiddlewareList for T {}
 ///     type Middleware = ();
 /// }
 ///
-/// const PING: Endpoint<(), response::Ok<String>, (), Health> = Endpoint::get("ping", "/ping");
+/// const PING: Endpoint<Input, response::Ok<String>, (), Health> = Endpoint::get("ping", "/ping");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
@@ -693,8 +689,7 @@ impl ApiDef for () {
 /// ```
 /// use http::Response as HttpResponse;
 /// use ruse::{
-///     Admits, ApiDef, Body, Endpoint, Errors, GroupDef, Layer, LayerRequest, Middleware, Next,
-///     Responses, With, middleware::list::Cons, response,
+///     Admits, ApiDef, Body, Endpoint, Errors, GroupDef, Layer, LayerRequest, Middleware, Next, Responses, With, middleware::list::Cons, response, Input,
 /// };
 ///
 /// struct Audit;
@@ -729,7 +724,7 @@ impl ApiDef for () {
 ///     type Middleware = ();
 /// }
 ///
-/// const DELETE: Endpoint<(), response::Ok<String>, (), With<Admin, (Audit,)>> =
+/// const DELETE: Endpoint<Input, response::Ok<String>, (), With<Admin, (Audit,)>> =
 ///     Endpoint::delete("delete", "/things");
 ///
 /// let _ = DELETE.handle_with((AuditLayer,), |_req| async {
@@ -743,7 +738,7 @@ impl ApiDef for () {
 /// trait bound `AuditFirst: Admits<Nil>` is not satisfied":
 ///
 /// ```compile_fail,E0277
-/// # use ruse::{Admits, ApiDef, Endpoint, GroupDef, Middleware, Responses, middleware::list::Cons, response};
+/// # use ruse::{Admits, ApiDef, Endpoint, GroupDef, Middleware, Responses, middleware::list::Cons, response, Input};
 /// # struct Audit;
 /// # impl Middleware for Audit {
 /// #     type Provides = ();
@@ -765,7 +760,7 @@ impl ApiDef for () {
 /// #     type Middleware = ();
 /// # }
 /// // No `With<Admin, (Audit,)>`: the policy rejects it.
-/// const DELETE: Endpoint<(), response::Ok<String>, (), Admin> =
+/// const DELETE: Endpoint<Input, response::Ok<String>, (), Admin> =
 ///     Endpoint::delete("delete", "/things");
 ///
 /// let _ = DELETE.handle(|_req| async { Ok(Responses::new(String::new())) });
@@ -790,7 +785,7 @@ impl<Own> Admits<Own> for () {}
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Group, GroupDef, Provide, Responses, Router, response};
+/// use ruse::{Endpoint, Group, GroupDef, Provide, Responses, Router, response, Input};
 ///
 /// #[derive(Clone)]
 /// struct Db {
@@ -806,7 +801,7 @@ impl<Own> Admits<Own> for () {}
 /// }
 ///
 /// // Served at `/users/count`, with the operation id `users.count`.
-/// const COUNT: Endpoint<(), response::Ok<usize>, (), Users> = Endpoint::get("count", "/count");
+/// const COUNT: Endpoint<Input, response::Ok<usize>, (), Users> = Endpoint::get("count", "/count");
 ///
 /// let users = Group::<Users>::new()
 ///     .state(Db { users: vec!["ferris".into()] })
@@ -851,8 +846,7 @@ pub trait GroupDef: 'static {
 /// ```
 /// use http::Response as HttpResponse;
 /// use ruse::{
-///     Body, Endpoint, Errors, Layer, LayerRequest, Middleware, Next, Responses, Router, With,
-///     response,
+///     Body, Endpoint, Errors, Layer, LayerRequest, Middleware, Next, Responses, Router, With, response, Input,
 /// };
 ///
 /// struct NoStore;
@@ -878,7 +872,7 @@ pub trait GroupDef: 'static {
 ///     }
 /// }
 ///
-/// const TIME: Endpoint<(), response::Ok<u64>, (), With<(), (NoStore,)>> =
+/// const TIME: Endpoint<Input, response::Ok<u64>, (), With<(), (NoStore,)>> =
 ///     Endpoint::get("time", "/time");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -927,11 +921,11 @@ mod sealed {
 /// endpoint's group". Implement [`GroupDef`] for it:
 ///
 /// ```compile_fail,E0277
-/// use ruse::{Endpoint, response};
+/// use ruse::{Endpoint, response, Input};
 ///
 /// struct NotAGroup;
 ///
-/// const PING: Endpoint<(), response::Ok<()>, (), NotAGroup> = Endpoint::get("ping", "/ping");
+/// const PING: Endpoint<Input, response::Ok<()>, (), NotAGroup> = Endpoint::get("ping", "/ping");
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be an endpoint's group",
@@ -1123,7 +1117,7 @@ impl<G: GroupDef> Membership for G {
 /// convenient way to define a handler next to its endpoint:
 ///
 /// ```
-/// use ruse::{Endpoint, Group, GroupDef, Handled, Responses, Router, response};
+/// use ruse::{Endpoint, Group, GroupDef, Handled, Responses, Router, response, Input};
 ///
 /// struct Users;
 /// impl GroupDef for Users {
@@ -1132,7 +1126,7 @@ impl<G: GroupDef> Membership for G {
 ///     type Middleware = ();
 /// }
 ///
-/// const COUNT: Endpoint<(), response::Ok<u32>, (), Users> = Endpoint::get("count", "/count");
+/// const COUNT: Endpoint<Input, response::Ok<u32>, (), Users> = Endpoint::get("count", "/count");
 ///
 /// fn count() -> Handled<Users> {
 ///     COUNT.handle(|_req| async { Ok(Responses::new(1)) })
@@ -1149,14 +1143,14 @@ impl<G: GroupDef> Membership for G {
 /// router or API:
 ///
 /// ```compile_fail,E0308
-/// # use ruse::{Endpoint, GroupDef, Responses, Router, response};
+/// # use ruse::{Endpoint, GroupDef, Responses, Router, response, Input};
 /// # struct Users;
 /// # impl GroupDef for Users {
 /// #     const ID: &'static str = "users";
 /// #     type Api = ();
 /// #     type Middleware = ();
 /// # }
-/// # const COUNT: Endpoint<(), response::Ok<u32>, (), Users> = Endpoint::get("count", "/count");
+/// # const COUNT: Endpoint<Input, response::Ok<u32>, (), Users> = Endpoint::get("count", "/count");
 /// let _ = Router::new().with(COUNT.handle(|_req| async { Ok(Responses::new(1)) }));
 /// ```
 pub struct Handled<G> {
@@ -1186,7 +1180,7 @@ impl<G> std::fmt::Debug for Handled<G> {
 /// [`ClientError::Declared`](crate::client::ClientError::Declared).
 ///
 /// ```
-/// use ruse::{Endpoint, Errors, GroupDef, Middleware, ReplyOf, errors, response};
+/// use ruse::{Endpoint, Errors, GroupDef, Middleware, ReplyOf, errors, response, Input};
 ///
 /// struct SessionAuth;
 /// impl Middleware for SessionAuth {
@@ -1203,7 +1197,7 @@ impl<G> std::fmt::Debug for Handled<G> {
 ///     type Middleware = (SessionAuth,);
 /// }
 ///
-/// type GetUserApi = Endpoint<(), response::Ok<String>, response::Of<errors::NotFound>, Users>;
+/// type GetUserApi = Endpoint<Input, response::Ok<String>, response::Of<errors::NotFound>, Users>;
 ///
 /// // The endpoint's own error and its middleware's.
 /// let _: ReplyOf<GetUserApi> = Err(Errors::new(errors::NotFound));
@@ -1214,7 +1208,7 @@ impl<G> std::fmt::Debug for Handled<G> {
 /// response or error of this endpoint":
 ///
 /// ```compile_fail,E0277
-/// # use ruse::{Endpoint, Errors, GroupDef, Middleware, ReplyOf, errors, response};
+/// # use ruse::{Endpoint, Errors, GroupDef, Middleware, ReplyOf, errors, response, Input};
 /// # struct SessionAuth;
 /// # impl Middleware for SessionAuth {
 /// #     type Provides = ();
@@ -1228,7 +1222,7 @@ impl<G> std::fmt::Debug for Handled<G> {
 /// #     type Api = ();
 /// #     type Middleware = (SessionAuth,);
 /// # }
-/// # type GetUserApi = Endpoint<(), response::Ok<String>, response::Of<errors::NotFound>, Users>;
+/// # type GetUserApi = Endpoint<Input, response::Ok<String>, response::Of<errors::NotFound>, Users>;
 /// let _: ReplyOf<GetUserApi> = Err(Errors::new(errors::Conflict));
 /// ```
 pub type ErrorsWith<S, Err> = <S as Stack>::WithErrors<Err>;
@@ -1250,7 +1244,7 @@ pub type ProvidesOf<E> = <<E as EndpointTypes>::Group as Stack>::Provides;
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, GroupDef, Provide, ReplyOf, RequestOf, Responses, response};
+/// use ruse::{Endpoint, GroupDef, Provide, ReplyOf, RequestOf, Responses, response, Input};
 ///
 /// #[derive(Clone)]
 /// struct Config {
@@ -1264,7 +1258,7 @@ pub type ProvidesOf<E> = <<E as EndpointTypes>::Group as Stack>::Provides;
 ///     type Middleware = (Provide<Config>,);
 /// }
 ///
-/// type HelloApi = Endpoint<(), response::Ok<String>, (), Users>;
+/// type HelloApi = Endpoint<Input, response::Ok<String>, (), Users>;
 ///
 /// async fn hello(req: RequestOf<HelloApi>) -> ReplyOf<HelloApi> {
 ///     let config: &Config = req.provided.get();
@@ -1279,7 +1273,7 @@ pub type ProvidesOf<E> = <<E as EndpointTypes>::Group as Stack>::Provides;
 /// provides it to the endpoint's stack:
 ///
 /// ```compile_fail,E0277
-/// # use ruse::{Endpoint, GroupDef, Provide, RequestOf, response};
+/// # use ruse::{Endpoint, GroupDef, Provide, RequestOf, response, Input};
 /// # #[derive(Clone)]
 /// # struct Config;
 /// struct Tenant;
@@ -1289,7 +1283,7 @@ pub type ProvidesOf<E> = <<E as EndpointTypes>::Group as Stack>::Provides;
 /// #     type Api = ();
 /// #     type Middleware = (Provide<Config>,);
 /// # }
-/// # type HelloApi = Endpoint<(), response::Ok<String>, (), Users>;
+/// # type HelloApi = Endpoint<Input, response::Ok<String>, (), Users>;
 /// fn read(req: RequestOf<HelloApi>) {
 ///     let _ = req.provided.get::<Tenant, _>();
 /// }
@@ -1328,7 +1322,7 @@ impl<P> Provided<P> {
     /// twice:
     ///
     /// ```
-    /// use ruse::{Endpoint, GroupDef, Provide, ReplyOf, RequestOf, Responses, response};
+    /// use ruse::{Endpoint, GroupDef, Provide, ReplyOf, RequestOf, Responses, response, Input};
     ///
     /// #[derive(Clone)]
     /// struct Config {
@@ -1340,7 +1334,7 @@ impl<P> Provided<P> {
     /// #     type Api = ();
     /// #     type Middleware = (Provide<Config>,);
     /// # }
-    /// # type HelloApi = Endpoint<(), response::Ok<String>, (), Users>;
+    /// # type HelloApi = Endpoint<Input, response::Ok<String>, (), Users>;
     ///
     /// async fn hello(req: RequestOf<HelloApi>) -> ReplyOf<HelloApi> {
     ///     let (config, _rest) = req.provided.take::<Config, _>();
@@ -1391,8 +1385,7 @@ pub type SecuredOf<S> = <S as Stack>::Secured;
 ///
 /// ```compile_fail,E0277
 /// use ruse::{
-///     Endpoint, GroupDef, Middleware, Router, errors, response,
-///     security::{Bearer, Name},
+///     Endpoint, GroupDef, Middleware, Router, errors, response, security::{Bearer, Name}, Input,
 /// };
 ///
 /// struct Token;
@@ -1415,7 +1408,7 @@ pub type SecuredOf<S> = <S as Stack>::Secured;
 ///     type Middleware = (SessionAuth,);
 /// }
 ///
-/// const ME: Endpoint<(), response::Ok<()>, (), Users> = Endpoint::get("me", "/me");
+/// const ME: Endpoint<Input, response::Ok<()>, (), Users> = Endpoint::get("me", "/me");
 ///
 /// async fn call() {
 ///     let client = ruse::test::client(Router::new());
@@ -1448,7 +1441,7 @@ impl<A, Required, Idx> Authenticated<Required, Idx> for A where A: Subset<Requir
 /// [`Group::middleware`](crate::Group::middleware):
 ///
 /// ```compile_fail,E0277
-/// # use ruse::{Endpoint, Group, GroupDef, Middleware, Responses, Router, response};
+/// # use ruse::{Endpoint, Group, GroupDef, Middleware, Responses, Router, response, Input};
 /// struct SessionAuth;
 /// impl Middleware for SessionAuth {
 ///     type Provides = ();
@@ -1464,7 +1457,7 @@ impl<A, Required, Idx> Authenticated<Required, Idx> for A where A: Subset<Requir
 ///     type Middleware = (SessionAuth,);
 /// }
 ///
-/// const PING: Endpoint<(), response::Ok<()>, (), Users> = Endpoint::get("ping", "/ping");
+/// const PING: Endpoint<Input, response::Ok<()>, (), Users> = Endpoint::get("ping", "/ping");
 ///
 /// let users = Group::<Users>::new().with(PING.handle(|_req| async { Ok(Responses::new(())) }));
 /// let _ = Router::new().group(users);
@@ -1491,7 +1484,7 @@ impl Complete for Nil {}
 /// each one:
 ///
 /// ```compile_fail,E0277
-/// # use ruse::{Endpoint, Middleware, Responses, With, response};
+/// # use ruse::{Endpoint, Middleware, Responses, With, response, Input};
 /// struct RateLimit;
 /// impl Middleware for RateLimit {
 ///     type Provides = ();
@@ -1500,7 +1493,7 @@ impl Complete for Nil {}
 ///     type Security = ();
 /// }
 ///
-/// const LIMITED: Endpoint<(), response::Ok<()>, (), With<(), (RateLimit,)>> =
+/// const LIMITED: Endpoint<Input, response::Ok<()>, (), With<(), (RateLimit,)>> =
 ///     Endpoint::get("limited", "/limited");
 ///
 /// let _ = LIMITED.handle(|_req| async { Ok(Responses::new(())) });
@@ -1651,7 +1644,7 @@ mod tests {
 
     #[test]
     fn reads_provided_values_by_type() {
-        let mut provided: Provided<ProvidesOf<crate::Endpoint<(), (), (), Users>>> =
+        let mut provided: Provided<ProvidesOf<crate::Endpoint<crate::Input, (), (), Users>>> =
             Provided::new(Cons(RequestId, Cons(Session, Nil)));
         let _: &Session = provided.get();
         let _: &mut RequestId = provided.get_mut();

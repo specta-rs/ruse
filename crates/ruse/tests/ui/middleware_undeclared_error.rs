@@ -1,4 +1,4 @@
-use ruse::{Endpoint, Errors, GroupDef, Middleware, ReplyOf, errors, response};
+use ruse::{Endpoint, Errors, GroupDef, Middleware, ReplyOf, errors, response, Input};
 
 struct SessionAuth;
 impl Middleware for SessionAuth {
@@ -15,7 +15,7 @@ impl GroupDef for Users {
     type Middleware = (SessionAuth,);
 }
 
-type GetUserApi = Endpoint<(), response::Ok<()>, response::Of<errors::NotFound>, Users>;
+type GetUserApi = Endpoint<Input, response::Ok<()>, response::Of<errors::NotFound>, Users>;
 
 fn main() {
     // Neither the endpoint nor `SessionAuth` declares `Conflict`.

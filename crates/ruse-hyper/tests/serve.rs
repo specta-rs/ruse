@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use ruse::{Endpoint, Request, Responses, Result, Router, Text, response};
+use ruse::{Endpoint, Input, Request, Responses, Result, Router, Text, response};
 use ruse_hyper::{IntoListener, ServeError, serve};
 use serde::Serialize;
 use specta::Type;
@@ -16,17 +16,18 @@ struct Hello {
     message: String,
 }
 
-async fn hello(_request: Request<()>) -> Result<Responses<(response::Ok<Hello>,)>> {
+async fn hello(_request: Request<Input>) -> Result<Responses<(response::Ok<Hello>,)>> {
     Ok(Responses::new(Hello {
         message: "hi".into(),
     }))
 }
 
 fn router() -> Router {
-    Router::new().with(Endpoint::<(), (response::Ok<Hello>,)>::get("hello", "/hello").handle(hello))
+    Router::new()
+        .with(Endpoint::<Input, (response::Ok<Hello>,)>::get("hello", "/hello").handle(hello))
 }
 
-type EchoTextApi = Endpoint<Text, (response::Ok<Text>,)>;
+type EchoTextApi = Endpoint<Input<(), (), (), Text>, (response::Ok<Text>,)>;
 const ECHO_TEXT: EchoTextApi = Endpoint::post("echoText", "/echo-text");
 
 fn text_router() -> Router {
@@ -121,8 +122,8 @@ async fn rejects_a_huge_declared_body_without_reading_it() {
 #[tokio::test]
 async fn rejects_an_invalid_router_before_binding() {
     let router = Router::new()
-        .with(Endpoint::<(), (response::Ok<Hello>,)>::get("hello", "/hello").handle(hello))
-        .with(Endpoint::<(), (response::Ok<Hello>,)>::get("hello", "/hello").handle(hello));
+        .with(Endpoint::<Input, (response::Ok<Hello>,)>::get("hello", "/hello").handle(hello))
+        .with(Endpoint::<Input, (response::Ok<Hello>,)>::get("hello", "/hello").handle(hello));
 
     let error = serve("127.0.0.1:0", router).await.unwrap_err();
     assert!(matches!(error, ServeError::Validation(_)), "{error}");

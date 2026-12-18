@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use http::{HeaderMap, Request as HttpRequest, Response as HttpResponse, StatusCode};
 use ruse::{
-    Body, Cookie, Endpoint, ReplyOf, RequestOf, Responses, Router, SameSite, Text, response,
+    Body, Cookie, Endpoint, Input, ReplyOf, RequestOf, Responses, Router, SameSite, Text, response,
 };
 
-type CookieApi = Endpoint<(), response::Ok<Text>>;
+type CookieApi = Endpoint<Input, response::Ok<Text>>;
 
 async fn read_cookies(req: RequestOf<CookieApi>) -> ReplyOf<CookieApi> {
     Ok(Responses::new(format!(
@@ -151,12 +151,12 @@ fn response_ext_types_are_exported() {
 
 #[tokio::test]
 async fn empty_responses_keep_their_cookies() {
-    use ruse::{Reply, Request, ResponseExt};
+    use ruse::{Input, Reply, Request, ResponseExt};
 
-    async fn handler(_: Request<()>) -> Reply {
+    async fn handler(_: Request<Input>) -> Reply {
         Ok(Responses::empty().set_cookie(Cookie::new("session", "abc")))
     }
-    let router = Router::new().with(Endpoint::<()>::post("logout", "/logout").handle(handler));
+    let router = Router::new().with(Endpoint::<Input>::post("logout", "/logout").handle(handler));
     let response = router
         .handle(
             HttpRequest::builder()

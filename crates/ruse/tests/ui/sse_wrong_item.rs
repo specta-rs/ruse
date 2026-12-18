@@ -1,4 +1,4 @@
-use ruse::{Endpoint, ReplyOf, RequestOf, Responses, Sse, response};
+use ruse::{Endpoint, ReplyOf, RequestOf, Responses, Sse, response, Input};
 use serde::Serialize;
 use specta::Type;
 
@@ -7,7 +7,7 @@ struct Tick {
     n: u32,
 }
 
-type TicksApi = Endpoint<(), (response::Ok<Sse<Tick>>,)>;
+type TicksApi = Endpoint<Input, (response::Ok<Sse<Tick>>,)>;
 
 async fn ticks(_: RequestOf<TicksApi>) -> ReplyOf<TicksApi> {
     let items = futures_util::stream::iter(["not a tick"]);

@@ -56,7 +56,7 @@ note: required by a bound in `encode`
 28 | fn encode<P: ruse::client::ClientPayload>(value: <P as ruse::PayloadPart>::Value) {
    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `encode`
 
-error[E0599]: the method `call` exists for struct `Endpoint<ruse::Multipart<Upload>, Response<ruse::status::Code<200>>>`, but its trait bounds were not satisfied
+error[E0599]: the method `call` exists for struct `Endpoint<Input<(), (), (), ruse::Multipart<Upload>>, Response<ruse::status::Code<200>>>`, but its trait bounds were not satisfied
   --> tests/ui/client_unsupported_payload.rs:41:20
    |
 41 |     let _ = UPLOAD.call(
@@ -73,7 +73,7 @@ error[E0599]: the method `call` exists for struct `Endpoint<ruse::Multipart<Uplo
            `ruse::Multipart<Upload>: Serialize`
            which is required by `ruse::Multipart<Upload>: ruse::client::ClientPayload`
 
-error[E0599]: the method `call` exists for struct `Endpoint<OneOf<(ruse::Encoded<Json, JsonBody>, ruse::Encoded<Form, FormBody>)>, Response<ruse::status::Code<200>>>`, but its trait bounds were not satisfied
+error[E0599]: the method `call` exists for struct `Endpoint<Input<(), (), (), OneOf<(ruse::Encoded<Json, JsonBody>, ruse::Encoded<Form, FormBody>)>>, Response<ruse::status::Code<200>>>`, but its trait bounds were not satisfied
   --> tests/ui/client_unsupported_payload.rs:45:20
    |
 45 |     let _ = ONE_OF.call(

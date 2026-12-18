@@ -14,9 +14,7 @@ use std::sync::Arc;
 
 use http::{Response as HttpResponse, StatusCode};
 use ruse::{
-    Accepts, Api, ApiDef, Body, Endpoint, ErasedEndpoint, Errors, Form, Group, GroupDef, Handled,
-    Headers, HttpStatus, Json, Layer, LayerRequest, Middleware, Next, NoPayload, Path, Payload,
-    Provide, Query, Request, Responses, Router, State, Text, With, WithHeaders, codec, response,
+    Accepts, Api, ApiDef, Body, Endpoint, ErasedEndpoint, Errors, Form, Group, GroupDef, Handled, HttpStatus, Json, Layer, LayerRequest, Middleware, Next, NoPayload, Payload, Provide, Request, Responses, Router, State, Text, With, WithHeaders, codec, response, Input,
 };
 use ruse_openapi::{Info, OpenAPI, generate};
 use serde::{Deserialize, Serialize};
@@ -191,25 +189,25 @@ struct G7; impl GroupDef for G7 { const ID: &'static str = "g7"; const PREFIX: O
 `);
 
 const inputCombos = [
-  { inTy: '()', method: 'get', path: i => '/ep' + i, sample: '' },
-  { inTy: 'Path<P0>', method: 'get', path: i => '/ep' + i + '/:id', sample: 'req.path.id' },
-  { inTy: 'Query<Q0>', method: 'get', path: i => '/ep' + i, sample: 'req.query.page' },
-  { inTy: 'Headers<H0>', method: 'get', path: i => '/ep' + i, sample: 'req.headers.request_id' },
-  { inTy: '(Path<P0>, Query<Q1>)', method: 'get', path: i => '/ep' + i + '/:id', sample: 'req.path.id' },
-  { inTy: '(Path<P0>, Headers<H0>)', method: 'get', path: i => '/ep' + i + '/:id', sample: 'req.path.id' },
-  { inTy: '(Path<P1>, Query<Q1>, Headers<H1>)', method: 'get', path: i => '/ep' + i + '/:id/:slug', sample: 'req.path.id' },
-  { inTy: 'Json<J0>', method: 'post', path: i => '/ep' + i, sample: 'req.payload.name.len()' },
-  { inTy: '(Path<P0>, Json<J1>)', method: 'post', path: i => '/ep' + i + '/:id', sample: 'req.path.id' },
-  { inTy: '(Path<P0>, Query<Q1>, Headers<H1>, Json<J2>)', method: 'put', path: i => '/ep' + i + '/:id', sample: 'req.payload.email.len()' },
-  { inTy: 'Form<J2>', method: 'post', path: i => '/ep' + i, sample: 'req.payload.tags.len()' },
-  { inTy: 'Text', method: 'post', path: i => '/ep' + i, sample: 'req.payload.len()' },
-  { inTy: 'Accepts<J3, (codec::Json, codec::Form)>', method: 'post', path: i => '/ep' + i, sample: 'req.payload.title.len()' },
-  { inTy: '(Query<Q2>, Headers<H0>)', method: 'get', path: i => '/ep' + i, sample: 'req.query.limit' },
-  { inTy: '(Path<P1>, Json<J4>)', method: 'patch', path: i => '/ep' + i + '/:id/:slug', sample: 'req.payload.active' },
-  { inTy: '(Headers<H0>, Json<J5>)', method: 'post', path: i => '/ep' + i, sample: 'req.payload.values.len()' },
-  { inTy: '(Query<Q3>, Headers<H1>, Json<J1>)', method: 'put', path: i => '/ep' + i, sample: 'req.payload.count' },
-  { inTy: 'Accepts<J2, (codec::Json, codec::Form)>', method: 'post', path: i => '/ep' + i, sample: 'req.payload.email.len()' },
-  { inTy: '(Path<P0>, Headers<H1>, Json<J3>)', method: 'put', path: i => '/ep' + i + '/:id', sample: 'req.path.id' },
+  { inTy: 'Input', method: 'get', path: i => '/ep' + i, sample: '' },
+  { inTy: 'Input<P0>', method: 'get', path: i => '/ep' + i + '/:id', sample: 'req.path.id' },
+  { inTy: 'Input<(), Q0>', method: 'get', path: i => '/ep' + i, sample: 'req.query.page' },
+  { inTy: 'Input<(), (), H0>', method: 'get', path: i => '/ep' + i, sample: 'req.headers.request_id' },
+  { inTy: 'Input<P0, Q1>', method: 'get', path: i => '/ep' + i + '/:id', sample: 'req.path.id' },
+  { inTy: 'Input<P0, (), H0>', method: 'get', path: i => '/ep' + i + '/:id', sample: 'req.path.id' },
+  { inTy: 'Input<P1, Q1, H1>', method: 'get', path: i => '/ep' + i + '/:id/:slug', sample: 'req.path.id' },
+  { inTy: 'Input<(), (), (), Json<J0>>', method: 'post', path: i => '/ep' + i, sample: 'req.payload.name.len()' },
+  { inTy: 'Input<P0, (), (), Json<J1>>', method: 'post', path: i => '/ep' + i + '/:id', sample: 'req.path.id' },
+  { inTy: 'Input<P0, Q1, H1, Json<J2>>', method: 'put', path: i => '/ep' + i + '/:id', sample: 'req.payload.email.len()' },
+  { inTy: 'Input<(), (), (), Form<J2>>', method: 'post', path: i => '/ep' + i, sample: 'req.payload.tags.len()' },
+  { inTy: 'Input<(), (), (), Text>', method: 'post', path: i => '/ep' + i, sample: 'req.payload.len()' },
+  { inTy: 'Input<(), (), (), Accepts<J3, (codec::Json, codec::Form)>>', method: 'post', path: i => '/ep' + i, sample: 'req.payload.title.len()' },
+  { inTy: 'Input<(), Q2, H0>', method: 'get', path: i => '/ep' + i, sample: 'req.query.limit' },
+  { inTy: 'Input<P1, (), (), Json<J4>>', method: 'patch', path: i => '/ep' + i + '/:id/:slug', sample: 'req.payload.active' },
+  { inTy: 'Input<(), (), H0, Json<J5>>', method: 'post', path: i => '/ep' + i, sample: 'req.payload.values.len()' },
+  { inTy: 'Input<(), Q3, H1, Json<J1>>', method: 'put', path: i => '/ep' + i, sample: 'req.payload.count' },
+  { inTy: 'Input<(), (), (), Accepts<J2, (codec::Json, codec::Form)>>', method: 'post', path: i => '/ep' + i, sample: 'req.payload.email.len()' },
+  { inTy: 'Input<P0, (), H1, Json<J3>>', method: 'put', path: i => '/ep' + i + '/:id', sample: 'req.path.id' },
 ];
 
 function resFields(n) {
@@ -303,7 +301,7 @@ for (let i = 0; i < N; i++) {
 
 out.push(`// ---- Ungrouped endpoints with own middleware -------------------------------
 
-const EP_LOCAL: Endpoint<(), response::Ok<Text>, (), With<(), (Provide<LocalState>,)>> =
+const EP_LOCAL: Endpoint<Input, response::Ok<Text>, (), With<(), (Provide<LocalState>,)>> =
     Endpoint::get("local", "/local");
 
 fn handle_local() -> ErasedEndpoint {
@@ -313,7 +311,7 @@ fn handle_local() -> ErasedEndpoint {
     })
 }
 
-const EP_PLAIN: Endpoint<(Path<P0>, Query<Q2>), response::Ok<R1>, response::Of<NotFoundError>> =
+const EP_PLAIN: Endpoint<Input<P0, Q2>, response::Ok<R1>, response::Of<NotFoundError>> =
     Endpoint::get("plain", "/plain/:id");
 
 fn handle_plain() -> ErasedEndpoint {

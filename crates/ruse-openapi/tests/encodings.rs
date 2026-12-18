@@ -1,7 +1,7 @@
 //! How each encoding, stream and upgrade is documented.
 
 use ruse::{
-    Accepts, Body, Bytes, Endpoint, File, Form, Multipart, MultipartStream, OneOf, Payload,
+    Accepts, Body, Bytes, Endpoint, File, Form, Input, Multipart, MultipartStream, OneOf, Payload,
     Request, Responses, Router, Sse, StatusCode, Text, WebSocket, codec, response,
 };
 use serde::{Deserialize, Serialize};
@@ -43,16 +43,22 @@ struct ServerMessage {
 }
 
 fn router() -> Router {
-    type FormApi =
-        Endpoint<Form<Profile>, (response::Ok<Accepts<Profile, (codec::Json, codec::Form)>>,)>;
-    type UploadApi = Endpoint<Multipart<Upload>, (response::Created<Text>,)>;
-    type StreamUploadApi = Endpoint<MultipartStream<Upload>, (response::Created,)>;
-    type RawApi = Endpoint<Body, (response::Ok<Body>,)>;
-    type TicksApi = Endpoint<(), (response::Ok<Sse<Tick, Overheated>>,)>;
+    type FormApi = Endpoint<
+        Input<(), (), (), Form<Profile>>,
+        (response::Ok<Accepts<Profile, (codec::Json, codec::Form)>>,),
+    >;
+    type UploadApi = Endpoint<Input<(), (), (), Multipart<Upload>>, (response::Created<Text>,)>;
+    type StreamUploadApi =
+        Endpoint<Input<(), (), (), MultipartStream<Upload>>, (response::Created,)>;
+    type RawApi = Endpoint<Input<(), (), (), Body>, (response::Ok<Body>,)>;
+    type TicksApi = Endpoint<Input, (response::Ok<Sse<Tick, Overheated>>,)>;
     type ChatApi =
-        Endpoint<(), (response::SwitchingProtocols<WebSocket<ClientMessage, ServerMessage>>,)>;
+        Endpoint<Input, (response::SwitchingProtocols<WebSocket<ClientMessage, ServerMessage>>,)>;
 
-    type PostApi = Endpoint<OneOf<(Form<Profile>, Multipart<Upload>)>, (response::Created,)>;
+    type PostApi = Endpoint<
+        Input<(), (), (), OneOf<(Form<Profile>, Multipart<Upload>)>>,
+        (response::Created,),
+    >;
 
     Router::new()
         .with(PostApi::post("post", "/post").handle(|_| async { Ok(Responses::new(())) }))
@@ -223,22 +229,24 @@ fn a_websocket_documents_its_messages() {
 // Documenting them also reserved the statuses, rejecting a real error.
 // ---------------------------------------------------------------------------
 
-type BinaryApi = Endpoint<Bytes, (response::Ok<String>,)>;
-type RawApi = Endpoint<Body, (response::Ok<Body>,)>;
-type StreamedUploadApi = Endpoint<MultipartStream<Upload>, (response::Created,)>;
+type BinaryApi = Endpoint<Input<(), (), (), Bytes>, (response::Ok<String>,)>;
+type RawApi = Endpoint<Input<(), (), (), Body>, (response::Ok<Body>,)>;
+type StreamedUploadApi = Endpoint<Input<(), (), (), MultipartStream<Upload>>, (response::Created,)>;
 
 async fn upload_binary(
-    _request: Request<Bytes>,
+    _request: Request<Input<(), (), (), Bytes>>,
 ) -> ruse::Result<Responses<(response::Ok<String>,)>> {
     Ok(Responses::new(String::new()))
 }
 
-async fn upload_raw(_request: Request<Body>) -> ruse::Result<Responses<(response::Ok<Body>,)>> {
+async fn upload_raw(
+    _request: Request<Input<(), (), (), Body>>,
+) -> ruse::Result<Responses<(response::Ok<Body>,)>> {
     Ok(Responses::new(Body::empty()))
 }
 
 async fn upload_stream(
-    _request: Request<MultipartStream<Upload>>,
+    _request: Request<Input<(), (), (), MultipartStream<Upload>>>,
 ) -> ruse::Result<Responses<(response::Created,)>> {
     Ok(Responses::new(()))
 }

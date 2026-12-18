@@ -3,8 +3,8 @@
 
 use http::{Request as HttpRequest, StatusCode};
 use ruse::{
-    Body, DecodeError, Endpoint, File, Multipart, MultipartStream, Payload, ReplyOf, RequestOf,
-    Responses, Router, Text, response,
+    Body, DecodeError, Endpoint, File, Input, Multipart, MultipartStream, Payload, ReplyOf,
+    RequestOf, Responses, Router, Text, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -82,7 +82,7 @@ struct Summary {
     cover: bool,
 }
 
-type UploadApi = Endpoint<Multipart<Upload>, (response::Ok<Summary>,)>;
+type UploadApi = Endpoint<Input<(), (), (), Multipart<Upload>>, (response::Ok<Summary>,)>;
 
 async fn upload(req: RequestOf<UploadApi>) -> ReplyOf<UploadApi> {
     let upload = req.payload;
@@ -119,7 +119,8 @@ struct StreamForm {
     file: File,
 }
 
-type StreamApi = Endpoint<MultipartStream<StreamForm>, (response::Ok<Streamed>,)>;
+type StreamApi =
+    Endpoint<Input<(), (), (), MultipartStream<StreamForm>>, (response::Ok<Streamed>,)>;
 
 async fn stream(req: RequestOf<StreamApi>) -> ReplyOf<StreamApi> {
     let mut parts = req.payload;
@@ -135,7 +136,8 @@ async fn stream(req: RequestOf<StreamApi>) -> ReplyOf<StreamApi> {
     Ok(Responses::new(Streamed { parts: seen }))
 }
 
-type LimitedStreamApi = Endpoint<MultipartStream<StreamForm>, (response::Ok<Text>,)>;
+type LimitedStreamApi =
+    Endpoint<Input<(), (), (), MultipartStream<StreamForm>>, (response::Ok<Text>,)>;
 
 const LIMITED_STREAM: LimitedStreamApi =
     Endpoint::post("limitedStream", "/limited-stream").payload(Payload::new().max_size(64));

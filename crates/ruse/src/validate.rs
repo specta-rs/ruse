@@ -38,13 +38,13 @@ use crate::{
 /// Two declarations with the same status can't be told apart by a client:
 ///
 /// ```
-/// use ruse::{Endpoint, Responses, Router, ValidationErrorKind, response};
+/// use ruse::{Endpoint, Responses, Router, ValidationErrorKind, response, Input};
 /// # #[derive(serde::Serialize, specta::Type)]
 /// # struct User { id: u32 }
 /// # #[derive(serde::Serialize, specta::Type)]
 /// # struct Guest { name: String }
 ///
-/// const GET_USER: Endpoint<(), (response::Ok<User>, response::Ok<Guest>)> =
+/// const GET_USER: Endpoint<Input, (response::Ok<User>, response::Ok<Guest>)> =
 ///     Endpoint::get("getUser", "/me");
 ///
 /// let router = Router::new().with(GET_USER.handle(|_req| async { Ok(Responses::new(User { id: 1 })) }));
@@ -59,7 +59,7 @@ pub enum ValidationErrorKind {
     /// fields.
     PartShape,
     /// A bodyless method (`GET`, `HEAD` or `OPTIONS`) declares a payload.
-    /// Move the input to a [`Query`](crate::Query), or use another method.
+    /// Move the input to the query (`Input<(), Q>`), or use another method.
     PayloadOnBodyless,
     /// An endpoint declares the same status code twice, across its responses
     /// and errors.
@@ -151,12 +151,12 @@ impl fmt::Display for ValidationErrorKind {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Path, Responses, Router, ValidationErrorKind};
+/// use ruse::{Endpoint, Responses, Router, ValidationErrorKind, Input};
 /// # #[derive(serde::Deserialize, specta::Type)]
 /// # struct UserPath { id: u32 }
 ///
 /// // `:user_id` doesn't match `UserPath`'s `id` field.
-/// const DELETE_USER: Endpoint<Path<UserPath>> = Endpoint::delete("deleteUser", "/users/:user_id");
+/// const DELETE_USER: Endpoint<Input<UserPath>> = Endpoint::delete("deleteUser", "/users/:user_id");
 ///
 /// let router = Router::new().with(DELETE_USER.handle(|_req| async { Ok(Responses::empty()) }));
 /// let error = router.validate().unwrap_err();

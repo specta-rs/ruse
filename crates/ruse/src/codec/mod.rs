@@ -96,14 +96,14 @@ impl fmt::Display for DecodeLocation {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Body, DecodeError, DecodeLocation, Endpoint, Json, Responses, Router, response};
+/// use ruse::{Body, DecodeError, DecodeLocation, Endpoint, Json, Responses, Router, response, Input};
 ///
 /// #[derive(serde::Deserialize, specta::Type)]
 /// struct CreateUser {
 ///     name: String,
 /// }
 ///
-/// const CREATE_USER: Endpoint<Json<CreateUser>, response::Created> =
+/// const CREATE_USER: Endpoint<Input<(), (), (), Json<CreateUser>>, response::Created> =
 ///     Endpoint::post("createUser", "/users");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -163,9 +163,7 @@ impl std::error::Error for DecodeError {}
 ///
 /// ```
 /// use ruse::{
-///     BoxError, Encoded, Endpoint, MediaType, Responses, Router, bytes::Bytes, client::Args,
-///     codec::{Codec, Decoder, Encoder},
-///     response,
+///     BoxError, Encoded, Endpoint, MediaType, Responses, Router, bytes::Bytes, client::Args, codec::{Codec, Decoder, Encoder}, response, Input,
 /// };
 ///
 /// struct Csv;
@@ -188,7 +186,7 @@ impl std::error::Error for DecodeError {}
 ///     }
 /// }
 ///
-/// const EXPORT: Endpoint<(), response::Ok<Encoded<Csv, Vec<Vec<String>>>>> =
+/// const EXPORT: Endpoint<Input, response::Ok<Encoded<Csv, Vec<Vec<String>>>>> =
 ///     Endpoint::get("export", "/export.csv");
 ///
 /// # #[tokio::main(flavor = "current_thread")]

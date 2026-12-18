@@ -5,7 +5,7 @@
 //! a typed endpoint. It does not document `413` or `415`: a raw handler
 //! receives the body before any content-type or size check.
 
-use ruse::{Endpoint, Json, Raw, Request, RequestOf, Responses, Result, Router, response};
+use ruse::{Endpoint, Input, Json, Raw, Request, RequestOf, Responses, Result, Router, response};
 use ruse_openapi::{Info, generate};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -21,8 +21,8 @@ struct Answer {
     bytes: u64,
 }
 
-type RawApi = Endpoint<Raw<Json<Upload>>, response::Ok<Answer>>;
-type TypedApi = Endpoint<Json<Upload>, response::Ok<Answer>>;
+type RawApi = Endpoint<Input<(), (), (), Raw<Json<Upload>>>, response::Ok<Answer>>;
+type TypedApi = Endpoint<Input<(), (), (), Json<Upload>>, response::Ok<Answer>>;
 
 async fn raw(request: RequestOf<RawApi>) -> Result<Responses<response::Ok<Answer>>> {
     let body = request.payload.collect().await.unwrap();
@@ -31,7 +31,9 @@ async fn raw(request: RequestOf<RawApi>) -> Result<Responses<response::Ok<Answer
     }))
 }
 
-async fn typed(_request: Request<Json<Upload>>) -> Result<Responses<response::Ok<Answer>>> {
+async fn typed(
+    _request: Request<Input<(), (), (), Json<Upload>>>,
+) -> Result<Responses<response::Ok<Answer>>> {
     Ok(Responses::new(Answer { bytes: 0 }))
 }
 

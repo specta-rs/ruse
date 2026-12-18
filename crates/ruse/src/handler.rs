@@ -19,7 +19,7 @@ use crate::{
     cookie,
     decode_error::{DecodeErrorResponse, DecodeErrors},
     group::{GroupInfo, SharedGroup},
-    input::{DecodeCx, InputMeta, InputType, PayloadError, PayloadPart, match_media},
+    input::{DecodeCx, InputMeta, InputType, PayloadError, PayloadPart, is_unit, match_media},
     layer::ServerLayer,
     meta::{BodyKind, PayloadMeta, ResponseMeta},
     method::Method,
@@ -125,7 +125,7 @@ impl fmt::Debug for ResponseFuture<'_> {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Headers, Json, Path, Query, Responses, Router, response};
+/// use ruse::{Endpoint, Json, Responses, Router, response, Input};
 ///
 /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// struct UserPath {
@@ -149,7 +149,7 @@ impl fmt::Debug for ResponseFuture<'_> {
 /// }
 ///
 /// const NOTIFY_USER: Endpoint<
-///     (Path<UserPath>, Query<NotifyQuery>, Headers<TraceHeaders>, Json<Message>),
+///     Input<UserPath, NotifyQuery, TraceHeaders, Json<Message>>,
 ///     response::Accepted,
 /// > = Endpoint::post("notifyUser", "/users/:id/notify");
 ///
@@ -207,9 +207,9 @@ impl<In: InputType, P> Request<In, P> {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Body, Endpoint, Responses, Router, StatusCode, response};
+    /// use ruse::{Body, Endpoint, Responses, Router, StatusCode, response, Input};
     ///
-    /// const THEME: Endpoint<(), response::Ok<String>> = Endpoint::get("theme", "/theme");
+    /// const THEME: Endpoint<Input, response::Ok<String>> = Endpoint::get("theme", "/theme");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
@@ -364,14 +364,14 @@ impl<In: InputType, P> fmt::Debug for Request<In, P> {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Method, Path, Responses, Router, response};
+/// use ruse::{Endpoint, Method, Responses, Router, response, Input};
 ///
 /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// struct UserPath {
 ///     id: u32,
 /// }
 ///
-/// const DELETE_USER: Endpoint<Path<UserPath>> = Endpoint::delete("deleteUser", "/users/:id");
+/// const DELETE_USER: Endpoint<Input<UserPath>> = Endpoint::delete("deleteUser", "/users/:id");
 ///
 /// let router = Router::new().nest(
 ///     "/v1",
@@ -1023,7 +1023,7 @@ fn decode_parts<In: InputType>(
     path_params: &PathParams,
     parts: &http::request::Parts,
 ) -> Result<DecodedParts<In>, DecodeError> {
-    if In::EMPTY {
+    if is_unit::<In::Path>() && is_unit::<In::Query>() && is_unit::<In::Headers>() {
         return Ok((
             In::empty_path().expect("an empty input has a path value"),
             In::empty_query().expect("an empty input has a query value"),

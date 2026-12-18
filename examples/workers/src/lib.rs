@@ -16,8 +16,8 @@ use std::sync::{
 mod encodings;
 
 use ruse::{
-    Declared, Endpoint, ErasedEndpoint, Errors, Headers, HttpStatus, Json, Path, Payload, Provide,
-    Query, Response, Responses, Router, State, StatusCode, With, WithHeaders, response,
+    Declared, Endpoint, ErasedEndpoint, Errors, HttpStatus, Input, Json, Payload, Provide,
+    Response, Responses, Router, State, StatusCode, With, WithHeaders, response,
 };
 use ruse_openapi::{OpenAPI, scalar};
 use serde::{Deserialize, Serialize};
@@ -107,7 +107,7 @@ struct Bindings {
 // Endpoints -----------------------------------------------------------------
 
 const GET_USER: Endpoint<
-    (Path<UserPath>, Headers<CommonHeaders>),
+    Input<UserPath, (), CommonHeaders>,
     response::Ok<User>,
     response::Of<UserNotFound>,
 > = Endpoint::get("getUser", "/users/:id")
@@ -115,11 +115,11 @@ const GET_USER: Endpoint<
     .annotate(OpenAPI::Summary("Fetch a user by id"))
     .annotate(OpenAPI::Tags(&["users"]));
 
-const LIST_USERS: Endpoint<Query<ListUsersQuery>, response::Ok<UserPage>> =
+const LIST_USERS: Endpoint<Input<(), ListUsersQuery>, response::Ok<UserPage>> =
     Endpoint::get("listUsers", "/users").annotate(OpenAPI::Tags(&["users"]));
 
 const CREATE_USER: Endpoint<
-    Json<CreateUser>,
+    Input<(), (), (), Json<CreateUser>>,
     (
         response::Created<User, Location>,
         response::Accepted<Queued>,
@@ -133,10 +133,10 @@ const CREATE_USER: Endpoint<
     .annotate(OpenAPI::Summary("Create a user"))
     .annotate(OpenAPI::Tags(&["users"]));
 
-const DELETE_USER: Endpoint<Path<UserPath>> =
+const DELETE_USER: Endpoint<Input<UserPath>> =
     Endpoint::delete("deleteUser", "/users/:id").annotate(OpenAPI::Exclude(true));
 
-const HELLO: Endpoint<(), response::Ok<Hello>, (), With<(), (Provide<Bindings>,)>> =
+const HELLO: Endpoint<Input, response::Ok<Hello>, (), With<(), (Provide<Bindings>,)>> =
     Endpoint::get("hello", "/hello")
         .annotate(OpenAPI::Summary(
             "Greet the caller using a var from the Worker's Env",

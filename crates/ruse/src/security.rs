@@ -42,10 +42,7 @@
 //! ```
 //! use http::Response as HttpResponse;
 //! use ruse::{
-//!     Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses, Router,
-//!     client::{Args, ClientError},
-//!     errors, response,
-//!     security::{Bearer, CredentialOf, Name, Redacted, SecurityLayer},
+//!     Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses, Router, client::{Args, ClientError}, errors, response, security::{Bearer, CredentialOf, Name, Redacted, SecurityLayer}, Input,
 //! };
 //!
 //! /// The signed-in user, provided by `SessionAuth`.
@@ -94,7 +91,7 @@
 //!     type Middleware = (SessionAuth,);
 //! }
 //!
-//! const ME: Endpoint<(), response::Ok<String>, (), Users> = Endpoint::get("me", "/me");
+//! const ME: Endpoint<Input, response::Ok<String>, (), Users> = Endpoint::get("me", "/me");
 //!
 //! fn app() -> Router {
 //!     Router::new().group(
@@ -274,10 +271,7 @@ impl ApiKeyIn {
 /// ```
 /// use http::Response as HttpResponse;
 /// use ruse::{
-///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With,
-///     client::Args,
-///     errors, response,
-///     security::{ApiKey, ApiKeyIn, ApiKeyName, CredentialOf, Name, Redacted, SecurityLayer},
+///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With, client::Args, errors, response, security::{ApiKey, ApiKeyIn, ApiKeyName, CredentialOf, Name, Redacted, SecurityLayer}, Input,
 /// };
 ///
 /// struct ServiceKey;
@@ -317,7 +311,7 @@ impl ApiKeyIn {
 ///     }
 /// }
 ///
-/// const SYNC: Endpoint<(), response::Ok<String>, (), With<(), (Service,)>> =
+/// const SYNC: Endpoint<Input, response::Ok<String>, (), With<(), (Service,)>> =
 ///     Endpoint::post("sync", "/sync");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -518,10 +512,7 @@ pub struct Bearer<N>(PhantomData<fn() -> N>);
 /// ```
 /// use http::Response as HttpResponse;
 /// use ruse::{
-///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With,
-///     client::Args,
-///     errors, response,
-///     security::{Basic, CredentialOf, Credentials, Name, Redacted, SecurityLayer},
+///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With, client::Args, errors, response, security::{Basic, CredentialOf, Credentials, Name, Redacted, SecurityLayer}, Input,
 /// };
 ///
 /// struct Admin;
@@ -554,7 +545,7 @@ pub struct Bearer<N>(PhantomData<fn() -> N>);
 ///     }
 /// }
 ///
-/// const STATS: Endpoint<(), response::Ok<u32>, (), With<(), (AdminAuth,)>> =
+/// const STATS: Endpoint<Input, response::Ok<u32>, (), With<(), (AdminAuth,)>> =
 ///     Endpoint::get("stats", "/stats");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -584,8 +575,7 @@ pub struct ApiKey<N>(PhantomData<fn() -> N>);
 ///
 /// ```
 /// use ruse::{
-///     Middleware,
-///     security::{Name, OAuth2, OAuth2Name, OAuthFlow, OAuthFlows},
+///     Middleware, security::{Name, OAuth2, OAuth2Name, OAuthFlow, OAuthFlows}, Input,
 /// };
 ///
 /// struct Oauth;
@@ -907,12 +897,7 @@ impl<N: ApiKeyName> ApiKey<N> {
 /// ```
 /// use http::Response as HttpResponse;
 /// use ruse::{
-///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With,
-///     client::Args,
-///     errors,
-///     one_of::Two,
-///     response,
-///     security::{ApiKey, ApiKeyIn, ApiKeyName, Bearer, CredentialOf, Name, Redacted, SecurityLayer},
+///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With, client::Args, errors, one_of::Two, response, security::{ApiKey, ApiKeyIn, ApiKeyName, Bearer, CredentialOf, Name, Redacted, SecurityLayer}, Input,
 /// };
 ///
 /// struct UserToken;
@@ -957,7 +942,7 @@ impl<N: ApiKeyName> ApiKey<N> {
 ///     }
 /// }
 ///
-/// const WHOAMI: Endpoint<(), response::Ok<String>, (), With<(), (Caller,)>> =
+/// const WHOAMI: Endpoint<Input, response::Ok<String>, (), With<(), (Caller,)>> =
 ///     Endpoint::get("whoami", "/whoami");
 ///
 /// fn app() -> Router {

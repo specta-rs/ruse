@@ -39,7 +39,7 @@ Ruse's bounds.
 Minimal `src/main.rs`:
 
 ```rust
-use ruse::{Endpoint, ErasedEndpoint, Errors, HttpStatus, Path, Responses, Router, StatusCode, response};
+use ruse::{Endpoint, ErasedEndpoint, Errors, HttpStatus, Responses, Router, StatusCode, response, Input};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -55,7 +55,7 @@ impl HttpStatus for UserNotFound {
     const STATUS: StatusCode = StatusCode::NOT_FOUND;
 }
 
-const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
+const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
     Endpoint::get("getUser", "/users/:id");
 
 fn get_user() -> ErasedEndpoint {
@@ -95,7 +95,7 @@ so tests can build the same router.
 2. **Write the const with its full type.** Never rely on inference:
    ```rust
    const CREATE_USER: Endpoint<
-       Json<CreateUser>,                                     // In
+       Input<(), (), (), Json<CreateUser>>,                                     // In
        (response::Created<User, Location>, response::Accepted<Queued>), // Out
        (response::Of<ValidationError>, response::Unauthorized<Unauthorized>), // Err
    > = Endpoint::post("createUser", "/users")
@@ -123,20 +123,23 @@ so tests can build the same router.
 
 ## The endpoint type, slot by slot
 
-`Endpoint<In = (), Out = (), Err = (), G = ()>`; each slot is one item, a
-tuple of items, or `()`.
+`Endpoint<In = Input, Out = (), Err = (), G = ()>`.
 
-- **In** — request parts, any order, each at most once:
-  `Path<T>` (`:name` segments; fields must match the path params exactly),
-  `Query<T>` (`Option<_>` optional, `Vec<_>` = repeated keys),
-  `Headers<T>` (fields are lowercase header names, use
-  `#[serde(rename = "x-request-id")]`), and one payload:
+- **In** — `Input<P = (), Q = (), H = (), B = NoPayload>`, by position. Write
+  `()` for a part the endpoint doesn't take and leave trailing ones off
+  (`Input`, `Input<UserPath>`, `Input<(), ListQuery>`,
+  `Input<UserPath, (), (), Json<UpdateUser>>`). `()` always means "not
+  declared", so it can't be a real path, query or headers type.
+  `P` is the path (`:name` segments; fields must match the path params exactly),
+  `Q` the query (`Option<_>` optional, `Vec<_>` = repeated keys),
+  `H` the headers (fields are lowercase header names, use
+  `#[serde(rename = "x-request-id")]`), and `B` one payload:
   `Json<T>`, `Form<T>`, `Text`, `Bytes`, `Xml<T>` (feature `xml`),
   `Accepts<T, (codec::Json, codec::Form)>`, `OneOf<(Json<A>, Text)>`,
   `Multipart<T>`, `MultipartStream<T>`, `Body` (raw stream), `Raw<P>`
   (undecoded, documented as `P`). `GET`/`HEAD`/`OPTIONS` can't have a payload.
-- **Out / Err** — `Response<Status, Body, Headers = NoHeaders>`, usually via
-  aliases: `response::Ok<T>`, `Created`, `Accepted`, `NoContent`,
+- **Out / Err** — one response alone, a tuple of several, or `()`. Each is
+  `Response<Status, Body, Headers = NoHeaders>`, usually via  aliases: `response::Ok<T>`, `Created`, `Accepted`, `NoContent`,
   `BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`,
   `UnprocessableEntity`, `InternalServerError`, `SwitchingProtocols`, or
   `Response<status::Code<N>, T>`. `response::Of<T>` takes the status from
@@ -235,7 +238,7 @@ routes/statuses, payload on GET) are checked at run time, not compile time.
 | `the middleware ... still need layers` | A declared middleware has no implementation | `.middleware(layer)` / `.state(value)` on the group/API declaring it |
 | `` `T` is not in the list `Nil` `` / `Has<T, _>` | A middleware `Requires` a value nothing outside it provides | Order the stack so a provider runs first (API → group → endpoint) |
 | `the client hasn't authenticated for this endpoint's security middleware` | Calling a secured endpoint from the Rust client | `client.authenticate::<Mw>(credential)` |
-| `this endpoint has no payload to annotate` | `.payload(..)` on an endpoint without a payload | Add a payload part to `In` or drop `.payload` |
+| `this endpoint has no payload to annotate` | `.payload(..)` on an endpoint without a payload | Declare the payload as `In`'s fourth parameter or drop `.payload` |
 | `` `Body: Default` is not satisfied `` on `.no_content()` | `no_content()` needs a `Default` body | Use `()` or a `Default` type |
 | `Serialize`/`Deserialize`/`Type` not implemented | Missing derives | Derive `serde` + `specta::Type` on every part/body type |
 

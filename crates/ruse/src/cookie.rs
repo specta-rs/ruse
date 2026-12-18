@@ -54,7 +54,7 @@ impl fmt::Display for SameSite {
 /// ```
 /// use std::time::Duration;
 ///
-/// use ruse::{Cookie, SameSite};
+/// use ruse::{Cookie, SameSite, Input};
 ///
 /// let cookie = Cookie::new("session", "abc")
 ///     .path("/")
@@ -94,12 +94,12 @@ impl fmt::Display for SameSite {
 /// ```
 /// use std::time::Duration;
 ///
-/// use ruse::{Cookie, Endpoint, ResponseExt, Responses, Router, SameSite, client::Args, response};
+/// use ruse::{Cookie, Endpoint, ResponseExt, Responses, Router, SameSite, client::Args, response, Input};
 /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// # struct Session { user_id: u32 }
 ///
-/// const SIGN_IN: Endpoint<(), response::Ok<Session>> = Endpoint::post("signIn", "/session");
-/// const WHO_AM_I: Endpoint<(), response::Ok<Session>> = Endpoint::get("whoAmI", "/session");
+/// const SIGN_IN: Endpoint<Input, response::Ok<Session>> = Endpoint::post("signIn", "/session");
+/// const WHO_AM_I: Endpoint<Input, response::Ok<Session>> = Endpoint::get("whoAmI", "/session");
 ///
 /// fn router() -> Router {
 ///     Router::new()
@@ -255,7 +255,7 @@ impl Cookie {
     /// `SameSite=None` without it.
     ///
     /// ```
-    /// use ruse::{Cookie, SameSite};
+    /// use ruse::{Cookie, SameSite, Input};
     ///
     /// let cookie = Cookie::new("id", "1").same_site(SameSite::None);
     /// assert_eq!(cookie.to_string(), "id=1; Secure; SameSite=None");

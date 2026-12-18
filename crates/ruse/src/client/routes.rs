@@ -27,13 +27,10 @@ use crate::{method::Method, router::Router};
 ///
 /// ```
 /// use ruse::{
-///     Endpoint, Responses, Router,
-///     client::{Args, Client, ClientError, Routes},
-///     response,
-///     test::RouterTransport,
+///     Endpoint, Responses, Router, client::{Args, Client, ClientError, Routes}, response, test::RouterTransport, Input,
 /// };
 ///
-/// const HEALTH: Endpoint<(), response::Ok<String>> = Endpoint::get("health", "/health");
+/// const HEALTH: Endpoint<Input, response::Ok<String>> = Endpoint::get("health", "/health");
 ///
 /// fn app() -> Router {
 ///     let v1 = Router::new()

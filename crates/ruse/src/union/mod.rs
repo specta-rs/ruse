@@ -25,15 +25,13 @@ use std::{
 };
 
 use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
-use serde::Serialize;
 
 use crate::{
     Result,
     body::Body,
     cookie::Cookie,
-    encoded::Encoded,
     meta::ResponseMeta,
-    response::{Declare, Response, WithHeaders},
+    response::{Declare, Response},
 };
 
 /// The declaration at position `I` in the tuple `Self` takes values of type
@@ -42,11 +40,10 @@ use crate::{
 /// `Response<S, B>` takes `B`, so `response::Ok<User>` takes `User`.
 /// `Response<S, B, H>` with headers takes `WithHeaders<B, H>`.
 ///
-/// The implementations live in the generated `tuples.rs` file, two per
-/// position (without and with headers) for tuples up to 16 elements. Each
-/// matches the `Response` at its position directly, so checking a value
-/// never has to resolve an associated type. `I` exists to make a type
-/// declared twice ambiguous, not to identify the position at runtime.
+/// The implementations live in `tuples.rs`, one per position for tuples up
+/// to 16 elements, matching the value against the declaration's
+/// [`Declare::Handed`](crate::response::Declare) type. `I` exists to make a
+/// type declared twice ambiguous, not to identify the position at runtime.
 ///
 /// `I` is a type rather than a number so a [`Merge`] of two sets can point
 /// into either side: [`At<N>`] is position `N` of a tuple, and [`Left`] and
@@ -64,7 +61,7 @@ use crate::{
 /// declared types:
 ///
 /// ```compile_fail
-/// # use ruse::{Responses, response};
+/// # use ruse::{Responses, response, Input};
 /// # #[derive(serde::Serialize, specta::Type)]
 /// # struct User { id: u32 }
 /// #[derive(serde::Serialize, specta::Type)]
@@ -81,7 +78,7 @@ use crate::{
 /// [`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody)):
 ///
 /// ```compile_fail,E0283
-/// # use ruse::{Responses, response};
+/// # use ruse::{Responses, response, Input};
 /// # #[derive(serde::Serialize, specta::Type)]
 /// # struct User { id: u32 }
 /// type Out = (response::Ok<User>, response::Created<User>);
@@ -567,48 +564,12 @@ impl<A0: Declare, A1: Declare> ResponseStorage for (A0, A1) {
 }
 
 #[diagnostic::do_not_recommend]
-impl<S, B> Contains<B, At<0>> for Response<S, B>
+impl<T, S, B, H> Contains<T, At<0>> for Response<S, B, H>
 where
-    Response<S, B>: Declare<Handed = B> + ResponseStorage<Storage = SingleResponse<B>>,
-    B: Send + 'static,
+    Self: Declare<Handed = T> + ResponseStorage<Storage = SingleResponse<T>>,
+    T: Send + 'static,
 {
-    fn store(value: B) -> <Self as ResponseStorage>::Storage {
-        SingleResponse::Value(Some(value))
-    }
-}
-
-#[diagnostic::do_not_recommend]
-impl<S, B, H: Serialize> Contains<WithHeaders<B, H>, At<0>> for Response<S, B, H>
-where
-    Response<S, B, H>: Declare<Handed = WithHeaders<B, H>>
-        + ResponseStorage<Storage = SingleResponse<WithHeaders<B, H>>>,
-    WithHeaders<B, H>: Send + 'static,
-{
-    fn store(value: WithHeaders<B, H>) -> <Self as ResponseStorage>::Storage {
-        SingleResponse::Value(Some(value))
-    }
-}
-
-#[diagnostic::do_not_recommend]
-impl<S, C, B> Contains<B, At<0>> for Response<S, Encoded<C, B>>
-where
-    Response<S, Encoded<C, B>>: Declare<Handed = B> + ResponseStorage<Storage = SingleResponse<B>>,
-    B: Send + 'static,
-{
-    fn store(value: B) -> <Self as ResponseStorage>::Storage {
-        SingleResponse::Value(Some(value))
-    }
-}
-
-#[diagnostic::do_not_recommend]
-impl<S, C, B, H: Serialize> Contains<WithHeaders<B, H>, At<0>>
-    for Response<S, Encoded<C, B>, H>
-where
-    Response<S, Encoded<C, B>, H>: Declare<Handed = WithHeaders<B, H>>
-        + ResponseStorage<Storage = SingleResponse<WithHeaders<B, H>>>,
-    WithHeaders<B, H>: Send + 'static,
-{
-    fn store(value: WithHeaders<B, H>) -> <Self as ResponseStorage>::Storage {
+    fn store(value: T) -> <Self as ResponseStorage>::Storage {
         SingleResponse::Value(Some(value))
     }
 }
@@ -700,17 +661,16 @@ impl ErasedResponse {
     ) -> HttpResponse<Body> {
         match storage {
             Self::Raw(raw) => *raw,
-            Self::Value { type_id, value } => match metas
-                .iter()
-                .find(|meta| meta.handed_over == type_id)
-            {
-                Some(meta) => crate::handler::encode_meta(
-                    meta,
-                    crate::response::ResponseInput::Boxed(value),
-                    negotiation,
-                ),
-                None => crate::handler::status_response(fallback),
-            },
+            Self::Value { type_id, value } => {
+                match metas.iter().find(|meta| meta.handed_over == type_id) {
+                    Some(meta) => crate::handler::encode_meta(
+                        meta,
+                        crate::response::ResponseInput::Boxed(value),
+                        negotiation,
+                    ),
+                    None => crate::handler::status_response(fallback),
+                }
+            }
         }
     }
 
@@ -827,7 +787,7 @@ impl ExtraHeaders {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Path, ReplyOf, RequestOf, Responses, Router, client::Args, response};
+/// use ruse::{Endpoint, ReplyOf, RequestOf, Responses, Router, client::Args, response, Input};
 /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// # struct JobPath { id: u32 }
 /// #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize, specta::Type)]
@@ -836,7 +796,7 @@ impl ExtraHeaders {
 /// #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize, specta::Type)]
 /// struct Pending { retry_after: u32 }
 ///
-/// type GetJobApi = Endpoint<Path<JobPath>, (response::Ok<Job>, response::Accepted<Pending>)>;
+/// type GetJobApi = Endpoint<Input<JobPath>, (response::Ok<Job>, response::Accepted<Pending>)>;
 /// const GET_JOB: GetJobApi = Endpoint::get("getJob", "/jobs/:id");
 ///
 /// async fn get_job(req: RequestOf<GetJobApi>) -> ReplyOf<GetJobApi> {
@@ -896,7 +856,7 @@ impl<L: ResponseSet> Responses<L> {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Body, Endpoint, Responses, Router, client::Args};
+    /// use ruse::{Body, Endpoint, Responses, Router, client::Args, Input};
     ///
     /// const OLD_DOCS: Endpoint = Endpoint::get("oldDocs", "/docs/v1");
     ///
@@ -982,7 +942,7 @@ impl<L: ResponseSet> Responses<L> {
     /// Chain `take` calls to handle each declaration in turn:
     ///
     /// ```
-    /// use ruse::{Responses, response};
+    /// use ruse::{Responses, response, Input};
     /// # #[derive(serde::Serialize, specta::Type)]
     /// # struct Job { id: u32 }
     /// # #[derive(serde::Serialize, specta::Type)]
@@ -1023,11 +983,11 @@ impl Responses<()> {
     /// body. Endpoints that declare responses use [`new`](Self::new) instead.
     ///
     /// ```
-    /// use ruse::{Endpoint, Path, Responses, Router, client::Args};
+    /// use ruse::{Endpoint, Responses, Router, client::Args, Input};
     /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
     /// # struct UserPath { id: u32 }
     ///
-    /// const DELETE_USER: Endpoint<Path<UserPath>> = Endpoint::delete("deleteUser", "/users/:id");
+    /// const DELETE_USER: Endpoint<Input<UserPath>> = Endpoint::delete("deleteUser", "/users/:id");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
@@ -1074,7 +1034,7 @@ impl<L: ResponseSet> fmt::Debug for Responses<L> {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Errors, HttpStatus, Path, Responses, Router, StatusCode, response};
+/// use ruse::{Endpoint, Errors, HttpStatus, Responses, Router, StatusCode, response, Input};
 /// use ruse::client::{Args, ClientError};
 /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// # struct UserPath { id: u32 }
@@ -1088,7 +1048,7 @@ impl<L: ResponseSet> fmt::Debug for Responses<L> {
 ///     const STATUS: StatusCode = StatusCode::NOT_FOUND;
 /// }
 ///
-/// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
+/// const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
 ///     Endpoint::get("getUser", "/users/:id");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -1228,7 +1188,7 @@ impl<L: ResponseSet> fmt::Debug for Errors<L> {
 /// with [`Errors::new`].
 ///
 /// ```
-/// use ruse::{Declared, Endpoint, HttpStatus, Path, ReplyOf, RequestOf, Responses, StatusCode, response};
+/// use ruse::{Declared, Endpoint, HttpStatus, ReplyOf, RequestOf, Responses, StatusCode, response, Input};
 /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// # struct UserPath { id: u32 }
 /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
@@ -1239,7 +1199,7 @@ impl<L: ResponseSet> fmt::Debug for Errors<L> {
 /// #     const STATUS: StatusCode = StatusCode::NOT_FOUND;
 /// # }
 ///
-/// type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::Of<UserNotFound>>;
+/// type GetUserApi = Endpoint<Input<UserPath>, response::Ok<User>, response::Of<UserNotFound>>;
 ///
 /// fn find_user(id: u32) -> Result<User, UserNotFound> {
 ///     if id == 0 { Err(UserNotFound { id }) } else { Ok(User { id }) }
@@ -1302,11 +1262,11 @@ where
 ///
 /// ```
 /// use http::{HeaderValue, header};
-/// use ruse::{Cookie, Endpoint, ResponseExt, Responses, Router, client::Args, response};
+/// use ruse::{Cookie, Endpoint, ResponseExt, Responses, Router, client::Args, response, Input};
 /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// # struct User { id: u32 }
 ///
-/// const SIGN_IN: Endpoint<(), response::Ok<User>> = Endpoint::post("signIn", "/session");
+/// const SIGN_IN: Endpoint<Input, response::Ok<User>> = Endpoint::post("signIn", "/session");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {

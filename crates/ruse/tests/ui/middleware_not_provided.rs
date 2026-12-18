@@ -1,4 +1,4 @@
-use ruse::{Endpoint, GroupDef, Middleware, RequestOf, response};
+use ruse::{Endpoint, GroupDef, Middleware, RequestOf, response, Input};
 
 struct Session;
 struct Tenant;
@@ -18,7 +18,7 @@ impl GroupDef for Users {
     type Middleware = (SessionAuth,);
 }
 
-type GetUserApi = Endpoint<(), response::Ok<()>, (), Users>;
+type GetUserApi = Endpoint<Input, response::Ok<()>, (), Users>;
 
 fn read(req: RequestOf<GetUserApi>) {
     let _: &Session = req.provided.get();
