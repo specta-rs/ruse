@@ -1,4 +1,4 @@
-use ruse::{Endpoint, Form, ReplyOf, RequestOf, Responses, response};
+use ruse::{Endpoint, Form, ReplyOf, RequestOf, Responses, response, Input};
 use serde::Serialize;
 use specta::Type;
 
@@ -7,7 +7,7 @@ struct User {
     id: u32,
 }
 
-type UserApi = Endpoint<(), (response::Ok<Form<User>>,)>;
+type UserApi = Endpoint<Input, (response::Ok<Form<User>>,)>;
 
 // A `Form<User>` response is answered with a plain `User`, nothing else.
 async fn user(_: RequestOf<UserApi>) -> ReplyOf<UserApi> {

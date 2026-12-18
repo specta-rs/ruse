@@ -5,7 +5,7 @@
 //! answer with a typed error before upgrading:
 //!
 //! ```
-//! use ruse::{Body, Endpoint, Errors, Headers, Path, Responses, Router, errors, response};
+//! use ruse::{Body, Endpoint, Errors, Responses, Router, errors, response, Input};
 //! use ruse::ws::{OnUpgrade, WebSocket};
 //! # use std::collections::VecDeque;
 //! # use std::pin::Pin;
@@ -74,7 +74,7 @@
 //! type Chat = WebSocket<ClientMessage, ServerMessage>;
 //!
 //! const CHAT: Endpoint<
-//!     (Path<RoomPath>, Headers<AuthHeaders>),
+//!     Input<RoomPath, (), AuthHeaders>,
 //!     response::SwitchingProtocols<Chat>,
 //!     response::Of<errors::Unauthorized>,
 //! > = Endpoint::get("chat", "/rooms/:room");
@@ -390,11 +390,11 @@ impl fmt::Debug for OnUpgrade {
 /// A binary codec sends binary frames:
 ///
 /// ```
-/// use ruse::{Endpoint, Responses, codec, response, ws::WebSocket};
+/// use ruse::{Endpoint, Responses, codec, response, ws::WebSocket, Input};
 ///
 /// type Echo = WebSocket<ruse::bytes::Bytes, ruse::bytes::Bytes, codec::Binary>;
 ///
-/// const ECHO: Endpoint<(), response::SwitchingProtocols<Echo>> = Endpoint::get("echo", "/echo");
+/// const ECHO: Endpoint<Input, response::SwitchingProtocols<Echo>> = Endpoint::get("echo", "/echo");
 ///
 /// let _endpoint = ECHO.handle(|_req| async {
 ///     Ok(Responses::new(Echo::on_upgrade(|mut socket| async move {

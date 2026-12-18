@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use http::{HeaderValue, Response as HttpResponse};
 use ruse::{
-    Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Layer, LayerRequest, Middleware, Next,
-    NoPayload, Path, ReplyOf, RequestOf, Responses, Router, With,
+    Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Input, Layer, LayerRequest, Middleware,
+    Next, NoPayload, ReplyOf, RequestOf, Responses, Router, With,
     client::{Args, ClientError},
     errors::{Forbidden, NotFound, Unauthorized},
     response,
@@ -154,16 +154,16 @@ impl Layer for TenantLayer {
 
 // Endpoints ------------------------------------------------------------------
 
-type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::Of<NotFound>, Users>;
+type GetUserApi = Endpoint<Input<UserPath>, response::Ok<User>, response::Of<NotFound>, Users>;
 const GET_USER: GetUserApi = Endpoint::get("getUser", "/:id");
 
-type TenantApi = Endpoint<(), response::Ok<String>, (), With<Users, (TenantFromSession,)>>;
+type TenantApi = Endpoint<Input, response::Ok<String>, (), With<Users, (TenantFromSession,)>>;
 const TENANT: TenantApi = Endpoint::get("tenant", "/me/tenant");
 
-type WhoamiApi = Endpoint<(), response::Ok<String>, (), Public>;
+type WhoamiApi = Endpoint<Input, response::Ok<String>, (), Public>;
 const WHOAMI: WhoamiApi = Endpoint::get("whoami", "/whoami");
 
-type LoneApi = Endpoint<(), response::Ok<String>, (), With<(), (SessionAuth,)>>;
+type LoneApi = Endpoint<Input, response::Ok<String>, (), With<(), (SessionAuth,)>>;
 const LONE: LoneApi = Endpoint::get("lone", "/lone");
 
 async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
@@ -232,11 +232,11 @@ fn client(
     }
 }
 
-fn user(id: u32) -> Args<Path<UserPath>> {
+fn user(id: u32) -> Args<Input<UserPath>> {
     Args::new(UserPath { id }, (), (), NoPayload)
 }
 
-fn none() -> Args<()> {
+fn none() -> Args<Input> {
     Args::new((), (), (), NoPayload)
 }
 
@@ -351,7 +351,7 @@ fn the_group_prefix_is_part_of_the_url() {
 
 #[test]
 fn endpoints_without_middleware_keep_their_errors() {
-    type Plain = Endpoint<(), response::Ok<()>, response::Of<NotFound>>;
+    type Plain = Endpoint<Input, response::Ok<()>, response::Of<NotFound>>;
     fn same<A: ruse::Specifies<B>, B>() {}
     same::<ruse::MergedErrors<Plain>, response::Of<NotFound>>();
 }
@@ -367,7 +367,7 @@ async fn streamed_responses_pass_through_middleware() {
         type Middleware = (ruse::Provide<&'static str>,);
     }
 
-    type DownloadApi = Endpoint<(), response::Ok<Body>, (), Downloads>;
+    type DownloadApi = Endpoint<Input, response::Ok<Body>, (), Downloads>;
 
     let router = Router::new().group(Group::<Downloads>::new().state("chunk").with(
         DownloadApi::get("download", "/download").handle(|req| async move {
@@ -439,7 +439,7 @@ impl Layer for AccessLayer {
 #[test]
 fn endpoint_scopes_are_exposed() {
     let endpoint =
-        Endpoint::<(), response::Ok<String>, (), With<Guarded, (Access,)>>::get("x", "/x")
+        Endpoint::<Input, response::Ok<String>, (), With<Guarded, (Access,)>>::get("x", "/x")
             .handle_with((AccessLayer,), |_| async {
                 Ok(Responses::new(String::new()))
             });

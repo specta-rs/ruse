@@ -1,10 +1,10 @@
 //! Groups as `OpenAPI` tags and scoped annotations.
 
-use ruse::{Endpoint, Group, GroupDef, Handled, Request, Responses, Router};
+use ruse::{Endpoint, Group, GroupDef, Handled, Input, Request, Responses, Router};
 use ruse_openapi::{Info, OpenAPI, generate};
 use serde_json::Value;
 
-async fn ok(_req: Request<()>) -> ruse::Result<Responses<()>> {
+async fn ok(_req: Request<Input>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -15,7 +15,7 @@ fn spec(router: &Router) -> Value {
 }
 
 fn endpoint(id: &'static str, path: &'static str) -> ruse::ErasedEndpoint {
-    Endpoint::<()>::get(id, path).handle(ok)
+    Endpoint::<Input>::get(id, path).handle(ok)
 }
 
 /// An endpoint in the group `G`, which has no middleware.
@@ -23,7 +23,7 @@ fn grouped<G: GroupDef<Api = (), Middleware = ()>>(
     id: &'static str,
     path: &'static str,
 ) -> Handled<G> {
-    Endpoint::<(), (), (), G>::get(id, path).handle(ok)
+    Endpoint::<Input, (), (), G>::get(id, path).handle(ok)
 }
 
 struct Users;
@@ -120,7 +120,7 @@ fn the_group_tag_comes_first_and_tags_merge_and_dedupe() {
     let group = Group::<Users>::new()
         .annotate_endpoints(OpenAPI::Tags(&["management", "users"]))
         .with(
-            Endpoint::<(), (), (), Users>::get("detail", "/detail")
+            Endpoint::<Input, (), (), Users>::get("detail", "/detail")
                 .annotate(OpenAPI::Tags(&["details", "management"]))
                 .handle(ok),
         );
@@ -137,7 +137,7 @@ fn group_defaults_are_less_specific_than_endpoint_annotations() {
         .annotate_endpoints(OpenAPI::Summary("From the group"))
         .annotate_endpoints(OpenAPI::Deprecated(true))
         .with(
-            Endpoint::<(), (), (), Things>::get("own", "/own")
+            Endpoint::<Input, (), (), Things>::get("own", "/own")
                 .annotate(OpenAPI::Summary("From the endpoint"))
                 .handle(ok),
         )
@@ -160,7 +160,7 @@ fn excluded_endpoints_do_not_create_tags() {
         .annotate_endpoints(OpenAPI::Exclude(true))
         .with(grouped("hidden", "/hidden"));
     let visible = Group::<Visible>::new().with(
-        Endpoint::<(), (), (), Visible>::get("shown", "/visible")
+        Endpoint::<Input, (), (), Visible>::get("shown", "/visible")
             .annotate(OpenAPI::Exclude(false))
             .handle(ok),
     );
@@ -217,7 +217,7 @@ fn a_router_annotation_does_not_describe_its_own_endpoints() {
 #[test]
 fn every_tags_annotation_at_a_scope_is_merged() {
     let router = Router::new().with(
-        Endpoint::<()>::get("ping", "/ping")
+        Endpoint::<Input>::get("ping", "/ping")
             .annotate(OpenAPI::Tags(&["one"]))
             .annotate(OpenAPI::Tags(&["two"]))
             .handle(ok),

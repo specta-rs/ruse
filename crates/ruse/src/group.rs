@@ -44,8 +44,7 @@ use crate::{
 /// use std::sync::Arc;
 ///
 /// use ruse::{
-///     Endpoint, Group, GroupDef, NoPayload, Path, Provide, Responses, Router, client::Args,
-///     response,
+///     Endpoint, Group, GroupDef, NoPayload, Provide, Responses, Router, client::Args, response, Input,
 /// };
 /// use ruse_openapi::OpenAPI;
 ///
@@ -75,7 +74,7 @@ use crate::{
 /// }
 ///
 /// // The endpoint names its group; its path is `/users/:id`.
-/// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, (), Users> =
+/// const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>, (), Users> =
 ///     Endpoint::get("get", "/:id");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -115,7 +114,7 @@ use crate::{
 /// [`Router::with`](crate::Router::with):
 ///
 /// ```compile_fail
-/// use ruse::{Endpoint, Group, GroupDef, Responses};
+/// use ruse::{Endpoint, Group, GroupDef, Responses, Input};
 ///
 /// struct Users;
 /// impl GroupDef for Users {
@@ -225,7 +224,7 @@ impl<G: GroupDef, Missing> Group<G, Missing> {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Annotation, Endpoint, Group, GroupDef, Responses, Router};
+    /// use ruse::{Annotation, Endpoint, Group, GroupDef, Responses, Router, Input};
     ///
     /// struct Owner;
     ///
@@ -236,8 +235,8 @@ impl<G: GroupDef, Missing> Group<G, Missing> {
     ///     type Middleware = ();
     /// }
     ///
-    /// const STATS: Endpoint<(), (), (), Admin> = Endpoint::get("stats", "/admin/stats");
-    /// const PURGE: Endpoint<(), (), (), Admin> =
+    /// const STATS: Endpoint<Input, (), (), Admin> = Endpoint::get("stats", "/admin/stats");
+    /// const PURGE: Endpoint<Input, (), (), Admin> =
     ///     Endpoint::post("purge", "/admin/purge").annotate(Annotation::str::<Owner>("storage"));
     ///
     /// let admin = Group::<Admin>::new()

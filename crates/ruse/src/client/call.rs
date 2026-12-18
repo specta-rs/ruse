@@ -39,9 +39,7 @@ where
     ///
     /// ```
     /// use ruse::{
-    ///     Endpoint, Errors, Path, ReplyOf, RequestOf, Responses, Router,
-    ///     client::{Args, ClientError},
-    ///     response,
+    ///     Endpoint, Errors, ReplyOf, RequestOf, Responses, Router, client::{Args, ClientError}, response, Input,
     /// };
     /// use serde::{Deserialize, Serialize};
     /// use specta::Type;
@@ -62,7 +60,7 @@ where
     ///     id: u32,
     /// }
     ///
-    /// type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::NotFound<NoSuchUser>>;
+    /// type GetUserApi = Endpoint<Input<UserPath>, response::Ok<User>, response::NotFound<NoSuchUser>>;
     /// const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id");
     ///
     /// async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
@@ -129,7 +127,13 @@ where
         &'a self,
         client: &'a Client<T, A>,
         args: Args<In>,
-    ) -> Pin<Box<dyn Future<Output = Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>> + Send + 'a>>
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>>
+                + Send
+                + 'a,
+        >,
+    >
     where
         A: Authenticated<SecuredOf<G>, Idx>,
         Out: ResponseSet + DecodeResponses + DecodeBodyless + Send + Sync,
@@ -159,9 +163,9 @@ where
     /// extensions, for a header no declaration describes:
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router, client::Args, response};
+    /// use ruse::{Endpoint, Responses, Router, client::Args, response, Input};
     ///
-    /// const PING: Endpoint<(), response::Ok<String>> = Endpoint::get("ping", "/ping");
+    /// const PING: Endpoint<Input, response::Ok<String>> = Endpoint::get("ping", "/ping");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
@@ -220,9 +224,9 @@ where
     /// [`Client::map_response`] still runs.
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router, client::Args, response};
+    /// use ruse::{Endpoint, Responses, Router, client::Args, response, Input};
     ///
-    /// const EXPORT: Endpoint<(), response::Ok<String>> = Endpoint::get("export", "/export");
+    /// const EXPORT: Endpoint<Input, response::Ok<String>> = Endpoint::get("export", "/export");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
@@ -291,8 +295,10 @@ where
             builder = builder.header(name, value);
         }
 
-        let (body, content_type) =
-            <In::Payload as ClientPayload>::encode(args.payload, self.payload_options().content_type)?;
+        let (body, content_type) = <In::Payload as ClientPayload>::encode(
+            args.payload,
+            self.payload_options().content_type,
+        )?;
         let mut request = builder
             .body(body)
             .map_err(|error| RequestError::Encode(error.to_string()))?;

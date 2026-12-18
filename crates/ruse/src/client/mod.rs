@@ -10,7 +10,7 @@
 //! [`Errors`](crate::Errors) inside [`ClientError::Declared`]:
 //!
 //! ```
-//! use ruse::{Endpoint, Path, ReplyOf, RequestOf, Responses, Router, client::Args, response};
+//! use ruse::{Endpoint, ReplyOf, RequestOf, Responses, Router, client::Args, response, Input};
 //! use serde::{Deserialize, Serialize};
 //! use specta::Type;
 //!
@@ -26,7 +26,7 @@
 //! }
 //!
 //! // One const declares the route, its input and its responses.
-//! type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>>;
+//! type GetUserApi = Endpoint<Input<UserPath>, response::Ok<User>>;
 //! const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id");
 //!
 //! // The server side: a handler checked against the const's types.
@@ -158,9 +158,7 @@ pub type TransportFuture<'a> =
 ///
 /// ```
 /// use ruse::{
-///     Body, Endpoint, Path,
-///     client::{Args, Client, Transport, TransportFuture},
-///     response,
+///     Body, Endpoint, client::{Args, Client, Transport, TransportFuture}, response, Input,
 /// };
 /// # use serde::{Deserialize, Serialize};
 /// # use specta::Type;
@@ -184,7 +182,7 @@ pub type TransportFuture<'a> =
 ///     }
 /// }
 ///
-/// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>> =
+/// const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>> =
 ///     Endpoint::get("getUser", "/users/:id");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -232,7 +230,7 @@ type ResponseMap = Box<dyn Fn(http::Response<Body>) -> http::Response<Body> + Se
 /// memory. Builder methods take and return the client, so they chain:
 ///
 /// ```
-/// use ruse::{Router, client::{Client, Routes}, test::RouterTransport};
+/// use ruse::{Router, client::{Client, Routes}, test::RouterTransport, Input};
 ///
 /// # fn app() -> Router { Router::new() }
 /// let router = app();
@@ -314,9 +312,7 @@ impl<T, A> Client<T, A> {
     ///
     /// ```
     /// use ruse::{
-    ///     Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses,
-    ///     Router, client::Args, errors, response,
-    ///     security::{Bearer, CredentialOf, Name, Redacted, SecurityLayer},
+    ///     Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses, Router, client::Args, errors, response, security::{Bearer, CredentialOf, Name, Redacted, SecurityLayer}, Input,
     /// };
     ///
     /// /// Names the scheme in `OpenAPI`.
@@ -357,7 +353,7 @@ impl<T, A> Client<T, A> {
     ///     type Middleware = (TokenAuth,);
     /// }
     ///
-    /// const SECRET: Endpoint<(), response::Ok<String>, (), Private> =
+    /// const SECRET: Endpoint<Input, response::Ok<String>, (), Private> =
     ///     Endpoint::get("secret", "/secret");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
@@ -391,9 +387,7 @@ impl<T, A> Client<T, A> {
     ///
     /// ```compile_fail,E0277
     /// # use ruse::{
-    /// #     Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses,
-    /// #     Router, client::Args, errors, response,
-    /// #     security::{Bearer, CredentialOf, Name, SecurityLayer},
+    /// #     Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses, Router, client::Args, errors, response, security::{Bearer, CredentialOf, Name, SecurityLayer}, Input,
     /// # };
     /// # struct Token;
     /// # impl Name for Token { const NAME: &'static str = "token"; }
@@ -422,7 +416,7 @@ impl<T, A> Client<T, A> {
     /// #     type Api = ();
     /// #     type Middleware = (TokenAuth,);
     /// # }
-    /// # const SECRET: Endpoint<(), response::Ok<String>, (), Private> =
+    /// # const SECRET: Endpoint<Input, response::Ok<String>, (), Private> =
     /// #     Endpoint::get("secret", "/secret");
     /// # async fn run() {
     /// # let router = Router::new().group(
@@ -484,7 +478,7 @@ impl<T, A> Client<T, A> {
     /// # Examples
     ///
     /// ```
-    /// # use ruse::{Body, Endpoint, Path, client::{Args, Client, Transport, TransportFuture}};
+    /// # use ruse::{Body, Endpoint, client::{Args, Client, Transport, TransportFuture}, Input};
     /// # use serde::{Deserialize, Serialize};
     /// # use specta::Type;
     /// # #[derive(Deserialize, Serialize, Type)]
@@ -499,7 +493,7 @@ impl<T, A> Client<T, A> {
     ///     }
     /// }
     ///
-    /// const DELETE_USER: Endpoint<Path<UserPath>> = Endpoint::delete("deleteUser", "/users/:id");
+    /// const DELETE_USER: Endpoint<Input<UserPath>> = Endpoint::delete("deleteUser", "/users/:id");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
@@ -567,9 +561,9 @@ impl<T, A> Client<T, A> {
     /// ```
     /// use std::sync::{Arc, atomic::{AtomicU16, Ordering}};
     ///
-    /// use ruse::{Endpoint, Responses, Router, client::Args, response};
+    /// use ruse::{Endpoint, Responses, Router, client::Args, response, Input};
     ///
-    /// const PING: Endpoint<(), response::Ok<String>> = Endpoint::get("ping", "/ping");
+    /// const PING: Endpoint<Input, response::Ok<String>> = Endpoint::get("ping", "/ping");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
@@ -632,9 +626,9 @@ impl<T, A> Client<T, A> {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router, client::{Args, ClientError}, response};
+    /// use ruse::{Endpoint, Responses, Router, client::{Args, ClientError}, response, Input};
     ///
-    /// const REPORT: Endpoint<(), response::Ok<String>> = Endpoint::get("report", "/report");
+    /// const REPORT: Endpoint<Input, response::Ok<String>> = Endpoint::get("report", "/report");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {

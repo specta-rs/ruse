@@ -12,9 +12,9 @@ use std::{convert::Infallible, time::Duration};
 use futures_util::stream;
 use http::{StatusCode, header};
 use ruse::{
-    Accepts, Body, Cookie, Endpoint, ErasedEndpoint, Event, File, Form, Json, Multipart,
-    MultipartStream, Path, Payload, Raw, Response, ResponseExt, Responses, Router, SameSite, Sse,
-    Text, WebSocket, codec, response,
+    Accepts, Body, Cookie, Endpoint, ErasedEndpoint, Event, File, Form, Input, Json, Multipart,
+    MultipartStream, Payload, Raw, Response, ResponseExt, Responses, Router, SameSite, Sse, Text,
+    WebSocket, codec, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -25,7 +25,7 @@ use specta::Type;
 // A body with no wrapper is JSON. A wrapper picks another codec, but only in
 // the endpoint's type: the handler still reads and returns the plain value.
 //
-//   Endpoint<Form<T>, ..>     req.payload: T, from a urlencoded form
+//   Endpoint<Input<(), (), (), Form<T>>, ..>     req.payload: T, from a urlencoded form
 //   response::Ok<Text>        Responses::new(string)
 //   Accepts<T, (A, B)>        decoded by Content-Type, encoded by Accept
 // ---------------------------------------------------------------------------
@@ -39,7 +39,7 @@ struct Signup {
 /// The browser posts a plain HTML form; API clients can send JSON instead,
 /// and get JSON or a form back depending on their `Accept` header.
 const SIGNUP: Endpoint<
-    Accepts<Signup, (codec::Form, codec::Json)>,
+    Input<(), (), (), Accepts<Signup, (codec::Form, codec::Json)>>,
     response::Created<Accepts<Signup, (codec::Json, codec::Form)>>,
 > = Endpoint::post("signup", "/signup");
 
@@ -50,14 +50,15 @@ fn signup() -> ErasedEndpoint {
     })
 }
 
-const SHOUT: Endpoint<Form<Signup>, response::Ok<Text>> = Endpoint::post("shout", "/shout");
+const SHOUT: Endpoint<Input<(), (), (), Form<Signup>>, response::Ok<Text>> =
+    Endpoint::post("shout", "/shout");
 
 fn shout() -> ErasedEndpoint {
     SHOUT.handle(|req| async move { Ok(Responses::new(req.payload.email.to_uppercase())) })
 }
 
 /// `Text` responses can carry any content type.
-const EXPORT: Endpoint<(), response::Ok<Text<&'static str>>> =
+const EXPORT: Endpoint<Input, response::Ok<Text<&'static str>>> =
     Endpoint::get("export", "/export.csv").responses(
         Response::new()
             .content_type("text/csv")
@@ -88,7 +89,7 @@ struct Stored {
     bytes: u64,
 }
 
-const AVATAR: Endpoint<Multipart<Avatar>, response::Created<Stored>> =
+const AVATAR: Endpoint<Input<(), (), (), Multipart<Avatar>>, response::Created<Stored>> =
     Endpoint::post("uploadAvatar", "/avatar").payload(
         Payload::new()
             .max_size(8 * 1024 * 1024)
@@ -122,7 +123,7 @@ struct Video {
     video: File,
 }
 
-const VIDEO: Endpoint<MultipartStream<Video>, response::Created<Stored>> =
+const VIDEO: Endpoint<Input<(), (), (), MultipartStream<Video>>, response::Created<Stored>> =
     Endpoint::post("uploadVideo", "/videos").payload(Payload::new().max_size(1 << 30));
 
 fn video() -> ErasedEndpoint {
@@ -146,13 +147,13 @@ fn video() -> ErasedEndpoint {
 // is sent as it's produced. A declared length becomes `Content-Length`.
 // ---------------------------------------------------------------------------
 
-const ECHO: Endpoint<Body, response::Ok<Body>> = Endpoint::post("echo", "/echo");
+const ECHO: Endpoint<Input<(), (), (), Body>, response::Ok<Body>> = Endpoint::post("echo", "/echo");
 
 fn echo() -> ErasedEndpoint {
     ECHO.handle(|req| async move { Ok(Responses::new(req.payload)) })
 }
 
-const DOWNLOAD: Endpoint<(), response::Ok<Body>> = Endpoint::get("download", "/download")
+const DOWNLOAD: Endpoint<Input, response::Ok<Body>> = Endpoint::get("download", "/download")
     .responses(Response::new().content_type("application/zip"));
 
 fn download() -> ErasedEndpoint {
@@ -182,7 +183,7 @@ struct MarketClosed {
     reopens_in_secs: u64,
 }
 
-const PRICES: Endpoint<(), response::Ok<Sse<Price, MarketClosed>>> =
+const PRICES: Endpoint<Input, response::Ok<Sse<Price, MarketClosed>>> =
     Endpoint::get("prices", "/prices");
 
 fn prices() -> ErasedEndpoint {
@@ -234,7 +235,7 @@ struct RoomPath {
 
 type Chat = WebSocket<ClientMessage, ServerMessage>;
 
-const CHAT: Endpoint<Path<RoomPath>, response::SwitchingProtocols<Chat>> =
+const CHAT: Endpoint<Input<RoomPath>, response::SwitchingProtocols<Chat>> =
     Endpoint::get("chat", "/rooms/:room");
 
 fn chat() -> ErasedEndpoint {
@@ -276,7 +277,7 @@ struct Webhook {
     event: String,
 }
 
-const WEBHOOK: Endpoint<Raw<Json<Webhook>>, response::Ok<Text>> =
+const WEBHOOK: Endpoint<Input<(), (), (), Raw<Json<Webhook>>>, response::Ok<Text>> =
     Endpoint::post("webhook", "/webhooks/github");
 
 fn webhook() -> ErasedEndpoint {
@@ -291,7 +292,7 @@ fn webhook() -> ErasedEndpoint {
     })
 }
 
-const OLD: Endpoint<(), response::Ok<Text>> = Endpoint::get("old", "/old");
+const OLD: Endpoint<Input, response::Ok<Text>> = Endpoint::get("old", "/old");
 
 fn old() -> ErasedEndpoint {
     OLD.handle(|_req| async {
@@ -305,7 +306,7 @@ fn old() -> ErasedEndpoint {
     })
 }
 
-const THEME: Endpoint<(), response::Ok<Text>> = Endpoint::get("theme", "/theme");
+const THEME: Endpoint<Input, response::Ok<Text>> = Endpoint::get("theme", "/theme");
 
 fn theme() -> ErasedEndpoint {
     THEME.handle(|req| async move {

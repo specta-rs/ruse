@@ -1,7 +1,7 @@
 error[E0271]: type mismatch resolving `<Cons<SessionAuthLayer, Nil> as Layers>::Middleware == Cons<RateLimit, Nil>`
-  --> tests/ui/middleware_handle_with_missing_layer.rs:76:13
+  --> tests/ui/middleware_handle_with_missing_layer.rs:75:13
    |
-76 |     let _ = LIMITED.handle_with((SessionAuthLayer,), limited);
+75 |     let _ = LIMITED.handle_with((SessionAuthLayer,), limited);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Cons<RateLimit, Nil>`, found `Cons<SessionAuth, Nil>`
    |
    = note: expected struct `Cons<RateLimit, Nil>`

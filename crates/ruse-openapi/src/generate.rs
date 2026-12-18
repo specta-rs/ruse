@@ -116,7 +116,7 @@ impl Info {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Json, Responses, Router, response};
+/// use ruse::{Endpoint, Json, Responses, Router, response, Input};
 /// use ruse_openapi::Info;
 ///
 /// #[derive(serde::Deserialize, specta::Type)]
@@ -131,7 +131,7 @@ impl Info {
 ///     name: String,
 /// }
 ///
-/// const CREATE_USER: Endpoint<Json<CreateUser>, response::Created<User>> =
+/// const CREATE_USER: Endpoint<Input<(), (), (), Json<CreateUser>>, response::Created<User>> =
 ///     Endpoint::post("createUser", "/users");
 ///
 /// let router = Router::new().with(CREATE_USER.handle(|req| async move {

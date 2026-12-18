@@ -1,23 +1,23 @@
 error[E0271]: type mismatch resolving `<RateLimitLayer as Layer>::Middleware == SessionAuth`
-  --> tests/ui/middleware_layer_undeclared.rs:76:35
+  --> tests/ui/middleware_layer_undeclared.rs:75:35
    |
-76 |     let _ = Group::<Users>::new().middleware(RateLimitLayer);
+75 |     let _ = Group::<Users>::new().middleware(RateLimitLayer);
    |                                   ^^^^^^^^^^ type mismatch resolving `<RateLimitLayer as Layer>::Middleware == SessionAuth`
    |
 note: expected this to be `SessionAuth`
-  --> tests/ui/middleware_layer_undeclared.rs:41:23
+  --> tests/ui/middleware_layer_undeclared.rs:40:23
    |
-41 |     type Middleware = RateLimit;
+40 |     type Middleware = RateLimit;
    |                       ^^^^^^^^^
 
 error[E0271]: type mismatch resolving `<RateLimitLayer as Layer>::Middleware == SessionAuth`
-  --> tests/ui/middleware_layer_undeclared.rs:76:13
+  --> tests/ui/middleware_layer_undeclared.rs:75:13
    |
-76 |     let _ = Group::<Users>::new().middleware(RateLimitLayer);
+75 |     let _ = Group::<Users>::new().middleware(RateLimitLayer);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ type mismatch resolving `<RateLimitLayer as Layer>::Middleware == SessionAuth`
    |
 note: expected this to be `SessionAuth`
-  --> tests/ui/middleware_layer_undeclared.rs:41:23
+  --> tests/ui/middleware_layer_undeclared.rs:40:23
    |
-41 |     type Middleware = RateLimit;
+40 |     type Middleware = RateLimit;
    |                       ^^^^^^^^^

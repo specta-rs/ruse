@@ -22,9 +22,9 @@
 //! Tokio runtime:
 //!
 //! ```no_run
-//! use ruse::{Endpoint, ErasedEndpoint, Responses, Router, response};
+//! use ruse::{Endpoint, ErasedEndpoint, Responses, Router, response, Input};
 //!
-//! const HEALTH: Endpoint<(), response::Ok<String>> = Endpoint::get("health", "/health");
+//! const HEALTH: Endpoint<Input, response::Ok<String>> = Endpoint::get("health", "/health");
 //!
 //! fn health() -> ErasedEndpoint {
 //!     HEALTH.handle(|_req| async { Ok(Responses::new("ok".to_owned())) })
@@ -56,10 +56,10 @@
 //! test:
 //!
 //! ```
-//! use ruse::{Endpoint, ErasedEndpoint, Responses, Router, response};
+//! use ruse::{Endpoint, ErasedEndpoint, Responses, Router, response, Input};
 //! use tokio::io::{AsyncReadExt, AsyncWriteExt};
 //!
-//! const HEALTH: Endpoint<(), response::Ok<String>> = Endpoint::get("health", "/health");
+//! const HEALTH: Endpoint<Input, response::Ok<String>> = Endpoint::get("health", "/health");
 //!
 //! fn health() -> ErasedEndpoint {
 //!     HEALTH.handle(|_req| async { Ok(Responses::new("ok".to_owned())) })

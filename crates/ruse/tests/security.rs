@@ -2,7 +2,8 @@
 
 use http::{Request as HttpRequest, Response as HttpResponse, StatusCode};
 use ruse::{
-    Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses, Router,
+    Body, Endpoint, Errors, Group, GroupDef, Input, LayerRequest, Middleware, Next, Responses,
+    Router,
     errors::Unauthorized,
     one_of::Two,
     response,
@@ -142,7 +143,7 @@ group!(QueryGroup, "query", QueryAuth);
 group!(CookieGroup, "cookie", CookieAuth);
 group!(EitherGroup, "either", EitherAuth);
 
-type WhoApi<G> = Endpoint<(), response::Ok<String>, (), G>;
+type WhoApi<G> = Endpoint<Input, response::Ok<String>, (), G>;
 
 fn router() -> Router {
     Router::new()
@@ -339,7 +340,7 @@ fn api_key_cookies_are_http_only_and_secure() {
 
 // Client ---------------------------------------------------------------------
 
-fn none() -> ruse::client::Args<()> {
+fn none() -> ruse::client::Args<Input> {
     ruse::client::Args::new((), (), (), ruse::NoPayload)
 }
 
@@ -392,12 +393,12 @@ async fn credentials_only_go_to_endpoints_behind_their_middleware() {
     // An endpoint without security can be called by any client, and gets no
     // credential it didn't ask for.
     let open = Router::new().with(
-        Endpoint::<(), response::Ok<()>>::get("open", "/open")
+        Endpoint::<Input, response::Ok<()>>::get("open", "/open")
             .handle(|_| async { Ok(Responses::new(())) }),
     );
     let open_client =
         ruse::test::client(open).authenticate::<HeaderAuth>(Redacted::new("k1".into()));
-    Endpoint::<(), response::Ok<()>>::get("open", "/open")
+    Endpoint::<Input, response::Ok<()>>::get("open", "/open")
         .call(&open_client, none())
         .await
         .unwrap();

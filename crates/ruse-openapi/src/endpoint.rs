@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ruse::{Endpoint, ErasedEndpoint, Headers, Response, Responses, WithHeaders, response};
+use ruse::{Endpoint, ErasedEndpoint, Input, Response, Responses, WithHeaders, response};
 use serde_json::Value;
 
 use ruse_static::conditional::{self, ConditionalHeaders, EntityHeaders};
@@ -10,7 +10,7 @@ use ruse_static::conditional::{self, ConditionalHeaders, EntityHeaders};
 use crate::{OpenAPI, Spec};
 
 type JsonEndpointApi = Endpoint<
-    Headers<ConditionalHeaders>,
+    Input<(), (), ConditionalHeaders>,
     (
         response::Ok<Value, EntityHeaders>,
         response::NotModified<(), EntityHeaders>,
@@ -43,11 +43,11 @@ type JsonEndpointApi = Endpoint<
 /// ```
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
-/// use ruse::{Endpoint, Responses, Router};
+/// use ruse::{Endpoint, Responses, Router, Input};
 /// use ruse_openapi::Info;
 ///
 /// let router = Router::new()
-///     .with(Endpoint::<()>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
+///     .with(Endpoint::<Input>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
 /// let spec = ruse_openapi::generate(&router, Info::new("Health", "1.0.0")).unwrap();
 /// let router = router.with(ruse_openapi::json_endpoint("/openapi.json", spec.clone()));
 ///

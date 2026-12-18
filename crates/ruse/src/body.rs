@@ -25,7 +25,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// adapters hand it to their server without copying.
 ///
 /// It is also a payload and a response body in its own right, documented as
-/// `application/octet-stream`. As a payload, `Endpoint<Body, ..>`, the
+/// `application/octet-stream`. As a payload, `Endpoint<Input<(), (), (), Body>, ..>`, the
 /// handler reads the request as it arrives with [`chunk`](Self::chunk), as a
 /// [`Stream`], or all at once with [`collect`](Self::collect). As a
 /// response, `response::Ok<Body>`, the handler returns a stream that is sent
@@ -50,10 +50,10 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// use std::convert::Infallible;
 ///
 /// use futures_util::stream;
-/// use ruse::{Body, Endpoint, Responses, Router, response};
+/// use ruse::{Body, Endpoint, Responses, Router, response, Input};
 ///
-/// const UPLOAD: Endpoint<Body, response::Ok<u64>> = Endpoint::post("upload", "/upload");
-/// const DOWNLOAD: Endpoint<(), response::Ok<Body>> = Endpoint::get("download", "/download");
+/// const UPLOAD: Endpoint<Input<(), (), (), Body>, response::Ok<u64>> = Endpoint::post("upload", "/upload");
+/// const DOWNLOAD: Endpoint<Input, response::Ok<Body>> = Endpoint::get("download", "/download");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {

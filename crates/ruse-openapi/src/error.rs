@@ -16,7 +16,7 @@ use ruse::ValidationError;
 /// Two different types with the same name cannot share a component:
 ///
 /// ```
-/// use ruse::{Endpoint, Responses, Router, response};
+/// use ruse::{Endpoint, Responses, Router, response, Input};
 /// use ruse_openapi::{Error, Info};
 ///
 /// mod api {
@@ -28,8 +28,8 @@ use ruse::ValidationError;
 ///     pub struct User { pub id: u64 }
 /// }
 ///
-/// const API_USER: Endpoint<(), response::Ok<api::User>> = Endpoint::get("apiUser", "/api/user");
-/// const DB_USER: Endpoint<(), response::Ok<db::User>> = Endpoint::get("dbUser", "/db/user");
+/// const API_USER: Endpoint<Input, response::Ok<api::User>> = Endpoint::get("apiUser", "/api/user");
+/// const DB_USER: Endpoint<Input, response::Ok<db::User>> = Endpoint::get("dbUser", "/db/user");
 ///
 /// let router = Router::new()
 ///     .with(API_USER.handle(|_req| async { Ok(Responses::new(api::User { id: 1 })) }))

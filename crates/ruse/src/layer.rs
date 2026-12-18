@@ -163,8 +163,7 @@ impl ServerRequest {
 /// use std::sync::{Arc, Mutex};
 ///
 /// use ruse::{
-///     Body, Endpoint, ErasedEndpoint, Responses, Router, ServerFuture, ServerLayer,
-///     ServerRequest, StatusCode,
+///     Body, Endpoint, ErasedEndpoint, Responses, Router, ServerFuture, ServerLayer, ServerRequest, StatusCode,
 /// };
 ///
 /// #[derive(Clone, Default)]

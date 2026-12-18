@@ -14,7 +14,7 @@ use futures_sink::Sink;
 use futures_util::stream;
 use http::{Request as HttpRequest, StatusCode};
 use ruse::{
-    Body, Endpoint, Event, Path, Payload, ReplyOf, RequestOf, Responses, Router, Sse,
+    Body, Endpoint, Event, Input, Payload, ReplyOf, RequestOf, Responses, Router, Sse,
     ValidationErrorKind, WebSocket, response,
     sse::FAILURE_EVENT,
     ws::{Message, OnUpgrade, SocketError},
@@ -36,7 +36,7 @@ struct Count {
     chunks: u32,
 }
 
-type UploadApi = Endpoint<Body, (response::Ok<Count>,)>;
+type UploadApi = Endpoint<Input<(), (), (), Body>, (response::Ok<Count>,)>;
 
 async fn count(req: RequestOf<UploadApi>) -> ReplyOf<UploadApi> {
     let mut body = req.payload;
@@ -56,7 +56,7 @@ async fn count(req: RequestOf<UploadApi>) -> ReplyOf<UploadApi> {
 const LIMITED_UPLOAD: UploadApi =
     Endpoint::post("limitedUpload", "/limited-upload").payload(Payload::new().max_size(4));
 
-type DownloadApi = Endpoint<(), (response::Ok<Body>,)>;
+type DownloadApi = Endpoint<Input, (response::Ok<Body>,)>;
 
 async fn download(_: RequestOf<DownloadApi>) -> ReplyOf<DownloadApi> {
     let chunks = stream::iter(["hello", " ", "world"].map(Ok::<_, Infallible>));
@@ -73,9 +73,9 @@ struct Overheated {
     celsius: u32,
 }
 
-type TicksApi = Endpoint<(), (response::Ok<Sse<Tick>>,)>;
+type TicksApi = Endpoint<Input, (response::Ok<Sse<Tick>>,)>;
 
-type FailingApi = Endpoint<(), (response::Ok<Sse<Tick, Overheated>>,)>;
+type FailingApi = Endpoint<Input, (response::Ok<Sse<Tick, Overheated>>,)>;
 
 fn chunked(chunks: &'static [&'static str]) -> Body {
     Body::from_stream(stream::iter(
@@ -206,7 +206,7 @@ struct RoomPath {
 
 type Chat = WebSocket<ClientMessage, ServerMessage>;
 
-type ChatApi = Endpoint<Path<RoomPath>, (response::SwitchingProtocols<Chat>,)>;
+type ChatApi = Endpoint<Input<RoomPath>, (response::SwitchingProtocols<Chat>,)>;
 
 async fn chat(req: RequestOf<ChatApi>) -> ReplyOf<ChatApi> {
     let room = req.path.room;
@@ -308,7 +308,7 @@ async fn a_plain_request_to_a_websocket_is_426() {
     assert_eq!(response.headers()["sec-websocket-version"], "13");
 }
 
-type StreamedError = Endpoint<(), (), (response::InternalServerError<Body>,)>;
+type StreamedError = Endpoint<Input, (), (response::InternalServerError<Body>,)>;
 
 #[test]
 fn streams_are_rejected_where_they_cant_work() {
@@ -334,7 +334,7 @@ fn streams_are_rejected_where_they_cant_work() {
     );
 }
 
-type ProtocolsApi = Endpoint<Path<RoomPath>, (response::SwitchingProtocols<Chat>,)>;
+type ProtocolsApi = Endpoint<Input<RoomPath>, (response::SwitchingProtocols<Chat>,)>;
 
 #[tokio::test]
 async fn a_websocket_picks_the_servers_preferred_protocol() {
@@ -377,7 +377,7 @@ async fn a_websocket_picks_the_servers_preferred_protocol() {
     );
 }
 
-type QuietApi = Endpoint<(), (response::Ok<Sse<Tick>>,)>;
+type QuietApi = Endpoint<Input, (response::Ok<Sse<Tick>>,)>;
 
 #[tokio::test(start_paused = true)]
 async fn sse_keep_alive_fills_quiet_gaps() {
@@ -432,7 +432,7 @@ async fn a_websocket_upgrade_passes_through_middleware() {
     }
 
     type GroupedChatApi =
-        Endpoint<Path<RoomPath>, (response::SwitchingProtocols<Chat>,), (), Rooms>;
+        Endpoint<Input<RoomPath>, (response::SwitchingProtocols<Chat>,), (), Rooms>;
 
     let router = Router::new().group(ruse::Group::<Rooms>::new().state("greeting").with(
         GroupedChatApi::get("chat", "/rooms/:room").handle(|req| async move {

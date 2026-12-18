@@ -51,7 +51,7 @@
 //! docs at `/docs`:
 //!
 //! ```no_run
-//! use ruse::{Endpoint, ErasedEndpoint, Errors, HttpStatus, Path, Responses, Router, StatusCode, response};
+//! use ruse::{Endpoint, ErasedEndpoint, Errors, HttpStatus, Responses, Router, StatusCode, response, Input};
 //! use serde::{Deserialize, Serialize};
 //! use specta::Type;
 //!
@@ -78,7 +78,7 @@
 //!
 //! // The type is the contract: a path parameter in, a `200 User` or a
 //! // `404 UserNotFound` out. "getUser" is the operation id.
-//! const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
+//! const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
 //!     Endpoint::get("getUser", "/users/:id");
 //!
 //! // The closure's request and reply types come from `GET_USER`.
@@ -112,7 +112,7 @@
 //! and the endpoint const is the client's call site too:
 //!
 //! ```
-//! # use ruse::{Endpoint, ErasedEndpoint, Errors, HttpStatus, Path, Responses, Router, StatusCode, response};
+//! # use ruse::{Endpoint, ErasedEndpoint, Errors, HttpStatus, Responses, Router, StatusCode, response, Input};
 //! # use serde::{Deserialize, Serialize};
 //! # use specta::Type;
 //! # #[derive(Deserialize, Serialize, Type)]
@@ -122,7 +122,7 @@
 //! # #[derive(Deserialize, Serialize, Type)]
 //! # struct UserNotFound { id: u32 }
 //! # impl HttpStatus for UserNotFound { const STATUS: StatusCode = StatusCode::NOT_FOUND; }
-//! # const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
+//! # const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
 //! #     Endpoint::get("getUser", "/users/:id");
 //! # fn get_user() -> ErasedEndpoint {
 //! #     GET_USER.handle(|req| async move {
@@ -158,14 +158,13 @@
 //!
 //! # Endpoints
 //!
-//! `Endpoint<In = (), Out = (), Err = (), G = ()>` has four slots. Each slot
-//! takes one item alone, a tuple of several, or `()` for none:
+//! `Endpoint<In = Input, Out = (), Err = (), G = ()>` has four slots:
 //!
 //! | Slot | Holds | Examples |
 //! |------|-------|----------|
-//! | `In` | Request parts, in any order, each at most once. | `Path<P>`, `Query<Q>`, `Headers<H>`, a payload such as `Json<T>` |
-//! | `Out` | Success responses. | `response::Ok<User>`, `(response::Created<User, Location>, response::Accepted<Queued>)` |
-//! | `Err` | Error responses. | `response::Of<NotFound>`, `response::Unauthorized<Unauthorized>` |
+//! | `In` | The request parts, by position: `Input<Path, Query, Headers, Payload>`. A part the endpoint doesn't take is `()` (`NoPayload` for the payload); trailing ones can be left off. | `Input`, `Input<UserPath>`, `Input<(), ListQuery>`, `Input<UserPath, (), (), Json<UpdateUser>>` |
+//! | `Out` | Success responses: one alone or several in a tuple. | `response::Ok<User>`, `(response::Created<User, Location>, response::Accepted<Queued>)` |
+//! | `Err` | Error responses: one alone or several in a tuple. | `response::Of<NotFound>`, `response::Unauthorized<Unauthorized>` |
 //! | `G` | The group and its middleware. | `()`, `Users` (a [`GroupDef`]), `With<Users, (RateLimit,)>` |
 //!
 //! The value is built with `const fn`s: [`Endpoint::get`] (and `post`, `put`,
@@ -180,16 +179,20 @@
 //! and [`uninterruptible`](Endpoint::uninterruptible).
 //!
 //! An endpoint with no `Out` responds `204 No Content`. A `GET`, `HEAD` or
-//! `OPTIONS` endpoint can't declare a payload; put its input in `Query`.
+//! `OPTIONS` endpoint can't declare a payload; put its input in the query.
 //!
 //! ## Request parts
 //!
 //! | Part | Decoded from | Handler reads |
 //! |------|--------------|---------------|
-//! | [`Path<T>`] | `:name` segments | `req.path: T` |
-//! | [`Query<T>`] | the query string; `Vec<_>` fields take repeated keys | `req.query: T` |
-//! | [`Headers<T>`] | request headers, by lowercase name | `req.headers: T` |
-//! | [`Json<T>`] | an `application/json` body | `req.payload: T` |
+//! | path, `Input<T>` | `:name` segments | `req.path: T` |
+//! | query, `Input<(), T>` | the query string; `Vec<_>` fields take repeated keys | `req.query: T` |
+//! | headers, `Input<(), (), T>` | request headers, by lowercase name | `req.headers: T` |
+//!
+//! The payload is the fourth position, `Input<(), (), (), B>`:
+//!
+//! | Payload | Decoded from | Handler reads |
+//! |---------|--------------|---------------|//! | [`Json<T>`] | an `application/json` body | `req.payload: T` |
 //! | [`Form<T>`] | an `application/x-www-form-urlencoded` body | `req.payload: T` |
 //! | [`Text`], [`Bytes`] | a text or binary body | `String`, [`bytes::Bytes`] |
 //! | `Xml<T>` (feature `xml`) | an `application/xml` body | `T` |
@@ -243,9 +246,9 @@
 //! endpoint's type must be written on a `const` or with a turbofish:
 //!
 //! ```
-//! # use ruse::{Endpoint, ErasedEndpoint, Responses, response};
+//! # use ruse::{Endpoint, ErasedEndpoint, Responses, response, Input};
 //! fn ping() -> ErasedEndpoint {
-//!     Endpoint::<(), response::Ok<String>>::get("ping", "/ping")
+//!     Endpoint::<Input, response::Ok<String>>::get("ping", "/ping")
 //!         .handle(|_req| async { Ok(Responses::new("pong".to_owned())) })
 //! }
 //! ```
@@ -398,7 +401,6 @@ pub mod middleware;
 #[cfg(feature = "multipart")]
 pub mod multipart;
 pub mod one_of;
-mod parts;
 mod payload;
 mod prefix;
 pub mod response;
@@ -434,7 +436,9 @@ pub use handler::{
     Negotiation, adapter_extensions, insert_adapter_extensions, take_adapter_extensions,
 };
 pub use http::StatusCode;
-pub use input::{Alternative, DeclaredPayload, InputMeta, InputType, NoPayload, PayloadPart, Raw};
+pub use input::{
+    Alternative, DeclaredPayload, Input, InputMeta, InputType, NoPayload, PayloadPart, Raw,
+};
 pub use layer::{ServerFuture, ServerLayer, ServerRequest};
 pub use meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, ResponseMeta, Schema};
 pub use method::Method;
@@ -445,12 +449,6 @@ pub use middleware::{
 #[cfg(feature = "multipart")]
 pub use multipart::{File, Multipart, MultipartStream};
 pub use one_of::OneOf;
-pub use parts::{
-    Headers, InputParts, MergeHeaders, MergePath, MergePayload, MergeQuery, Path, Query, Set, Slot,
-    Unset,
-};
-#[doc(hidden)]
-pub use parts::{MergeSlots, ResolveSlots, SlotMarkers};
 pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
 pub use response::{NoHeaders, Response, WithHeaders};
 pub use router::Router;

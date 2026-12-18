@@ -1,7 +1,7 @@
 error[E0277]: the client hasn't authenticated for this endpoint's security middleware
-  --> tests/ui/client_not_authenticated.rs:31:16
+  --> tests/ui/client_not_authenticated.rs:30:16
    |
-31 |     let _ = ME.call(&client, ruse::client::Args::default()).await;
+30 |     let _ = ME.call(&client, ruse::client::Args::default()).await;
    |                ^^^^ missing credentials
    |
    = help: the trait `Authenticated<Cons<SessionAuth, Nil>, Cons<_, Nil>>` is not implemented for `Nil`

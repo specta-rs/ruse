@@ -2,9 +2,9 @@
 
 use http::{HeaderMap, HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode};
 use ruse::{
-    Annotation, Body, Bytes, DecodeError, DecodeLocation, Endpoint, Errors, Headers, HttpStatus,
-    Json, NoPayload, Path, Payload, Query, ReplyOf, Request, RequestOf, Response, Responses,
-    Result, Router, WithHeaders, client::Args, response, status,
+    Annotation, Body, Bytes, DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Input,
+    Json, NoPayload, Payload, ReplyOf, Request, RequestOf, Response, Responses, Result, Router,
+    WithHeaders, client::Args, response, status,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -114,21 +114,21 @@ impl HttpStatus for ValidationError {
 #[derive(Serialize, Deserialize, Type)]
 struct Unauthorized;
 
-type GetUserIn = (Path<UserPath>, Headers<RequestHeaders>);
+type GetUserIn = Input<UserPath, (), RequestHeaders>;
 
 const GET_USER: Endpoint<GetUserIn, (response::Ok<User>,), (response::Of<NotFound>,)> =
     Endpoint::get("getUser", "/users/:id");
 
-type ListUsersIn = Query<ListQuery>;
+type ListUsersIn = Input<(), ListQuery>;
 
 const LIST_USERS: Endpoint<ListUsersIn, (response::Ok<UserPage>,)> =
     Endpoint::get("listUsers", "/users");
 
-const SEARCH: Endpoint<Query<SearchQuery>, (response::Ok<Search>,)> =
+const SEARCH: Endpoint<Input<(), SearchQuery>, (response::Ok<Search>,)> =
     Endpoint::get("search", "/search");
 
 type CreateUserApi = Endpoint<
-    Json<CreateUser>,
+    Input<(), (), (), Json<CreateUser>>,
     (
         response::Created<User, Location>,
         response::Accepted<Queued>,
@@ -141,15 +141,15 @@ type CreateUserApi = Endpoint<
 
 const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users");
 
-const DELETE_USER: Endpoint<Path<UserPath>> = Endpoint::delete("deleteUser", "/users/:id");
+const DELETE_USER: Endpoint<Input<UserPath>> = Endpoint::delete("deleteUser", "/users/:id");
 
-type CountIn = Headers<CountHeaders>;
+type CountIn = Input<(), (), CountHeaders>;
 
 const COUNT: Endpoint<CountIn, (response::Ok<Count>,)> = Endpoint::get("count", "/count");
 
-const EMPTY: Endpoint<(), (response::Ok,)> = Endpoint::get("empty", "/empty");
+const EMPTY: Endpoint<Input, (response::Ok,)> = Endpoint::get("empty", "/empty");
 
-const PROTECTED: Endpoint<(), (), (response::Unauthorized<Unauthorized>,)> =
+const PROTECTED: Endpoint<Input, (), (response::Unauthorized<Unauthorized>,)> =
     Endpoint::post("protected", "/protected");
 
 /// A status type, which `cargo check` validates, unlike `status::Code<N>`.
@@ -159,16 +159,16 @@ impl status::Status for ImATeapot {
     const CODE: StatusCode = StatusCode::IM_A_TEAPOT;
 }
 
-const BYTES: Endpoint<(), (response::Ok<Bytes<String>>,)> = Endpoint::get("bytes", "/bytes")
+const BYTES: Endpoint<Input, (response::Ok<Bytes<String>>,)> = Endpoint::get("bytes", "/bytes")
     .responses((Response::new()
         .content_type("text/plain; charset=utf-8")
         .header("cache-control", "public, max-age=60"),));
 
-const TEAPOT: Endpoint<(), (Response<ImATeapot, Teapot>,)> = Endpoint::get("teapot", "/teapot");
+const TEAPOT: Endpoint<Input, (Response<ImATeapot, Teapot>,)> = Endpoint::get("teapot", "/teapot");
 
 // A bodyless status must be a `no_content` declaration or carry `()`, so the
 // value is dropped deliberately rather than silently.
-const NO_CONTENT_BODY: Endpoint<(), (response::NoContent<User>,)> =
+const NO_CONTENT_BODY: Endpoint<Input, (response::NoContent<User>,)> =
     Endpoint::get("noContentBody", "/no-content")
         .responses((response::NoContent::<User>::new().no_content(),));
 
@@ -192,7 +192,9 @@ async fn list_users(req: Request<ListUsersIn>) -> Result<Responses<(response::Ok
 }
 
 #[allow(clippy::unnecessary_wraps)]
-async fn search(req: Request<Query<SearchQuery>>) -> Result<Responses<(response::Ok<Search>,)>> {
+async fn search(
+    req: Request<Input<(), SearchQuery>>,
+) -> Result<Responses<(response::Ok<Search>,)>> {
     Ok(Responses::new(Search {
         term: req.query.term,
         limit: req.query.limit,
@@ -220,7 +222,7 @@ async fn create_user(req: RequestOf<CreateUserApi>) -> ReplyOf<CreateUserApi> {
     }
 }
 
-async fn delete_user(_req: Request<Path<UserPath>>) -> Result<Responses<()>> {
+async fn delete_user(_req: Request<Input<UserPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -230,30 +232,30 @@ async fn count(req: Request<CountIn>) -> Result<Responses<(response::Ok<Count>,)
     }))
 }
 
-async fn empty(_req: Request<()>) -> Result<Responses<(response::Ok,)>> {
+async fn empty(_req: Request<Input>) -> Result<Responses<(response::Ok,)>> {
     Ok(Responses::new(()))
 }
 
 async fn protected(
-    _req: Request<()>,
+    _req: Request<Input>,
 ) -> Result<Responses<()>, Errors<(response::Unauthorized<Unauthorized>,)>> {
     Err(Errors::new(Unauthorized))
 }
 
-async fn teapot(_req: Request<()>) -> Result<Responses<(Response<ImATeapot, Teapot>,)>> {
+async fn teapot(_req: Request<Input>) -> Result<Responses<(Response<ImATeapot, Teapot>,)>> {
     Ok(Responses::new(Teapot {
         message: "short and stout".into(),
     }))
 }
 
-async fn no_content_body(_req: Request<()>) -> Result<Responses<(response::NoContent<User>,)>> {
+async fn no_content_body(_req: Request<Input>) -> Result<Responses<(response::NoContent<User>,)>> {
     Ok(Responses::new(User {
         id: 1,
         name: "ignored".into(),
     }))
 }
 
-async fn bytes(_req: Request<()>) -> Result<Responses<(response::Ok<Bytes<String>>,)>> {
+async fn bytes(_req: Request<Input>) -> Result<Responses<(response::Ok<Bytes<String>>,)>> {
     Ok(Responses::new(String::from("hello")))
 }
 
@@ -616,20 +618,20 @@ async fn encodes_the_second_declared_error() {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 
-async fn noop(_req: Request<()>) -> Result<Responses<()>> {
+async fn noop(_req: Request<Input>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 #[tokio::test]
 async fn every_method_constructor_routes_its_method() {
     let router = Router::new()
-        .with(Endpoint::<()>::get("mGet", "/m/get").handle(noop))
-        .with(Endpoint::<()>::post("mPost", "/m/post").handle(noop))
-        .with(Endpoint::<()>::put("mPut", "/m/put").handle(noop))
-        .with(Endpoint::<()>::patch("mPatch", "/m/patch").handle(noop))
-        .with(Endpoint::<()>::delete("mDelete", "/m/delete").handle(noop))
-        .with(Endpoint::<()>::head("mHead", "/m/head").handle(noop))
-        .with(Endpoint::<()>::options("mOptions", "/m/options").handle(noop));
+        .with(Endpoint::<Input>::get("mGet", "/m/get").handle(noop))
+        .with(Endpoint::<Input>::post("mPost", "/m/post").handle(noop))
+        .with(Endpoint::<Input>::put("mPut", "/m/put").handle(noop))
+        .with(Endpoint::<Input>::patch("mPatch", "/m/patch").handle(noop))
+        .with(Endpoint::<Input>::delete("mDelete", "/m/delete").handle(noop))
+        .with(Endpoint::<Input>::head("mHead", "/m/head").handle(noop))
+        .with(Endpoint::<Input>::options("mOptions", "/m/options").handle(noop));
 
     for (method, path) in [
         ("GET", "/m/get"),
@@ -667,9 +669,9 @@ async fn encodes_a_byte_response_verbatim() {
 #[tokio::test]
 async fn merged_routers_serve_both_sides() {
     let left =
-        Router::new().with(Endpoint::<(), (response::Ok,)>::get("left", "/left").handle(empty));
-    let right =
-        Router::new().with(Endpoint::<(), (response::Ok,)>::get("right", "/right").handle(empty));
+        Router::new().with(Endpoint::<Input, (response::Ok,)>::get("left", "/left").handle(empty));
+    let right = Router::new()
+        .with(Endpoint::<Input, (response::Ok,)>::get("right", "/right").handle(empty));
     let router = left.merge(right);
 
     for path in ["/left", "/right"] {
@@ -689,7 +691,7 @@ struct Note;
 #[tokio::test]
 async fn a_turbofish_types_an_inline_closure() {
     let router = Router::new().with(
-        Endpoint::<Path<UserPath>, (response::Ok<User>,), (response::Of<NotFound>,)>::get(
+        Endpoint::<Input<UserPath>, (response::Ok<User>,), (response::Of<NotFound>,)>::get(
             "closure",
             "/closure/:id",
         )
@@ -712,14 +714,9 @@ async fn a_turbofish_types_an_inline_closure() {
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
 }
 
-/// Parts in any order, and a single `Out` and `Err` without a tuple.
+/// Every part at once, and a single `Out` and `Err` without a tuple.
 type PartsApi = Endpoint<
-    (
-        Json<CreateUser>,
-        Headers<CountHeaders>,
-        Path<UserPath>,
-        Query<ListQuery>,
-    ),
+    Input<UserPath, ListQuery, CountHeaders, Json<CreateUser>>,
     response::Created<User>,
     response::Of<NotFound>,
 >;
@@ -782,31 +779,10 @@ async fn parts_decode_in_any_order_with_single_declarations() {
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
 }
 
-/// Parts shared through an alias nest inside another tuple.
-type Common = (Path<UserPath>, Headers<CountHeaders>);
-
-#[tokio::test]
-async fn nested_parts_flatten() {
-    let router = Router::new().with(
-        Endpoint::<(Common, Json<CreateUser>), response::Ok<User>>::post("nested", "/nested/:id")
-            .handle(|req| async move {
-                Ok(Responses::new(User {
-                    id: req.path.id + req.headers.count,
-                    name: req.payload.name,
-                }))
-            }),
-    );
-    let headers = [("content-type", "application/json"), ("x-count", "3")];
-    let reply = send(&router, "POST", "/nested/7", &headers, br#"{"name":"n"}"#).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let user = json::<User>(&reply);
-    assert_eq!((user.id, user.name.as_str()), (10, "n"));
-}
-
 #[tokio::test]
 async fn unit_input_takes_nothing() {
     let router = Router::new().with(
-        Endpoint::<(), response::Ok<Bytes<&'static str>>>::get("unit", "/unit")
+        Endpoint::<Input, response::Ok<Bytes<&'static str>>>::get("unit", "/unit")
             .handle(|_req| async { Ok(Responses::new("hi")) }),
     );
     let reply = send(&router, "GET", "/unit", &[], &[]).await;
@@ -923,7 +899,7 @@ struct NamePath {
     name: String,
 }
 
-async fn name(req: Request<Path<NamePath>>) -> Result<Responses<(response::Ok<String>,)>> {
+async fn name(req: Request<Input<NamePath>>) -> Result<Responses<(response::Ok<String>,)>> {
     Ok(Responses::new(req.path.name))
 }
 
@@ -933,7 +909,7 @@ async fn name(req: Request<Path<NamePath>>) -> Result<Responses<(response::Ok<St
 #[tokio::test]
 async fn an_invalid_percent_escape_stays_literal_in_a_path() {
     let router = Router::new().with(
-        Endpoint::<Path<NamePath>, (response::Ok<String>,)>::get("name", "/names/:name")
+        Endpoint::<Input<NamePath>, (response::Ok<String>,)>::get("name", "/names/:name")
             .handle(name),
     );
     let reply = send(&router, "GET", "/names/%\u{20ac}", &[], &[]).await;
@@ -956,7 +932,7 @@ struct SlugPath {
     slug: String,
 }
 
-async fn slug(_req: Request<Path<SlugPath>>) -> Result<Responses<()>> {
+async fn slug(_req: Request<Input<SlugPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -965,13 +941,13 @@ async fn slug(_req: Request<Path<SlugPath>>) -> Result<Responses<()>> {
 #[tokio::test]
 async fn a_path_parameter_does_not_match_an_empty_segment() {
     let router =
-        Router::new().with(Endpoint::<Path<SlugPath>>::get("user", "/users/:slug").handle(slug));
+        Router::new().with(Endpoint::<Input<SlugPath>>::get("user", "/users/:slug").handle(slug));
     assert_eq!(
         send(&router, "GET", "/users/", &[], &[]).await.status,
         StatusCode::NOT_FOUND
     );
 
-    let root = Router::new().with(Endpoint::<Path<SlugPath>>::get("root", "/:slug").handle(slug));
+    let root = Router::new().with(Endpoint::<Input<SlugPath>>::get("root", "/:slug").handle(slug));
     assert_eq!(
         send(&root, "GET", "/", &[], &[]).await.status,
         StatusCode::NOT_FOUND
@@ -985,7 +961,7 @@ struct SecretHeader {
     secret: Option<String>,
 }
 
-async fn secret(_req: Request<Headers<SecretHeader>>) -> Result<Responses<()>> {
+async fn secret(_req: Request<Input<(), (), SecretHeader>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -995,7 +971,7 @@ async fn secret(_req: Request<Headers<SecretHeader>>) -> Result<Responses<()>> {
 #[tokio::test]
 async fn a_non_utf8_typed_header_is_a_decode_error() {
     let router = Router::new()
-        .with(Endpoint::<Headers<SecretHeader>>::get("secret", "/secret").handle(secret));
+        .with(Endpoint::<Input<(), (), SecretHeader>>::get("secret", "/secret").handle(secret));
     let request = HttpRequest::builder()
         .uri("/secret")
         .header("x-secret", HeaderValue::from_bytes(b"\xff\xfe").unwrap())
@@ -1015,7 +991,7 @@ struct TagHeaders {
 }
 
 async fn tag_headers(
-    req: Request<Headers<TagHeaders>>,
+    req: Request<Input<(), (), TagHeaders>>,
 ) -> Result<Responses<(response::Ok<String>,)>> {
     Ok(Responses::new(format!(
         "{}:{}",
@@ -1029,7 +1005,7 @@ async fn tag_headers(
 #[tokio::test]
 async fn a_header_list_splits_one_line_and_collects_each_line() {
     let router = Router::new().with(
-        Endpoint::<Headers<TagHeaders>, (response::Ok<String>,)>::get("tags", "/tags")
+        Endpoint::<Input<(), (), TagHeaders>, (response::Ok<String>,)>::get("tags", "/tags")
             .handle(tag_headers),
     );
 
@@ -1051,9 +1027,9 @@ struct Health {
     ok: bool,
 }
 
-const HEAD: Endpoint<(), (response::Ok<Health>,)> = Endpoint::head("head", "/head");
+const HEAD: Endpoint<Input, (response::Ok<Health>,)> = Endpoint::head("head", "/head");
 
-async fn head(_req: Request<()>) -> Result<Responses<(response::Ok<Health>,)>> {
+async fn head(_req: Request<Input>) -> Result<Responses<(response::Ok<Health>,)>> {
     Ok(Responses::new(Health { ok: true }))
 }
 
@@ -1101,8 +1077,8 @@ async fn an_implicit_head_is_served_by_the_get_route() {
 #[tokio::test]
 async fn an_explicit_head_route_wins_over_the_get_route() {
     let router = Router::new()
-        .with(Endpoint::<(), (response::Ok<Health>,)>::get("bothGet", "/both").handle(head))
-        .with(Endpoint::<()>::head("bothHead", "/both").handle(noop));
+        .with(Endpoint::<Input, (response::Ok<Health>,)>::get("bothGet", "/both").handle(head))
+        .with(Endpoint::<Input>::head("bothHead", "/both").handle(noop));
 
     let reply = send(&router, "GET", "/both", &[], &[]).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -1160,7 +1136,7 @@ async fn an_implicit_head_runs_layers_and_the_spawner() {
 
     let router = Router::new()
         .with(
-            Endpoint::<(), (response::Ok<Health>,)>::get("layered", "/layered")
+            Endpoint::<Input, (response::Ok<Health>,)>::get("layered", "/layered")
                 .uninterruptible()
                 .handle(head),
         )
@@ -1203,7 +1179,7 @@ fn pushing_more_than_sixteen_annotations_panics() {
 // the body's length, but the body itself is still dropped for `HEAD`.
 #[tokio::test]
 async fn a_head_response_keeps_a_content_length_it_set() {
-    async fn raw(_req: Request<()>) -> Result<Responses<()>> {
+    async fn raw(_req: Request<Input>) -> Result<Responses<()>> {
         Ok(Responses::raw(
             HttpResponse::builder()
                 .status(StatusCode::OK)
@@ -1213,7 +1189,7 @@ async fn a_head_response_keeps_a_content_length_it_set() {
         ))
     }
 
-    let router = Router::new().with(Endpoint::<()>::head("rawHead", "/raw").handle(raw));
+    let router = Router::new().with(Endpoint::<Input>::head("rawHead", "/raw").handle(raw));
     let reply = send(&router, "HEAD", "/raw", &[], &[]).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.body, Vec::<u8>::new());
@@ -1222,10 +1198,10 @@ async fn a_head_response_keeps_a_content_length_it_set() {
 
 #[tokio::test]
 async fn a_static_segment_wins_over_a_parameter_whatever_the_order() {
-    const BY_ID: Endpoint<Path<UserPath>, response::Ok<String>> =
+    const BY_ID: Endpoint<Input<UserPath>, response::Ok<String>> =
         Endpoint::get("byId", "/users/:id");
-    const ME: Endpoint<(), response::Ok<String>> = Endpoint::get("me", "/users/me");
-    const NESTED: Endpoint<(), response::Ok<String>> = Endpoint::get("nested", "/:a/me");
+    const ME: Endpoint<Input, response::Ok<String>> = Endpoint::get("me", "/users/me");
+    const NESTED: Endpoint<Input, response::Ok<String>> = Endpoint::get("nested", "/:a/me");
 
     let by_id =
         || BY_ID.handle(|req| async move { Ok(Responses::new(format!("user {}", req.path.id))) });

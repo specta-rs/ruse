@@ -21,9 +21,9 @@
 //! ```
 //!
 //! ```
-//! use ruse::{Endpoint, ErasedEndpoint, NoPayload, Responses, Router, client::Args, response};
+//! use ruse::{Endpoint, ErasedEndpoint, NoPayload, Responses, Router, client::Args, response, Input};
 //!
-//! const HELLO: Endpoint<(), response::Ok<String>> = Endpoint::get("hello", "/hello");
+//! const HELLO: Endpoint<Input, response::Ok<String>> = Endpoint::get("hello", "/hello");
 //!
 //! fn hello() -> ErasedEndpoint {
 //!     HELLO.handle(|_req| async {

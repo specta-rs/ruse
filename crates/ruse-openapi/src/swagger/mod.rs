@@ -7,9 +7,9 @@
 //! ```
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() {
-//! # use ruse::{Endpoint, Responses, Router};
+//! # use ruse::{Endpoint, Responses, Router, Input};
 //! # let router = Router::new()
-//! #     .with(Endpoint::<()>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
+//! #     .with(Endpoint::<Input>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
 //! let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
 //! let router = router
 //!     .with(ruse_openapi::json_endpoint("/openapi.json", spec))
@@ -72,9 +72,9 @@ const CSS: &str = include_str!("../../assets/swagger/swagger-ui.css");
 /// Add the `OpenAPI` document endpoint first, then merge this router:
 ///
 /// ```
-/// # use ruse::{Endpoint, Responses, Router};
+/// # use ruse::{Endpoint, Responses, Router, Input};
 /// # let router = Router::new()
-/// #     .with(Endpoint::<()>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
+/// #     .with(Endpoint::<Input>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
 /// let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Health", "1.0.0")).unwrap();
 /// let router = router
 ///     .with(ruse_openapi::json_endpoint("/openapi.json", spec))

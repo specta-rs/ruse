@@ -1,6 +1,5 @@
 use ruse::{
-    GroupDef, Middleware, Stack,
-    middleware::{Chain, list::Nil},
+    GroupDef, Middleware, Stack, middleware::{Chain, list::Nil},
 };
 
 struct Session;

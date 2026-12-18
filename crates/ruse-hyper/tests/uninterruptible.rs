@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use ruse::{Endpoint, Request, Responses, Router};
+use ruse::{Endpoint, Input, Request, Responses, Router};
 use tokio::{io::AsyncWriteExt, net::TcpStream, sync::Barrier};
 
 async fn wait_for(flag: &AtomicBool) {
@@ -33,7 +33,7 @@ async fn the_handler_finishes_after_the_client_disconnects() {
             Arc::clone(&finished),
             Arc::clone(&barrier),
         );
-        move |_request: Request<()>| {
+        move |_request: Request<Input>| {
             let (started, finished, barrier) = (
                 Arc::clone(&started),
                 Arc::clone(&finished),
@@ -49,7 +49,7 @@ async fn the_handler_finishes_after_the_client_disconnects() {
     };
 
     let router = Router::new().with(
-        Endpoint::<()>::get("slow", "/slow")
+        Endpoint::<Input>::get("slow", "/slow")
             .uninterruptible()
             .handle(handler),
     );

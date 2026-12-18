@@ -1,7 +1,7 @@
 error[E0277]: this endpoint has middleware of its own: `Cons<RateLimit, Nil>`
-  --> tests/ui/middleware_handle_without_layers.rs:76:21
+  --> tests/ui/middleware_handle_without_layers.rs:75:21
    |
-76 |     let _ = LIMITED.handle(limited);
+75 |     let _ = LIMITED.handle(limited);
    |                     ^^^^^^ needs layers
    |
    = help: the trait `NoOwnMiddleware` is not implemented for `Cons<RateLimit, Nil>`
@@ -16,7 +16,7 @@ note: required by a bound in `Endpoint::<In, Out, Err, G>::handle`
    |
    | impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
 ...
-   |     pub fn handle<F, Fut, HIn, HP, HOut, HErr, Idx>(
-...
+   |     pub fn handle<F, Fut, HIn, HP, HOut, HErr, Idx>(self, handler: F) -> G::Handled
+   |     where
    |         G::Own: NoOwnMiddleware,
    |                 ^^^^^^^^^^^^^^^ required by this bound in `Endpoint::<In, Out, Err, G>::handle`

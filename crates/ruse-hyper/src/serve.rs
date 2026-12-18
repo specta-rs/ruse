@@ -44,10 +44,10 @@ use crate::ws;
 /// [`source`](std::error::Error::source).
 ///
 /// ```
-/// use ruse::{Endpoint, Request, Responses, Router};
+/// use ruse::{Endpoint, Request, Responses, Router, Input};
 /// use ruse_hyper::ServeError;
 ///
-/// async fn ok(_req: Request<()>) -> ruse::Result<Responses<()>> {
+/// async fn ok(_req: Request<Input>) -> ruse::Result<Responses<()>> {
 ///     Ok(Responses::empty())
 /// }
 ///
@@ -55,8 +55,8 @@ use crate::ws;
 /// # async fn main() {
 /// // Two endpoints on the same route fail validation before anything is bound.
 /// let router = Router::new()
-///     .with(Endpoint::<()>::get("first", "/same").handle(ok))
-///     .with(Endpoint::<()>::get("second", "/same").handle(ok));
+///     .with(Endpoint::<Input>::get("first", "/same").handle(ok))
+///     .with(Endpoint::<Input>::get("second", "/same").handle(ok));
 ///
 /// let error = ruse_hyper::serve("127.0.0.1:0", router).await.unwrap_err();
 /// assert!(matches!(error, ServeError::Validation(_)));

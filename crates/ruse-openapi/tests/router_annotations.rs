@@ -1,7 +1,7 @@
 //! Router-level document annotations. Group and endpoint annotations live in
 //! `overrides.rs` and `groups.rs`.
 
-use ruse::{Endpoint, Group, Request, Responses, Router, Schema};
+use ruse::{Endpoint, Group, Input, Request, Responses, Router, Schema};
 use ruse_openapi::{ExternalDocs, Info, License, OpenAPI, Server, generate};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,12 +42,12 @@ const EXTERNAL_DOCS: ExternalDocs = ExternalDocs {
 
 const SCHEMAS: &[Schema] = &[Schema::of::<Webhook>()];
 
-async fn ok(_req: Request<()>) -> ruse::Result<Responses<()>> {
+async fn ok(_req: Request<Input>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 fn endpoint(id: &'static str, path: &'static str) -> ruse::ErasedEndpoint {
-    Endpoint::<()>::get(id, path).handle(ok)
+    Endpoint::<Input>::get(id, path).handle(ok)
 }
 
 fn annotated_router() -> Router {
@@ -243,7 +243,7 @@ fn an_endpoint_external_docs_describes_its_operation() {
         description: None,
     };
     let router = Router::new().with(
-        Endpoint::<()>::get("getUser", "/users")
+        Endpoint::<Input>::get("getUser", "/users")
             .annotate(OpenAPI::ExternalDocs(&DOCS))
             .handle(ok),
     );
@@ -270,7 +270,7 @@ fn a_group_external_docs_describes_its_tag() {
     let group = Group::<Admin>::new()
         .annotate(OpenAPI::Description("The admin tag"))
         .annotate(OpenAPI::ExternalDocs(&DOCS))
-        .with(Endpoint::<(), (), (), Admin>::get("list", "/admin").handle(ok));
+        .with(Endpoint::<Input, (), (), Admin>::get("list", "/admin").handle(ok));
     let spec = spec(&Router::new().group(group));
 
     assert_eq!(

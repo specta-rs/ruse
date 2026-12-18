@@ -2,8 +2,8 @@
 
 use http::{Request as HttpRequest, Response as HttpResponse, StatusCode, header};
 use ruse::{
-    Annotation, Body, DecodeError, Endpoint, ErasedEndpoint, Group, GroupDef, HttpStatus, Json,
-    Path, Provide, ReplyOf, Request, RequestOf, Responses, Router, State, ValidationErrorKind,
+    Annotation, Body, DecodeError, Endpoint, ErasedEndpoint, Group, GroupDef, HttpStatus, Input,
+    Json, Provide, ReplyOf, Request, RequestOf, Responses, Router, State, ValidationErrorKind,
     With, response,
 };
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ async fn send(
     }
 }
 
-async fn unit(_req: Request<()>) -> ruse::Result<Responses<()>> {
+async fn unit(_req: Request<Input>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -52,7 +52,7 @@ async fn unit(_req: Request<()>) -> ruse::Result<Responses<()>> {
 // prefix and middleware are its `GroupDef`.
 
 /// A bodyless endpoint with no responses in the group `G`.
-type Unit<G> = Endpoint<(), (), (), G>;
+type Unit<G> = Endpoint<Input, (), (), G>;
 
 struct G;
 impl GroupDef for G {
@@ -120,7 +120,7 @@ struct UserPath {
     id: u32,
 }
 
-type GetUserApi<G = ()> = Endpoint<Path<UserPath>, response::Ok<User>, (), G>;
+type GetUserApi<G = ()> = Endpoint<Input<UserPath>, response::Ok<User>, (), G>;
 
 #[derive(Deserialize, Type)]
 struct OrgPath {
@@ -128,7 +128,7 @@ struct OrgPath {
     id: u32,
 }
 
-type GetOrgUserApi = Endpoint<Path<OrgPath>, response::Ok<Echo>, (), Org>;
+type GetOrgUserApi = Endpoint<Input<OrgPath>, response::Ok<Echo>, (), Org>;
 
 #[derive(Deserialize, Serialize, Type)]
 struct User {
@@ -142,14 +142,14 @@ struct Echo {
     id: u32,
 }
 
-async fn get_user(req: Request<Path<UserPath>>) -> ruse::Result<Responses<response::Ok<User>>> {
+async fn get_user(req: Request<Input<UserPath>>) -> ruse::Result<Responses<response::Ok<User>>> {
     Ok(Responses::new(User {
         id: req.path.id,
         name: "composed".into(),
     }))
 }
 
-async fn get_org_user(req: Request<Path<OrgPath>>) -> ruse::Result<Responses<response::Ok<Echo>>> {
+async fn get_org_user(req: Request<Input<OrgPath>>) -> ruse::Result<Responses<response::Ok<Echo>>> {
     Ok(Responses::new(Echo {
         org: req.path.org,
         id: req.path.id,
@@ -189,7 +189,9 @@ async fn an_endpoint_prefix_changes_the_route() {
 
 #[tokio::test]
 async fn a_root_path_under_a_prefix_is_the_prefix() {
-    let endpoint = Endpoint::<()>::get("root", "/").prefix("/v1").handle(unit);
+    let endpoint = Endpoint::<Input>::get("root", "/")
+        .prefix("/v1")
+        .handle(unit);
     assert_eq!(endpoint.path(), "/v1");
     let router = Router::new().with(endpoint);
     assert_eq!(
@@ -200,14 +202,17 @@ async fn a_root_path_under_a_prefix_is_the_prefix() {
 
 #[test]
 fn an_invalid_prefix_is_a_validation_error() {
-    let no_slash = Router::new().with(Endpoint::<()>::get("a", "/a").prefix("v1").handle(unit));
+    let no_slash = Router::new().with(Endpoint::<Input>::get("a", "/a").prefix("v1").handle(unit));
     assert_eq!(
         no_slash.validate().unwrap_err().kind(),
         ValidationErrorKind::InvalidPrefix
     );
 
-    let trailing_slash =
-        Router::new().with(Endpoint::<()>::get("b", "/b").prefix("/v1/").handle(unit));
+    let trailing_slash = Router::new().with(
+        Endpoint::<Input>::get("b", "/b")
+            .prefix("/v1/")
+            .handle(unit),
+    );
     assert_eq!(
         trailing_slash.validate().unwrap_err().kind(),
         ValidationErrorKind::InvalidPrefix
@@ -357,7 +362,7 @@ fn annotation_scopes_resolve_least_to_most_specific() {
 fn a_router_annotation_is_not_an_endpoint_annotation() {
     let router = Router::new()
         .annotate(Annotation::str::<Note>("router"))
-        .with(Endpoint::<()>::get("ping", "/ping").handle(unit));
+        .with(Endpoint::<Input>::get("ping", "/ping").handle(unit));
 
     assert_eq!(
         router
@@ -395,7 +400,7 @@ fn groups_namespace_operation_ids() {
     let router = Router::new()
         .group(first)
         .group(second)
-        .with(Endpoint::<()>::get("get", "/plain").handle(unit));
+        .with(Endpoint::<Input>::get("get", "/plain").handle(unit));
     router.validate().unwrap();
 }
 
@@ -405,7 +410,7 @@ fn a_top_level_operation_id_can_collide() {
         Group::<TopLevelG>::new().with(Unit::<TopLevelG>::get("dup", "/a").handle(unit));
     let router = Router::new()
         .group(top_level)
-        .with(Endpoint::<()>::get("dup", "/b").handle(unit));
+        .with(Endpoint::<Input>::get("dup", "/b").handle(unit));
     assert_eq!(
         router.validate().unwrap_err().kind(),
         ValidationErrorKind::DuplicateIdentifier
@@ -467,8 +472,10 @@ struct Payload {
 
 /// The two replacements' declarations. A replacement must be one of the
 /// endpoint's errors, so each shape carries the one its scope resolves to.
-type InnerApi<G = ()> = Endpoint<Json<Payload>, (), (response::Of<InnerError>,), G>;
-type OuterApi<G = ()> = Endpoint<Json<Payload>, (), (response::Of<OuterError>,), G>;
+type InnerApi<G = ()> =
+    Endpoint<Input<(), (), (), Json<Payload>>, (), (response::Of<InnerError>,), G>;
+type OuterApi<G = ()> =
+    Endpoint<Input<(), (), (), Json<Payload>>, (), (response::Of<OuterError>,), G>;
 
 async fn inner_payload(_req: RequestOf<InnerApi>) -> ReplyOf<InnerApi> {
     Ok(Responses::empty())
@@ -560,7 +567,7 @@ fn text(status: StatusCode, body: &'static str) -> HttpResponse<Body> {
 #[tokio::test]
 async fn a_fallback_serves_unmatched_paths() {
     let router = Router::new()
-        .with(Endpoint::<()>::get("known", "/known").handle(unit))
+        .with(Endpoint::<Input>::get("known", "/known").handle(unit))
         .fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "fallback") });
 
     let reply = send(&router, "GET", "/missing", &[], b"").await;
@@ -641,7 +648,7 @@ async fn a_nested_fallback_strips_a_prefix_with_empty_segments() {
 #[tokio::test]
 async fn a_nested_fallback_is_scoped_to_its_prefix() {
     let inner = Router::new()
-        .with(Endpoint::<()>::get("inner", "/inner").handle(unit))
+        .with(Endpoint::<Input>::get("inner", "/inner").handle(unit))
         .fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "inner") });
     let router = Router::new().nest("/v1", inner);
 
@@ -727,8 +734,8 @@ impl GroupDef for Configured {
     type Middleware = (Provide<Config>,);
 }
 
-type GreetApi = Endpoint<(), response::Ok<Greeting>, (), Configured>;
-type OwnStateApi = Endpoint<(), response::Ok<Greeting>, (), With<(), (Provide<Config>,)>>;
+type GreetApi = Endpoint<Input, response::Ok<Greeting>, (), Configured>;
+type OwnStateApi = Endpoint<Input, response::Ok<Greeting>, (), With<(), (Provide<Config>,)>>;
 
 async fn greet(req: RequestOf<GreetApi>) -> ReplyOf<GreetApi> {
     Ok(Responses::new(Greeting {
@@ -785,7 +792,8 @@ async fn merged_routers_keep_their_endpoints_state() {
 
 #[tokio::test]
 async fn a_raw_handler_reads_state_and_the_body() {
-    type RawStateApi = Endpoint<Body, response::Ok<Greeting>, (), With<(), (Provide<Config>,)>>;
+    type RawStateApi =
+        Endpoint<Input<(), (), (), Body>, response::Ok<Greeting>, (), With<(), (Provide<Config>,)>>;
 
     let router = Router::new().with(RawStateApi::post("raw", "/raw").handle_with(
         (State(Config { name: "raw" }),),

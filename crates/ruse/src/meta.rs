@@ -112,7 +112,7 @@ pub enum Format {
 /// [`BodyMeta::media`] lists a body's.
 ///
 /// ```
-/// use ruse::{Format, MediaType};
+/// use ruse::{Format, MediaType, Input};
 ///
 /// const CSV: MediaType = MediaType::new("text/csv; charset=utf-8", Format::Text);
 /// assert_eq!(CSV.content_type(), "text/csv; charset=utf-8");
@@ -194,14 +194,14 @@ impl BodyKind {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Accepts, BodyKind, Endpoint, Responses, codec, response};
+/// use ruse::{Accepts, BodyKind, Endpoint, Responses, codec, response, Input};
 ///
 /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// struct User {
 ///     id: u32,
 /// }
 ///
-/// const GET_USER: Endpoint<(), response::Ok<Accepts<User, (codec::Json, codec::Form)>>> =
+/// const GET_USER: Endpoint<Input, response::Ok<Accepts<User, (codec::Json, codec::Form)>>> =
 ///     Endpoint::get("getUser", "/me");
 ///
 /// let endpoint = GET_USER.handle(|_req| async { Ok(Responses::new(User { id: 1 })) });
@@ -504,9 +504,9 @@ impl fmt::Debug for StaticHeaders {
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Response, Responses, Text, response};
+/// use ruse::{Endpoint, Response, Responses, Text, response, Input};
 ///
-/// const EXPORT: Endpoint<(), response::Ok<Text>> = Endpoint::get("export", "/export.csv")
+/// const EXPORT: Endpoint<Input, response::Ok<Text>> = Endpoint::get("export", "/export.csv")
 ///     .responses(
 ///         Response::new()
 ///             .content_type("text/csv")

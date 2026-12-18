@@ -38,7 +38,7 @@
 //! impl:
 //!
 //! ```
-//! use ruse::{Endpoint, Errors, HttpStatus, Json, Responses, Router, StatusCode, WithHeaders, response};
+//! use ruse::{Endpoint, Errors, HttpStatus, Json, Responses, Router, StatusCode, WithHeaders, response, Input};
 //! use ruse::client::{Args, ClientError};
 //! use serde::{Deserialize, Serialize};
 //! use specta::Type;
@@ -61,7 +61,7 @@
 //! }
 //!
 //! const CREATE_USER: Endpoint<
-//!     Json<CreateUser>,
+//!     Input<(), (), (), Json<CreateUser>>,
 //!     response::Created<User, Location>,
 //!     response::Of<InvalidName>,
 //! > = Endpoint::post("createUser", "/users");
@@ -131,7 +131,7 @@ use crate::{
 /// so it is written `Response::new()`:
 ///
 /// ```
-/// use ruse::{Endpoint, Response, response};
+/// use ruse::{Endpoint, Response, response, Input};
 /// use ruse_openapi::OpenAPI;
 /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// # struct CreateUser { name: String }
@@ -141,7 +141,7 @@ use crate::{
 /// # struct Queued { job_id: u32 }
 ///
 /// type CreateUserApi = Endpoint<
-///     ruse::Json<CreateUser>,
+///     Input<(), (), (), ruse::Json<CreateUser>>,
 ///     (response::Created<User>, response::Accepted<Queued>),
 /// >;
 ///
@@ -155,7 +155,7 @@ use crate::{
 ///
 /// # Compile errors
 ///
-/// - `Out` and `Err` list declarations, not bodies: `Endpoint<(), User>`
+/// - `Out` and `Err` list declarations, not bodies: `Endpoint<Input, User>`
 ///   fails with "`User` is not a response declaration". Write
 ///   `response::Ok<User>`.
 /// - [`response::Of<B>`](Of) needs `B: HttpStatus`; see [`Of`].
@@ -201,12 +201,12 @@ impl<S, B, H> Response<S, B, H> {
     /// `OpenAPI::Description`. They don't change what is sent.
     ///
     /// ```
-    /// use ruse::{Endpoint, Response, response};
+    /// use ruse::{Endpoint, Response, response, Input};
     /// use ruse_openapi::OpenAPI;
     /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
     /// # struct User { id: u32 }
     ///
-    /// const GET_USER: Endpoint<(), response::Ok<User>> = Endpoint::get("getUser", "/me")
+    /// const GET_USER: Endpoint<Input, response::Ok<User>> = Endpoint::get("getUser", "/me")
     ///     .responses(Response::new().annotate(OpenAPI::Description("The signed-in user")));
     /// ```
     #[must_use]
@@ -237,11 +237,11 @@ impl<S, B, H> Response<S, B, H> {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Endpoint, Response, Responses, Router, client::Args, response};
+    /// use ruse::{Endpoint, Response, Responses, Router, client::Args, response, Input};
     /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
     /// # struct User { id: u32 }
     ///
-    /// const GET_USER: Endpoint<(), response::Ok<User>> = Endpoint::get("getUser", "/me")
+    /// const GET_USER: Endpoint<Input, response::Ok<User>> = Endpoint::get("getUser", "/me")
     ///     .responses(Response::new().header("cache-control", "no-store"));
     ///
     /// # #[tokio::main(flavor = "current_thread")]
@@ -270,9 +270,9 @@ impl<S, B, H> Response<S, B, H> {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Endpoint, Response, Responses, Router, Text, client::Args, response};
+    /// use ruse::{Endpoint, Response, Responses, Router, Text, client::Args, response, Input};
     ///
-    /// const EXPORT: Endpoint<(), response::Ok<Text>> = Endpoint::get("exportUsers", "/users.csv")
+    /// const EXPORT: Endpoint<Input, response::Ok<Text>> = Endpoint::get("exportUsers", "/users.csv")
     ///     .responses(Response::new().content_type("text/csv"));
     ///
     /// # #[tokio::main(flavor = "current_thread")]
@@ -315,14 +315,14 @@ impl<S, B, H> Response<S, B, H> {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Endpoint, Errors, Path, Responses, Router, errors, response};
+    /// use ruse::{Endpoint, Errors, Responses, Router, errors, response, Input};
     /// use ruse::client::{Args, ClientError};
     /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
     /// # struct UserPath { id: u32 }
     /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
     /// # struct User { id: u32 }
     ///
-    /// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<errors::NotFound>> =
+    /// const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>, response::Of<errors::NotFound>> =
     ///     Endpoint::get("getUser", "/users/:id").errors(errors::NotFound::no_content());
     ///
     /// # #[tokio::main(flavor = "current_thread")]
@@ -351,7 +351,7 @@ impl<S, B, H> Response<S, B, H> {
     /// or keep the body:
     ///
     /// ```compile_fail,E0277
-    /// use ruse::{Response, response};
+    /// use ruse::{Response, response, Input};
     ///
     /// #[derive(serde::Serialize, specta::Type)]
     /// struct Body { value: String }
@@ -405,7 +405,7 @@ impl<S, B, H> fmt::Debug for Response<S, B, H> {
 /// `WithHeaders(body, NoHeaders)`:
 ///
 /// ```compile_fail,E0308
-/// use ruse::{NoHeaders, Responses, WithHeaders, response};
+/// use ruse::{NoHeaders, Responses, WithHeaders, response, Input};
 /// # #[derive(serde::Serialize, specta::Type)]
 /// # struct User { id: u32 }
 ///
@@ -430,7 +430,7 @@ pub struct NoHeaders;
 /// # Examples
 ///
 /// ```
-/// use ruse::{Endpoint, Responses, Router, WithHeaders, client::Args, response};
+/// use ruse::{Endpoint, Responses, Router, WithHeaders, client::Args, response, Input};
 /// use serde::{Deserialize, Serialize};
 /// use specta::Type;
 ///
@@ -443,7 +443,7 @@ pub struct NoHeaders;
 ///     remaining: u32,
 /// }
 ///
-/// const GET_USER: Endpoint<(), response::Ok<User, RateLimit>> = Endpoint::get("getUser", "/me");
+/// const GET_USER: Endpoint<Input, response::Ok<User, RateLimit>> = Endpoint::get("getUser", "/me");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
@@ -466,7 +466,7 @@ pub struct NoHeaders;
 /// error of this endpoint"; wrap it as `WithHeaders(user, headers)`.
 ///
 /// ```compile_fail
-/// # use ruse::{Responses, response};
+/// # use ruse::{Responses, response, Input};
 /// # #[derive(serde::Serialize, specta::Type)]
 /// # struct User { id: u32 }
 /// # #[derive(serde::Serialize, specta::Type)]
@@ -841,7 +841,7 @@ where
 /// predefined [`errors`](crate::errors) types implement it.
 ///
 /// ```
-/// use ruse::{Endpoint, HttpStatus, Path, StatusCode, response};
+/// use ruse::{Endpoint, HttpStatus, StatusCode, response, Input};
 /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// # struct UserPath { id: u32 }
 /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
@@ -855,7 +855,7 @@ where
 /// }
 ///
 /// // Sent with `404`, from `UserNotFound`'s `HttpStatus` impl.
-/// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
+/// const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>, response::Of<UserNotFound>> =
 ///     Endpoint::get("getUser", "/users/:id");
 /// ```
 ///
@@ -866,11 +866,11 @@ where
 /// with an alias such as `response::NotFound<User>`:
 ///
 /// ```compile_fail,E0277
-/// # use ruse::{Endpoint, response};
+/// # use ruse::{Endpoint, response, Input};
 /// #[derive(serde::Serialize, specta::Type)]
 /// struct User { id: u32 }
 ///
-/// const GET_USER: Endpoint<(), response::Of<User>> = Endpoint::get("getUser", "/users");
+/// const GET_USER: Endpoint<Input, response::Of<User>> = Endpoint::get("getUser", "/users");
 /// ```
 pub type Of<B, H = NoHeaders> = Response<status::Of, B, H>;
 /// `101 Switching Protocols`, for a [`WebSocket`](crate::ws::WebSocket).

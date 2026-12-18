@@ -25,7 +25,7 @@
 //! router and call [`generate`]. The result is plain JSON:
 //!
 //! ```
-//! use ruse::{Endpoint, ErasedEndpoint, Path, Responses, Router, response};
+//! use ruse::{Endpoint, ErasedEndpoint, Responses, Router, response, Input};
 //! use ruse_openapi::{Info, OpenAPI};
 //! use serde::{Deserialize, Serialize};
 //! use specta::Type;
@@ -41,7 +41,7 @@
 //!     name: String,
 //! }
 //!
-//! const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>> =
+//! const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>> =
 //!     Endpoint::get("getUser", "/users/:id")
 //!         .annotate(OpenAPI::Summary("Fetch a user by id"))
 //!         .annotate(OpenAPI::Tags(&["users"]));
@@ -167,7 +167,7 @@
 //! with the group id, so `get` in the `users` group is `users.get`.
 //!
 //! ```
-//! use ruse::{Endpoint, Group, GroupDef, Handled, Responses, Router};
+//! use ruse::{Endpoint, Group, GroupDef, Handled, Responses, Router, Input};
 //! use ruse_openapi::{Info, OpenAPI};
 //!
 //! struct Users;
@@ -178,7 +178,7 @@
 //!     type Middleware = ();
 //! }
 //!
-//! const LIST: Endpoint<(), (), (), Users> = Endpoint::get("list", "/");
+//! const LIST: Endpoint<Input, (), (), Users> = Endpoint::get("list", "/");
 //!
 //! fn list() -> Handled<Users> {
 //!     LIST.handle(|_req| async { Ok(Responses::empty()) })
@@ -246,9 +246,7 @@
 //! ```
 //! use http::Response as HttpResponse;
 //! use ruse::{
-//!     Body, Endpoint, Errors, Group, GroupDef, Handled, LayerRequest, Middleware, Next,
-//!     Responses, Router, errors, response,
-//!     security::{Bearer, CredentialOf, Name, SecurityLayer},
+//!     Body, Endpoint, Errors, Group, GroupDef, Handled, LayerRequest, Middleware, Next, Responses, Router, errors, response, security::{Bearer, CredentialOf, Name, SecurityLayer}, Input,
 //! };
 //! use ruse_openapi::Info;
 //!
@@ -285,7 +283,7 @@
 //!     type Middleware = (SessionAuth,);
 //! }
 //!
-//! const ME: Endpoint<(), response::NoContent, (), Account> = Endpoint::get("me", "/me");
+//! const ME: Endpoint<Input, response::NoContent, (), Account> = Endpoint::get("me", "/me");
 //!
 //! fn me() -> Handled<Account> {
 //!     ME.handle(|_req| async { Ok(Responses::new(())) })
@@ -317,11 +315,11 @@
 //! ```
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() {
-//! use ruse::{Endpoint, Responses, Router};
+//! use ruse::{Endpoint, Responses, Router, Input};
 //! use ruse_openapi::Info;
 //!
 //! let router = Router::new()
-//!     .with(Endpoint::<()>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
+//!     .with(Endpoint::<Input>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
 //! let spec = ruse_openapi::generate(&router, Info::new("Health", "1.0.0")).unwrap();
 //! let router = router.with(ruse_openapi::json_endpoint("/openapi.json", spec));
 //!
@@ -344,9 +342,9 @@
 //! #     any(feature = "scalar-bundled", feature = "scalar-cdn"),
 //! #     any(feature = "swagger-bundled", feature = "swagger-cdn"),
 //! # ))] {
-//! # use ruse::{Endpoint, Responses, Router};
+//! # use ruse::{Endpoint, Responses, Router, Input};
 //! # let router = Router::new()
-//! #     .with(Endpoint::<()>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
+//! #     .with(Endpoint::<Input>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }));
 //! let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Health", "1.0.0")).unwrap();
 //! let router = router
 //!     .with(ruse_openapi::json_endpoint("/openapi.json", spec))
@@ -389,10 +387,10 @@
 //! that read a file, or to commit it and review changes to the API:
 //!
 //! ```
-//! # use ruse::{Endpoint, Responses, Router};
+//! # use ruse::{Endpoint, Responses, Router, Input};
 //! # fn router() -> Router {
 //! #     Router::new()
-//! #         .with(Endpoint::<()>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }))
+//! #         .with(Endpoint::<Input>::get("health", "/health").handle(|_req| async { Ok(Responses::empty()) }))
 //! # }
 //! # let dir = std::env::temp_dir().join(format!("ruse-openapi-doc-{}", std::process::id()));
 //! # std::fs::create_dir_all(&dir).unwrap();

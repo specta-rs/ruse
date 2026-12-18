@@ -1,15 +1,15 @@
 //! `Override` and `Transform` at every scope.
 
-use ruse::{Endpoint, Group, GroupDef, Handled, Request, Responses, Router};
+use ruse::{Endpoint, Group, GroupDef, Handled, Input, Request, Responses, Router};
 use ruse_openapi::{Info, OpenAPI, generate};
 use serde_json::{Value, json};
 
-async fn ok(_req: Request<()>) -> ruse::Result<Responses<()>> {
+async fn ok(_req: Request<Input>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 fn endpoint(id: &'static str, path: &'static str) -> ruse::ErasedEndpoint {
-    Endpoint::<()>::get(id, path).handle(ok)
+    Endpoint::<Input>::get(id, path).handle(ok)
 }
 
 /// An endpoint in the group `G`, which has no middleware.
@@ -17,7 +17,7 @@ fn grouped<G: GroupDef<Api = (), Middleware = ()>>(
     id: &'static str,
     path: &'static str,
 ) -> Handled<G> {
-    Endpoint::<(), (), (), G>::get(id, path).handle(ok)
+    Endpoint::<Input, (), (), G>::get(id, path).handle(ok)
 }
 
 struct Users;
@@ -119,7 +119,7 @@ fn a_group_override_merges_into_the_tag() {
 #[test]
 fn an_endpoint_override_merges_into_the_operation() {
     let router = Router::new().with(
-        Endpoint::<()>::get("ping", "/ping")
+        Endpoint::<Input>::get("ping", "/ping")
             .annotate(OpenAPI::Summary("Generated"))
             .annotate(OpenAPI::Override(
                 r#"{"summary": "Overridden", "x-op": true}"#,
@@ -156,7 +156,7 @@ fn overrides_from_least_to_most_specific_win() {
     let inner = Router::new()
         .annotate(OpenAPI::Override(r#"{"x-value": "merged"}"#))
         .with(
-            Endpoint::<()>::get("inner", "/inner")
+            Endpoint::<Input>::get("inner", "/inner")
                 .annotate(OpenAPI::Override(r#"{"x-value": "endpoint"}"#))
                 .handle(ok),
         );
@@ -184,7 +184,7 @@ fn a_non_object_override_is_an_error() {
     assert!(error.to_string().contains("must be a JSON object"));
 
     let router = Router::new().with(
-        Endpoint::<()>::get("ping", "/ping")
+        Endpoint::<Input>::get("ping", "/ping")
             .annotate(OpenAPI::Override("\"text\""))
             .handle(ok),
     );
@@ -213,7 +213,7 @@ fn transforms_are_ordered_from_least_to_most_specific() {
     let inner = Router::new()
         .annotate(OpenAPI::Transform(push_merged))
         .with(
-            Endpoint::<()>::get("inner", "/inner")
+            Endpoint::<Input>::get("inner", "/inner")
                 .annotate(OpenAPI::Transform(push_endpoint))
                 .handle(ok),
         );
@@ -226,7 +226,7 @@ fn transforms_are_ordered_from_least_to_most_specific() {
 
 #[test]
 fn an_endpoint_transform_runs_after_its_override() {
-    type Ping = Endpoint<()>;
+    type Ping = Endpoint<Input>;
     const PING: Ping = Endpoint::get("ping", "/ping")
         .annotate(OpenAPI::Override(r#"{"summary": "Overridden"}"#))
         .annotate(OpenAPI::Transform(record_summary));

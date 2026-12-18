@@ -144,7 +144,7 @@ impl<H: Send + Sync + 'static, T: TakeValues> TakeValues for Cons<H, T> {
 ///
 /// ```
 /// use http::Response as HttpResponse;
-/// use ruse::{Body, Errors, Layer, LayerRequest, Middleware, Next};
+/// use ruse::{Body, Errors, Layer, LayerRequest, Middleware, Next, Input};
 ///
 /// struct ApiVersion(u32);
 ///
@@ -223,7 +223,7 @@ impl LayerRequest {
     ///
     /// For the route `/users/:id` and the request `/users/42`,
     /// `path_param("id")` is `Some("42")`. The value is the raw text; the
-    /// endpoint's [`Path`](crate::Path) part is decoded after middleware runs.
+    /// endpoint's path part is decoded after middleware runs.
     pub fn path_param(&self, name: &str) -> Option<&str> {
         if let Some(value) = self.request.path_params.owned_param(name) {
             return Some(value);
@@ -298,10 +298,7 @@ impl fmt::Debug for LayerRequest {
 ///
 /// use http::Response as HttpResponse;
 /// use ruse::{
-///     Body, Endpoint, Errors, HttpStatus, Layer, LayerRequest, Middleware, Next, Responses,
-///     Router, StatusCode, With,
-///     client::{Args, ClientError},
-///     response,
+///     Body, Endpoint, Errors, HttpStatus, Layer, LayerRequest, Middleware, Next, Responses, Router, StatusCode, With, client::{Args, ClientError}, response, Input,
 /// };
 ///
 /// #[derive(Debug, serde::Deserialize, serde::Serialize, specta::Type)]
@@ -341,7 +338,7 @@ impl fmt::Debug for LayerRequest {
 ///     }
 /// }
 ///
-/// const PING: Endpoint<(), response::Ok<String>, (), With<(), (Budget,)>> =
+/// const PING: Endpoint<Input, response::Ok<String>, (), With<(), (Budget,)>> =
 ///     Endpoint::get("ping", "/ping");
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -369,7 +366,7 @@ impl fmt::Debug for LayerRequest {
 ///
 /// ```compile_fail,E0271
 /// # use http::Response as HttpResponse;
-/// # use ruse::{Body, Errors, Group, GroupDef, Layer, LayerRequest, Middleware, Next};
+/// # use ruse::{Body, Errors, Group, GroupDef, Layer, LayerRequest, Middleware, Next, Input};
 /// struct SessionAuth;
 /// impl Middleware for SessionAuth {
 ///     type Provides = ();

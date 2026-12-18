@@ -3,7 +3,7 @@
 
 use http::HeaderValue;
 use ruse::{
-    Endpoint, Headers, NoPayload, ReplyOf, RequestOf, Responses, Router, Text, WithHeaders,
+    Endpoint, Input, NoPayload, ReplyOf, RequestOf, Responses, Router, Text, WithHeaders,
     client::{Args, ClientError},
     response,
 };
@@ -19,7 +19,7 @@ struct Tags {
 // Regression: the server decoded `x-tag: a, b` as one element, and a response
 // list was decoded as one element too, so a list only survived a round trip
 // when it had exactly one value.
-type EchoTagsApi = Endpoint<Headers<Tags>, response::Ok<Text>>;
+type EchoTagsApi = Endpoint<Input<(), (), Tags>, response::Ok<Text>>;
 const ECHO_TAGS: EchoTagsApi = Endpoint::get("echoTags", "/tags");
 
 async fn echo_tags(req: RequestOf<EchoTagsApi>) -> ReplyOf<EchoTagsApi> {
@@ -69,7 +69,7 @@ async fn an_absent_request_header_list_is_empty() {
     assert_eq!(echoed, "0:");
 }
 
-type TagsResponseApi = Endpoint<(), response::Ok<Text, Tags>>;
+type TagsResponseApi = Endpoint<Input, response::Ok<Text, Tags>>;
 const TAGS_RESPONSE: TagsResponseApi = Endpoint::get("tagsResponse", "/tags-response");
 
 async fn tags_response(_: RequestOf<TagsResponseApi>) -> ReplyOf<TagsResponseApi> {
@@ -93,7 +93,7 @@ async fn a_response_header_list_keeps_its_elements() {
     assert_eq!(decoded.tags, ["a".to_owned(), "b".to_owned()]);
 }
 
-type EmptyTagsResponseApi = Endpoint<(), response::Ok<Text, Tags>>;
+type EmptyTagsResponseApi = Endpoint<Input, response::Ok<Text, Tags>>;
 const EMPTY_TAGS_RESPONSE: EmptyTagsResponseApi =
     Endpoint::get("emptyTagsResponse", "/empty-tags-response");
 
@@ -131,7 +131,7 @@ struct StrictHeaders {
     token: String,
 }
 
-type StrictRequestApi = Endpoint<Headers<StrictHeaders>, response::Ok<Text>>;
+type StrictRequestApi = Endpoint<Input<(), (), StrictHeaders>, response::Ok<Text>>;
 const STRICT_REQUEST: StrictRequestApi = Endpoint::get("strictRequest", "/strict-request");
 
 async fn strict_request(req: RequestOf<StrictRequestApi>) -> ReplyOf<StrictRequestApi> {
@@ -167,7 +167,7 @@ async fn a_request_decodes_only_its_declared_headers() {
     assert_eq!(token, "secret");
 }
 
-type StrictResponseApi = Endpoint<(), response::Ok<Text, StrictHeaders>>;
+type StrictResponseApi = Endpoint<Input, response::Ok<Text, StrictHeaders>>;
 const STRICT_RESPONSE: StrictResponseApi = Endpoint::get("strictResponse", "/strict-response");
 
 async fn strict_response(_: RequestOf<StrictResponseApi>) -> ReplyOf<StrictResponseApi> {

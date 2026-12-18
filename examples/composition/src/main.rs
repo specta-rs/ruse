@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use http::{HeaderValue, StatusCode, header};
 use ruse::{
-    DecodeError, Endpoint, ErasedEndpoint, Group, GroupDef, Handled, HttpStatus, Path, Provide,
+    DecodeError, Endpoint, ErasedEndpoint, Group, GroupDef, Handled, HttpStatus, Input, Provide,
     Request, Responses, Router, State, StatusCode as RuseStatusCode, With, response,
 };
 use ruse_openapi::{Info, License, OpenAPI, generate};
@@ -105,15 +105,19 @@ impl GroupDef for HealthChecks {
 
 // The group's `on_decode_error` replacement is declared on each endpoint in
 // it, so a client recognises the `422` as an ordinary declared error.
-const LIST_USERS: Endpoint<(), response::Ok<Vec<User>>, response::Of<ValidationError>, Users> =
+const LIST_USERS: Endpoint<Input, response::Ok<Vec<User>>, response::Of<ValidationError>, Users> =
     Endpoint::get("list", "/");
-const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, response::Of<ValidationError>, Users> =
-    Endpoint::get("get", "/:id");
-const HEALTH: Endpoint<(), response::Ok<Health>, (), HealthChecks> =
+const GET_USER: Endpoint<
+    Input<UserPath>,
+    response::Ok<User>,
+    response::Of<ValidationError>,
+    Users,
+> = Endpoint::get("get", "/:id");
+const HEALTH: Endpoint<Input, response::Ok<Health>, (), HealthChecks> =
     Endpoint::get("health", "/health");
 // An ungrouped endpoint can still take state: its own `Provide` middleware.
 // An endpoint prefix composes with the router it is added to.
-const VERSION: Endpoint<(), response::Ok<Version>, (), With<(), (Provide<ServerState>,)>> =
+const VERSION: Endpoint<Input, response::Ok<Version>, (), With<(), (Provide<ServerState>,)>> =
     Endpoint::get("version", "/version").prefix("/api");
 
 // Handlers ------------------------------------------------------------------
@@ -161,7 +165,7 @@ fn version(state: ServerState) -> ErasedEndpoint {
 
 /// A handler without a const can serve any endpoint whose types it matches,
 /// like the two `ping` endpoints below.
-async fn ping(_req: Request<()>) -> ruse::Result<Responses<()>> {
+async fn ping(_req: Request<Input>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -169,7 +173,7 @@ async fn ping(_req: Request<()>) -> ruse::Result<Responses<()>> {
 
 fn admin() -> Router {
     Router::new()
-        .with(Endpoint::<()>::get("adminPing", "/ping").handle(ping))
+        .with(Endpoint::<Input>::get("adminPing", "/ping").handle(ping))
         // A nested router's fallback only answers paths under its prefix.
         .fallback(|_req| async { text(StatusCode::NOT_FOUND, "no such admin route") })
 }
@@ -178,7 +182,7 @@ fn legacy() -> Router {
     Router::new()
         // A merged router's annotations describe its own endpoints only.
         .annotate(OpenAPI::Description("A router merged into the application"))
-        .with(Endpoint::<()>::get("legacyPing", "/legacy/ping").handle(ping))
+        .with(Endpoint::<Input>::get("legacyPing", "/legacy/ping").handle(ping))
 }
 
 /// Builds the application router. Nothing in the core is async; a platform

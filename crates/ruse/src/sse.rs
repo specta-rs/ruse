@@ -6,14 +6,14 @@
 //!
 //! ```
 //! use futures_util::stream;
-//! use ruse::{Body, Endpoint, Responses, Router, Sse, response};
+//! use ruse::{Body, Endpoint, Responses, Router, Sse, response, Input};
 //!
 //! #[derive(serde::Serialize, specta::Type)]
 //! struct Tick {
 //!     n: u32,
 //! }
 //!
-//! const TICKS: Endpoint<(), response::Ok<Sse<Tick>>> = Endpoint::get("ticks", "/ticks");
+//! const TICKS: Endpoint<Input, response::Ok<Sse<Tick>>> = Endpoint::get("ticks", "/ticks");
 //!
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() {
@@ -87,7 +87,7 @@ const MEDIA: &[MediaType] = &[MediaType::new("text/event-stream", Format::Struct
 ///
 /// ```
 /// use futures_util::stream;
-/// use ruse::{Body, Endpoint, Event, Responses, Router, Sse, response};
+/// use ruse::{Body, Endpoint, Event, Responses, Router, Sse, response, Input};
 ///
 /// #[derive(serde::Serialize, specta::Type)]
 /// struct Price {
@@ -99,7 +99,7 @@ const MEDIA: &[MediaType] = &[MediaType::new("text/event-stream", Format::Struct
 ///     reopens_in_secs: u64,
 /// }
 ///
-/// const PRICES: Endpoint<(), response::Ok<Sse<Price, MarketClosed>>> =
+/// const PRICES: Endpoint<Input, response::Ok<Sse<Price, MarketClosed>>> =
 ///     Endpoint::get("prices", "/prices");
 ///
 /// # #[tokio::main(flavor = "current_thread")]

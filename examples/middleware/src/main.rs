@@ -27,8 +27,8 @@ use std::{
 
 use http::{HeaderValue, Response as HttpResponse};
 use ruse::{
-    Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Handled, HttpStatus, Json, LayerRequest,
-    Middleware, Next, Provide, Responses, Router, StatusCode, With, errors, response,
+    Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Handled, HttpStatus, Input, Json,
+    LayerRequest, Middleware, Next, Provide, Responses, Router, StatusCode, With, errors, response,
     security::{Bearer, CredentialOf, Name, SecurityLayer},
 };
 use ruse_openapi::{Info, generate};
@@ -152,10 +152,16 @@ impl GroupDef for Public {
 // Each endpoint names its group. `ME` can fail with `Unauthorized` and
 // `RENAME` with `TooManyRequests` too, though neither lists them.
 
-const ME: Endpoint<(), response::Ok<User>, (), Users> = Endpoint::get("me", "/me");
-const RENAME: Endpoint<Json<Rename>, response::Ok<User>, (), With<Users, (RateLimit,)>> =
-    Endpoint::post("rename", "/me/name");
-const LOGIN: Endpoint<Json<Login>, response::Ok<Token>, (), Public> =
+const ME: Endpoint<Input, response::Ok<User>, (), Users> = Endpoint::get("me", "/me");
+#[allow(clippy::type_complexity)]
+const RENAME: Endpoint<
+    Input<(), (), (), Json<Rename>>,
+    response::Ok<User>,
+    (),
+    With<Users, (RateLimit,)>,
+> = Endpoint::post("rename", "/me/name");
+#[allow(clippy::type_complexity)]
+const LOGIN: Endpoint<Input<(), (), (), Json<Login>>, response::Ok<Token>, (), Public> =
     Endpoint::post("login", "/login");
 
 // Handlers ----------------------------------------------------------------------
@@ -332,13 +338,14 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use ruse::{
+        Input,
         client::{Args, ClientError},
         security::Redacted,
     };
 
     use super::*;
 
-    fn none() -> Args<()> {
+    fn none() -> Args<Input> {
         Args::new((), (), (), ruse::NoPayload)
     }
 

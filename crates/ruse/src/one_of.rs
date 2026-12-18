@@ -5,13 +5,13 @@
 //! receives a positional enum ([`Two`], [`Three`] or [`Four`]):
 //!
 //! ```
-//! use ruse::{Endpoint, Json, OneOf, ReplyOf, RequestOf, Responses, Router, Text, one_of::Two, response};
+//! use ruse::{Endpoint, Json, OneOf, ReplyOf, RequestOf, Responses, Router, Text, one_of::Two, response, Input};
 //! # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 //! # struct NewPost { title: String, body: String }
 //! # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 //! # struct Post { title: String }
 //!
-//! type CreatePostApi = Endpoint<OneOf<(Json<NewPost>, Text)>, response::Created<Post>>;
+//! type CreatePostApi = Endpoint<Input<(), (), (), OneOf<(Json<NewPost>, Text)>>, response::Created<Post>>;
 //! const CREATE_POST: CreatePostApi = Endpoint::post("createPost", "/posts");
 //!
 //! async fn create_post(req: RequestOf<CreatePostApi>) -> ReplyOf<CreatePostApi> {
@@ -88,8 +88,6 @@ impl<L> fmt::Debug for OneOf<L> {
 
 #[diagnostic::do_not_recommend]
 impl<L> DeclaredPayload for OneOf<L> {}
-
-crate::parts::payload_part!([L] OneOf<L>);
 
 /// One of two payloads: the value of a `OneOf<(A, B)>` payload.
 #[derive(Clone, Debug, PartialEq, Eq)]

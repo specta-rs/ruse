@@ -18,7 +18,7 @@ where
     /// the route:
     ///
     /// ```
-    /// use ruse::{Endpoint, Path, Query, response};
+    /// use ruse::{Endpoint, response, Input};
     /// use serde::{Deserialize, Serialize};
     /// use specta::Type;
     ///
@@ -33,7 +33,7 @@ where
     ///     limit: Option<u32>,
     /// }
     ///
-    /// const GET_USER: Endpoint<(Path<UserPath>, Query<Fields>), response::Ok<String>> =
+    /// const GET_USER: Endpoint<Input<UserPath, Fields>, response::Ok<String>> =
     ///     Endpoint::get("getUser", "/users/:id");
     ///
     /// let url = GET_USER.url(
@@ -75,7 +75,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Endpoint, Path, response};
+    /// use ruse::{Endpoint, response, Input};
     /// use serde::{Deserialize, Serialize};
     /// use specta::Type;
     ///
@@ -89,9 +89,9 @@ where
     ///     names: Vec<String>,
     /// }
     ///
-    /// const GET_FILE: Endpoint<Path<FilePath>, response::Ok<String>> =
+    /// const GET_FILE: Endpoint<Input<FilePath>, response::Ok<String>> =
     ///     Endpoint::get("getFile", "/files/:name");
-    /// const BAD: Endpoint<Path<ListPath>, response::Ok<String>> =
+    /// const BAD: Endpoint<Input<ListPath>, response::Ok<String>> =
     ///     Endpoint::get("bad", "/lists/:names");
     ///
     /// // `..` stays one literal segment.

@@ -6,9 +6,9 @@ use bytes::Bytes;
 use futures_util::stream;
 use http::{HeaderValue, StatusCode, header};
 use ruse::{
-    Body, Bytes as EncodedBytes, Endpoint, Errors, Form, Group, Headers, HttpStatus, Json,
-    NoPayload, Path, Query, ReplyOf, RequestOf, Responses, Router, Text, WithHeaders,
-    client::ClientError, errors::NotFound, response,
+    Body, Bytes as EncodedBytes, Endpoint, Errors, Form, Group, HttpStatus, Input, Json, NoPayload,
+    ReplyOf, RequestOf, Responses, Router, Text, WithHeaders, client::ClientError,
+    errors::NotFound, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -108,85 +108,85 @@ impl HttpStatus for NotFoundBody {
 
 // Endpoints -----------------------------------------------------------------
 
-type JsonApi = Endpoint<Json<User>, response::Ok<User>>;
+type JsonApi = Endpoint<Input<(), (), (), Json<User>>, response::Ok<User>>;
 const JSON: JsonApi = Endpoint::post("json", "/json");
 
-type FormApi = Endpoint<Form<FormData>, response::Ok<Text>>;
+type FormApi = Endpoint<Input<(), (), (), Form<FormData>>, response::Ok<Text>>;
 const FORM: FormApi = Endpoint::post("form", "/form");
 
-type TextApi = Endpoint<Text, response::Ok<Text>>;
+type TextApi = Endpoint<Input<(), (), (), Text>, response::Ok<Text>>;
 const TEXT: TextApi = Endpoint::post("text", "/text");
 
-type FormResponseApi = Endpoint<(), response::Ok<Form<FormData>>>;
+type FormResponseApi = Endpoint<Input, response::Ok<Form<FormData>>>;
 const FORM_RESPONSE: FormResponseApi = Endpoint::get("formResponse", "/form-response");
 
-type BytesApi = Endpoint<EncodedBytes, response::Ok<EncodedBytes>>;
+type BytesApi = Endpoint<Input<(), (), (), EncodedBytes>, response::Ok<EncodedBytes>>;
 const BYTES: BytesApi = Endpoint::post("bytes", "/bytes");
 
-type QueryApi = Endpoint<Query<Search>, response::Ok<Search>>;
+type QueryApi = Endpoint<Input<(), Search>, response::Ok<Search>>;
 const QUERY: QueryApi = Endpoint::get("search", "/search");
 
-type HeadersApi = Endpoint<Headers<EchoHeaders>, response::Ok<EchoHeaders>>;
+type HeadersApi = Endpoint<Input<(), (), EchoHeaders>, response::Ok<EchoHeaders>>;
 const HEADERS: HeadersApi = Endpoint::get("headers", "/headers");
 
-type NameApi = Endpoint<Path<NamePath>, response::Ok<Text>>;
+type NameApi = Endpoint<Input<NamePath>, response::Ok<Text>>;
 const NAME: NameApi = Endpoint::get("name", "/names/:name");
 
-type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>>;
+type GetUserApi = Endpoint<Input<UserPath>, response::Ok<User>>;
 const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id");
 
-type CreateApi = Endpoint<Json<User>, response::Created<User, Location>>;
+type CreateApi = Endpoint<Input<(), (), (), Json<User>>, response::Created<User, Location>>;
 const CREATE: CreateApi = Endpoint::post("createUser", "/users");
 
-type StreamApi = Endpoint<(), response::Ok<Body>>;
+type StreamApi = Endpoint<Input, response::Ok<Body>>;
 const STREAM: StreamApi = Endpoint::get("stream", "/stream");
 
-type ErrorApi = Endpoint<Path<UserPath>, response::Ok<User>, response::Of<NotFoundBody>>;
+type ErrorApi = Endpoint<Input<UserPath>, response::Ok<User>, response::Of<NotFoundBody>>;
 const ERROR: ErrorApi = Endpoint::get("getUserError", "/errors/:id");
 
-type NoContentApi = Endpoint<(), response::Ok<Text>, response::Of<NotFound>>;
+type NoContentApi = Endpoint<Input, response::Ok<Text>, response::Of<NotFound>>;
 const NO_CONTENT: NoContentApi =
     Endpoint::get("noContent", "/no-content").errors(NotFound::no_content());
 
-type UnexpectedApi = Endpoint<(), response::Ok<Text>>;
+type UnexpectedApi = Endpoint<Input, response::Ok<Text>>;
 const UNEXPECTED: UnexpectedApi = Endpoint::get("teapot", "/teapot");
 
-type MapApi = Endpoint<(), response::Ok<Text>>;
+type MapApi = Endpoint<Input, response::Ok<Text>>;
 
-type EmptyApi = Endpoint<(), ()>;
+type EmptyApi = Endpoint<Input, ()>;
 const EMPTY: EmptyApi = Endpoint::get("empty", "/empty");
 
-type HeadApi = Endpoint<(), response::Ok<(), Location>>;
+type HeadApi = Endpoint<Input, response::Ok<(), Location>>;
 const HEAD: HeadApi = Endpoint::head("head", "/head");
 
-type HeadBodyApi = Endpoint<(), response::Ok<Text>>;
+type HeadBodyApi = Endpoint<Input, response::Ok<Text>>;
 const HEAD_BODY: HeadBodyApi = Endpoint::head("headBody", "/head-body");
 
-type NoContentHeadersApi = Endpoint<(), response::NoContent<(), Location>>;
+type NoContentHeadersApi = Endpoint<Input, response::NoContent<(), Location>>;
 const NO_CONTENT_HEADERS: NoContentHeadersApi =
     Endpoint::get("noContentHeaders", "/no-content-headers")
         .responses(response::NoContent::<(), Location>::new().no_content());
 
-type NotModifiedApi = Endpoint<(), response::NotModified<(), Location>>;
+type NotModifiedApi = Endpoint<Input, response::NotModified<(), Location>>;
 const NOT_MODIFIED: NotModifiedApi = Endpoint::get("notModified", "/not-modified");
 
-type NoContentDefaultApi = Endpoint<(), response::NoContent<Health, Location>>;
+type NoContentDefaultApi = Endpoint<Input, response::NoContent<Health, Location>>;
 const NO_CONTENT_DEFAULT: NoContentDefaultApi =
     Endpoint::get("noContentDefault", "/no-content-default")
         .responses(response::NoContent::<Health, Location>::new().no_content());
 
-type TagsResponseApi = Endpoint<(), response::Ok<Text, Tags>>;
+type TagsResponseApi = Endpoint<Input, response::Ok<Text, Tags>>;
 const TAGS_RESPONSE: TagsResponseApi = Endpoint::get("tagsResponse", "/tags-response");
 
-type FailingHeadersApi = Endpoint<Headers<FailingHeaders>, response::Ok<Text>>;
+type FailingHeadersApi = Endpoint<Input<(), (), FailingHeaders>, response::Ok<Text>>;
 const FAILING_HEADERS: FailingHeadersApi = Endpoint::get("failingHeaders", "/failing-headers");
 
 type DeclaredBadRequestApi =
-    Endpoint<Json<Health>, response::Ok<Health>, response::Of<MyBadRequest>>;
+    Endpoint<Input<(), (), (), Json<Health>>, response::Ok<Health>, response::Of<MyBadRequest>>;
 const DECLARED_BAD_REQUEST: DeclaredBadRequestApi =
     Endpoint::post("declaredBadRequest", "/declared-bad-request");
 
-type VecPathApi = Endpoint<Path<VecPath>, response::Ok<Text>>;
+type VecPathApi = Endpoint<Input<VecPath>, response::Ok<Text>>;
 const VEC_PATH: VecPathApi = Endpoint::get("vecPath", "/vec/:tag");
 
 // Handlers ------------------------------------------------------------------
@@ -617,7 +617,7 @@ impl ruse::GroupDef for ApiUsers {
     type Middleware = ();
 }
 
-const API_USER: Endpoint<Path<UserPath>, response::Ok<User>, (), ApiUsers> =
+const API_USER: Endpoint<Input<UserPath>, response::Ok<User>, (), ApiUsers> =
     Endpoint::get("getUser", "/users/:id");
 
 #[tokio::test]
@@ -687,7 +687,10 @@ fn the_url_builder_encodes_paths_and_queries() {
         "/search?page=2&q=a+b%26c&tag=x&tag=y"
     );
 
-    assert_eq!(Endpoint::<()>::get("ping", "/ping").url(&(), &()), "/ping");
+    assert_eq!(
+        Endpoint::<Input>::get("ping", "/ping").url(&(), &()),
+        "/ping"
+    );
 }
 
 #[tokio::test]
@@ -1013,7 +1016,7 @@ async fn a_server_decode_error_wins_over_a_declared_400_error() {
 
 #[test]
 fn dot_path_segments_are_percent_encoded() {
-    let endpoint = Endpoint::<Path<NamePath>>::get("dots", "/names/:name");
+    let endpoint = Endpoint::<Input<NamePath>>::get("dots", "/names/:name");
     assert_eq!(
         endpoint.url(
             &NamePath {

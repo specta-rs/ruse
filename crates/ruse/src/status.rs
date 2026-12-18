@@ -13,7 +13,7 @@
 //! `Response<status::Code<201>, User>`.
 //!
 //! ```
-//! use ruse::{Response, response, status};
+//! use ruse::{Response, response, status, Input};
 //! # #[derive(serde::Serialize, specta::Type)]
 //! # struct User { id: u32 }
 //!
@@ -39,7 +39,7 @@ use http::StatusCode;
 /// status, as in `response::Conflict<UserNotFound>`.
 ///
 /// ```
-/// use ruse::{Endpoint, HttpStatus, StatusCode, response};
+/// use ruse::{Endpoint, HttpStatus, StatusCode, response, Input};
 /// # #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
 /// # struct User { id: u32 }
 ///
@@ -50,7 +50,7 @@ use http::StatusCode;
 ///     const STATUS: StatusCode = StatusCode::NOT_FOUND;
 /// }
 ///
-/// const GET_USER: Endpoint<(), response::Ok<User>, response::Of<UserNotFound>> =
+/// const GET_USER: Endpoint<Input, response::Ok<User>, response::Of<UserNotFound>> =
 ///     Endpoint::get("getUser", "/users/me");
 /// ```
 pub trait HttpStatus {
@@ -65,7 +65,7 @@ pub trait HttpStatus {
 /// rejected by `cargo check`:
 ///
 /// ```
-/// use ruse::{Endpoint, Response, StatusCode, status::Status};
+/// use ruse::{Endpoint, Response, StatusCode, status::Status, Input};
 /// # #[derive(serde::Serialize, specta::Type)]
 /// # struct Tea { kind: String }
 ///
@@ -77,7 +77,7 @@ pub trait HttpStatus {
 ///
 /// type Brewing = Response<Teapot, Tea>;
 ///
-/// const BREW: Endpoint<(), Brewing> = Endpoint::post("brew", "/coffee");
+/// const BREW: Endpoint<Input, Brewing> = Endpoint::post("brew", "/coffee");
 /// ```
 pub trait Status {
     /// The status code.
@@ -91,12 +91,12 @@ pub trait Status {
 /// [`Status`] on your own type to have `cargo check` catch it.
 ///
 /// ```
-/// use ruse::{Endpoint, Response, status};
+/// use ruse::{Endpoint, Response, status, Input};
 /// # #[derive(serde::Serialize, specta::Type)]
 /// # struct Report { id: u32 }
 ///
 /// // `207 Multi-Status` has no alias in `ruse::response`.
-/// const SYNC: Endpoint<(), Response<status::Code<207>, Report>> = Endpoint::post("sync", "/sync");
+/// const SYNC: Endpoint<Input, Response<status::Code<207>, Report>> = Endpoint::post("sync", "/sync");
 /// ```
 ///
 /// An out-of-range code fails to build:

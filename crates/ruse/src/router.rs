@@ -88,7 +88,7 @@ use crate::{
 /// it is concatenated with the path, and a path of `/` becomes the prefix
 /// itself, so `nest("/users", ..)` with a `"/"` endpoint serves `/users`,
 /// never `/users/`. A prefix may declare `:name` parameters, which the
-/// endpoint's [`Path`](crate::Path) type must then include. An invalid
+/// endpoint's path type must then include. An invalid
 /// prefix doesn't panic: [`validate`](Self::validate) reports it as
 /// [`InvalidPrefix`](crate::ValidationErrorKind::InvalidPrefix).
 ///
@@ -101,7 +101,7 @@ use crate::{
 ///
 /// ```
 /// use ruse::{
-///     Endpoint, Group, GroupDef, NoPayload, Path, Responses, Router, client::Args, response,
+///     Endpoint, Group, GroupDef, NoPayload, Responses, Router, client::Args, response, Input,
 /// };
 ///
 /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
@@ -122,7 +122,7 @@ use crate::{
 ///     type Middleware = ();
 /// }
 ///
-/// const GET_USER: Endpoint<Path<UserPath>, response::Ok<User>, (), Users> =
+/// const GET_USER: Endpoint<Input<UserPath>, response::Ok<User>, (), Users> =
 ///     Endpoint::get("get", "/:id");
 /// const HEALTH: Endpoint = Endpoint::get("health", "/health");
 ///
@@ -197,7 +197,7 @@ impl Router {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router};
+    /// use ruse::{Endpoint, Responses, Router, Input};
     ///
     /// const PING: Endpoint = Endpoint::get("ping", "/ping");
     ///
@@ -231,7 +231,7 @@ impl Router {
     /// [`Group::state`](crate::Group::state):
     ///
     /// ```compile_fail
-    /// use ruse::{Group, GroupDef, Provide, Router};
+    /// use ruse::{Group, GroupDef, Provide, Router, Input};
     ///
     /// #[derive(Clone)]
     /// struct AppState;
@@ -295,7 +295,7 @@ impl Router {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router};
+    /// use ruse::{Endpoint, Responses, Router, Input};
     ///
     /// const HEALTH: Endpoint = Endpoint::get("health", "/health");
     /// const METRICS: Endpoint = Endpoint::get("metrics", "/metrics");
@@ -330,14 +330,14 @@ impl Router {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Body, Endpoint, Path, Responses, Router, StatusCode, response};
+    /// use ruse::{Body, Endpoint, Responses, Router, StatusCode, response, Input};
     ///
     /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
     /// struct UserPath {
     ///     id: u32,
     /// }
     ///
-    /// const GET_USER: Endpoint<Path<UserPath>, response::Ok<u32>> =
+    /// const GET_USER: Endpoint<Input<UserPath>, response::Ok<u32>> =
     ///     Endpoint::get("getUser", "/users/:id");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
@@ -387,7 +387,7 @@ impl Router {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Body, Endpoint, Responses, Router, StatusCode};
+    /// use ruse::{Body, Endpoint, Responses, Router, StatusCode, Input};
     ///
     /// const PING: Endpoint = Endpoint::get("adminPing", "/ping");
     ///
@@ -484,8 +484,7 @@ impl Router {
     ///
     /// ```
     /// use ruse::{
-    ///     Body, Endpoint, ErasedEndpoint, Responses, Router, ServerFuture, ServerLayer,
-    ///     ServerRequest,
+    ///     Body, Endpoint, ErasedEndpoint, Responses, Router, ServerFuture, ServerLayer, ServerRequest, Input,
     /// };
     ///
     /// /// Tags every response with the endpoint that produced it.
@@ -554,7 +553,7 @@ impl Router {
     ///
     /// ```
     /// use ruse::{
-    ///     Body, DecodeError, Endpoint, HttpStatus, Path, Responses, Router, StatusCode, response,
+    ///     Body, DecodeError, Endpoint, HttpStatus, Responses, Router, StatusCode, response, Input,
     /// };
     ///
     /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
@@ -577,7 +576,7 @@ impl Router {
     ///     }
     /// }
     ///
-    /// const GET_USER: Endpoint<Path<UserPath>, response::Ok<u32>, response::Of<ValidationError>> =
+    /// const GET_USER: Endpoint<Input<UserPath>, response::Ok<u32>, response::Of<ValidationError>> =
     ///     Endpoint::get("getUser", "/users/:id");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
@@ -646,7 +645,7 @@ impl Router {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Endpoint, Responses, Router, ValidationErrorKind};
+    /// use ruse::{Endpoint, Responses, Router, ValidationErrorKind, Input};
     ///
     /// const PING: Endpoint = Endpoint::get("ping", "/ping");
     /// const PONG: Endpoint = Endpoint::get("ping", "/pong");
@@ -713,9 +712,9 @@ impl Router {
     /// # Examples
     ///
     /// ```
-    /// use ruse::{Body, Endpoint, Responses, Router, StatusCode, response};
+    /// use ruse::{Body, Endpoint, Responses, Router, StatusCode, response, Input};
     ///
-    /// const HELLO: Endpoint<(), response::Ok<String>> = Endpoint::get("hello", "/hello");
+    /// const HELLO: Endpoint<Input, response::Ok<String>> = Endpoint::get("hello", "/hello");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
@@ -1382,9 +1381,8 @@ impl RouteTable {
                 node.static_mask = mask;
             }
         }
-        static_paths.sort_unstable_by(|a, b| {
-            a.0.cmp(&b.0).then_with(|| a.1.endpoint.cmp(&b.1.endpoint))
-        });
+        static_paths
+            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.endpoint.cmp(&b.1.endpoint)));
         Self {
             nodes,
             static_paths,
@@ -1406,7 +1404,10 @@ impl RouteTable {
             .static_paths
             .partition_point(|(candidate, _)| candidate.as_ref() < path);
         let entries = self.static_paths.get(start..)?;
-        if entries.first().is_none_or(|(candidate, _)| candidate.as_ref() != path) {
+        if entries
+            .first()
+            .is_none_or(|(candidate, _)| candidate.as_ref() != path)
+        {
             return None;
         }
         if method == Method::Head {

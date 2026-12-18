@@ -2,7 +2,7 @@
 
 use http::StatusCode;
 use ruse::{
-    Endpoint, Errors, Json, Path, ReplyOf, RequestOf, Responses, Router, client::ClientError,
+    Endpoint, Errors, Input, Json, ReplyOf, RequestOf, Responses, Router, client::ClientError,
     response,
 };
 use serde::{Deserialize, Serialize};
@@ -24,10 +24,10 @@ struct NotFoundBody {
     message: String,
 }
 
-type GetUserApi = Endpoint<Path<UserPath>, response::Ok<User>, response::NotFound<NotFoundBody>>;
+type GetUserApi = Endpoint<Input<UserPath>, response::Ok<User>, response::NotFound<NotFoundBody>>;
 const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id");
 
-type CreateUserApi = Endpoint<Json<User>, response::Created<User>>;
+type CreateUserApi = Endpoint<Input<(), (), (), Json<User>>, response::Created<User>>;
 const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users");
 
 async fn get_user(req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {

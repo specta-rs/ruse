@@ -133,16 +133,16 @@ mod tests {
     };
 
     use futures_util::future::join;
-    use ruse::{Endpoint, Request, Responses, Router, ValidationErrorKind};
+    use ruse::{Endpoint, Input, Request, Responses, Router, ValidationErrorKind};
 
     use super::{Build, once};
 
-    async fn ok(_request: Request<()>) -> ruse::Result<Responses<()>> {
+    async fn ok(_request: Request<Input>) -> ruse::Result<Responses<()>> {
         Ok(Responses::empty())
     }
 
     fn ping(id: &'static str, path: &'static str) -> ruse::ErasedEndpoint {
-        Endpoint::<()>::get(id, path).handle(ok)
+        Endpoint::<Input>::get(id, path).handle(ok)
     }
 
     /// Polls a future to completion on the current thread.

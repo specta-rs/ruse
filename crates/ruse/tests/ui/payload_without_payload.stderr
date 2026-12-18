@@ -5,7 +5,7 @@ error[E0277]: this endpoint has no payload to annotate
    |                                        ^^^^^^^ the endpoint's payload is `NoPayload`
    |
    = help: the trait `ruse::DeclaredPayload` is not implemented for `NoPayload`
-   = note: declare the payload in the endpoint's input, for example `Endpoint<Json<CreateUser>, ..>`
+   = note: declare the payload in the endpoint's input, for example `Endpoint<Input<(), (), (), Json<CreateUser>>, ..>`
 help: the trait `ruse::DeclaredPayload` is implemented for `Raw<P>`
   --> src/input.rs
    |

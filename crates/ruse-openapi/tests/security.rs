@@ -2,8 +2,8 @@
 
 use http::Response as HttpResponse;
 use ruse::{
-    Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses, Router,
-    With,
+    Body, Endpoint, Errors, Group, GroupDef, Input, LayerRequest, Middleware, Next, Responses,
+    Router, With,
     errors::{Forbidden, Unauthorized},
     response,
     security::{ApiKey, ApiKeyIn, ApiKeyName, Basic, Bearer, CredentialOf, Name, SecurityLayer},
@@ -88,9 +88,9 @@ impl GroupDef for Users {
     type Middleware = (UserAuth,);
 }
 
-type MeApi = Endpoint<(), response::Ok<String>, (), Users>;
-type PurgeApi = Endpoint<(), response::NoContent, (), With<Users, (AdminAuth,)>>;
-type ClashApi = Endpoint<(), response::NoContent, (), With<(), (Clash,)>>;
+type MeApi = Endpoint<Input, response::Ok<String>, (), Users>;
+type PurgeApi = Endpoint<Input, response::NoContent, (), With<Users, (AdminAuth,)>>;
+type ClashApi = Endpoint<Input, response::NoContent, (), With<(), (Clash,)>>;
 
 fn router() -> Router {
     Router::new()
@@ -105,7 +105,10 @@ fn router() -> Router {
                         .handle_with((AdminLayer,), |_| async { Ok(Responses::new(())) }),
                 ),
         )
-        .with(Endpoint::<()>::get("health", "/health").handle(|_| async { Ok(Responses::empty()) }))
+        .with(
+            Endpoint::<Input>::get("health", "/health")
+                .handle(|_| async { Ok(Responses::empty()) }),
+        )
 }
 
 fn spec(router: &Router) -> Value {
@@ -251,7 +254,7 @@ impl SecurityLayer for OidcLayer {
 fn oauth2_and_openid_schemes_and_scopes_are_documented() {
     let router = Router::new()
         .with(
-            Endpoint::<(), response::Ok<String>, (), With<(), (ReadScope,)>>::get(
+            Endpoint::<Input, response::Ok<String>, (), With<(), (ReadScope,)>>::get(
                 "deployments",
                 "/deployments",
             )
@@ -260,10 +263,12 @@ fn oauth2_and_openid_schemes_and_scopes_are_documented() {
             }),
         )
         .with(
-            Endpoint::<(), response::Ok<String>, (), With<(), (OidcAuth,)>>::get("oidc", "/oidc")
-                .handle_with((OidcLayer,), |_| async {
-                    Ok(Responses::new(String::new()))
-                }),
+            Endpoint::<Input, response::Ok<String>, (), With<(), (OidcAuth,)>>::get(
+                "oidc", "/oidc",
+            )
+            .handle_with((OidcLayer,), |_| async {
+                Ok(Responses::new(String::new()))
+            }),
         );
     let spec = spec(&router);
     assert_eq!(

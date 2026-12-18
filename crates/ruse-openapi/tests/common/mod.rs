@@ -8,8 +8,8 @@ use std::sync::{
 };
 
 use ruse::{
-    Declared, Endpoint, Errors, Group, Headers, HttpStatus, Json, Path, Payload, Query, ReplyOf,
-    Request, Response, Responses, Result, Router, Schema, StatusCode, WithHeaders, response,
+    Declared, Endpoint, Errors, Group, HttpStatus, Input, Json, Payload, ReplyOf, Request,
+    Response, Responses, Result, Router, Schema, StatusCode, WithHeaders, response,
 };
 use ruse_openapi::{ExternalDocs, License, OpenAPI, Server};
 use serde::{Deserialize, Serialize};
@@ -80,7 +80,7 @@ impl HttpStatus for ValidationError {
 #[derive(Serialize, Type)]
 pub struct Unauthorized;
 
-pub type GetUserIn = (Path<UserPath>, Headers<CommonHeaders>);
+pub type GetUserIn = Input<UserPath, (), CommonHeaders>;
 
 pub type GetUserApi = Endpoint<GetUserIn, (response::Ok<User>,), (response::Of<UserNotFound>,)>;
 
@@ -89,14 +89,14 @@ pub const GET_USER: GetUserApi = Endpoint::get("getUser", "/users/:id")
     .annotate(OpenAPI::Summary("Fetch a user by id"))
     .annotate(OpenAPI::Tags(&["users"]));
 
-pub type ListUsersIn = Query<ListUsersQuery>;
+pub type ListUsersIn = Input<(), ListUsersQuery>;
 
 pub const LIST_USERS: Endpoint<ListUsersIn, (response::Ok<UserPage>,)> =
     Endpoint::get("listUsers", "/users")
         .annotate(OpenAPI::Tags(&["users"]))
         .annotate(OpenAPI::Deprecated(false));
 
-pub type CreateUserIn = Json<CreateUser>;
+pub type CreateUserIn = Input<(), (), (), Json<CreateUser>>;
 
 pub type CreateUserApi = Endpoint<
     CreateUserIn,
@@ -118,7 +118,7 @@ pub const CREATE_USER: CreateUserApi = Endpoint::post("createUser", "/users")
     ))
     .annotate(OpenAPI::Tags(&["users"]));
 
-pub const DELETE_USER: Endpoint<Path<UserPath>> =
+pub const DELETE_USER: Endpoint<Input<UserPath>> =
     Endpoint::delete("deleteUser", "/users/:id").annotate(OpenAPI::Exclude(true));
 
 pub async fn get_user(req: Request<GetUserIn>) -> ReplyOf<GetUserApi> {
@@ -149,7 +149,7 @@ pub async fn list_users(req: Request<ListUsersIn>) -> Result<Responses<(response
     }))
 }
 
-pub async fn delete_user(_req: Request<Path<UserPath>>) -> Result<Responses<()>> {
+pub async fn delete_user(_req: Request<Input<UserPath>>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -217,7 +217,7 @@ pub const EXTERNAL_DOCS: ExternalDocs = ExternalDocs {
 /// The additional schemas the annotated router declares.
 pub const ADDITIONAL_SCHEMAS: &[Schema] = &[Schema::of::<AuditEvent>()];
 
-async fn audit_events(_request: Request<()>) -> Result<Responses<()>> {
+async fn audit_events(_request: Request<Input>) -> Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
@@ -242,7 +242,7 @@ pub fn annotated_router() -> Router {
         .annotate(OpenAPI::ExternalDocs(&EXTERNAL_DOCS))
         .annotate(OpenAPI::Override(r#"{"x-group": true}"#))
         .with(
-            Endpoint::<(), (), (), Audit>::get("events", "/events")
+            Endpoint::<Input, (), (), Audit>::get("events", "/events")
                 .annotate(OpenAPI::Summary("Audit events"))
                 .annotate(OpenAPI::Override(r#"{"x-operation": true}"#))
                 .annotate(OpenAPI::Transform(mark_audit))

@@ -1,8 +1,8 @@
 //! The predefined errors and `on_decode_error` in the generated document.
 
 use ruse::{
-    DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Json, ReplyOf, Request, RequestOf,
-    Response, Responses, Router, StatusCode, response,
+    DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Input, Json, ReplyOf, Request,
+    RequestOf, Response, Responses, Router, StatusCode, response,
 };
 use ruse_openapi::{Error, Info, OpenAPI, generate};
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ struct Item {
     id: u32,
 }
 
-type NoContentApi = Endpoint<(), (), response::Of<ruse::errors::NotFound>>;
+type NoContentApi = Endpoint<Input, (), response::Of<ruse::errors::NotFound>>;
 
 async fn no_content(_req: RequestOf<NoContentApi>) -> ReplyOf<NoContentApi> {
     Err(Errors::new(ruse::errors::NotFound))
@@ -42,7 +42,7 @@ fn a_bodyless_error_has_no_content() {
     );
 }
 
-type ConflictApi = Endpoint<(), (), response::Of<ruse::errors::Conflict>>;
+type ConflictApi = Endpoint<Input, (), response::Of<ruse::errors::Conflict>>;
 
 async fn conflict(_req: RequestOf<ConflictApi>) -> ReplyOf<ConflictApi> {
     Err(Errors::new(ruse::errors::Conflict))
@@ -87,7 +87,11 @@ struct CreateItem {
 
 // The replacement is one of the endpoint's errors, so it is documented and
 // typed like any other.
-type CreateApi = Endpoint<Json<CreateItem>, response::Ok<Item>, response::Of<ValidationError>>;
+type CreateApi = Endpoint<
+    Input<(), (), (), Json<CreateItem>>,
+    response::Ok<Item>,
+    response::Of<ValidationError>,
+>;
 
 async fn create(req: RequestOf<CreateApi>) -> ReplyOf<CreateApi> {
     Ok(Responses::new(Item {
@@ -157,14 +161,14 @@ struct PingQuery {
     verbose: bool,
 }
 
-async fn ping(_req: Request<ruse::Query<PingQuery>>) -> ruse::Result<Responses<()>> {
+async fn ping(_req: Request<Input<(), PingQuery>>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 #[test]
 fn an_unreplaced_operation_keeps_the_decode_error() {
     let router = Router::new()
-        .with(Endpoint::<ruse::Query<PingQuery>>::get("ping", "/ping").handle(ping))
+        .with(Endpoint::<Input<(), PingQuery>>::get("ping", "/ping").handle(ping))
         .with(
             CreateApi::post("createItem", "/items")
                 .on_decode_error::<ValidationError>()
@@ -188,7 +192,7 @@ struct OtherUnprocessable {
 
 #[test]
 fn a_status_collision_fails_generation() {
-    type CollisionApi = Endpoint<(), (), (response::UnprocessableEntity<OtherUnprocessable>,)>;
+    type CollisionApi = Endpoint<Input, (), (response::UnprocessableEntity<OtherUnprocessable>,)>;
 
     async fn collision(_req: RequestOf<CollisionApi>) -> ReplyOf<CollisionApi> {
         Err(Errors::new(OtherUnprocessable {
@@ -211,7 +215,7 @@ fn a_status_collision_fails_generation() {
 
 #[test]
 fn a_declared_replacement_is_not_duplicated() {
-    type SameApi = Endpoint<(), (), (response::Of<ValidationError>,)>;
+    type SameApi = Endpoint<Input, (), (response::Of<ValidationError>,)>;
 
     async fn same(_req: RequestOf<SameApi>) -> ReplyOf<SameApi> {
         Err(Errors::new(ValidationError {
@@ -263,10 +267,15 @@ struct BodylessPayload {
     name: String,
 }
 
-type JsonApi =
-    Endpoint<Json<BodylessPayload>, (response::Ok<String>,), (response::Of<NoContentError>,)>;
+type JsonApi = Endpoint<
+    Input<(), (), (), Json<BodylessPayload>>,
+    (response::Ok<String>,),
+    (response::Of<NoContentError>,),
+>;
 
-async fn json_handler(_request: Request<Json<BodylessPayload>>) -> ReplyOf<JsonApi> {
+async fn json_handler(
+    _request: Request<Input<(), (), (), Json<BodylessPayload>>>,
+) -> ReplyOf<JsonApi> {
     Ok(Responses::new(String::new()))
 }
 
@@ -314,7 +323,7 @@ struct Health {
     status: String,
 }
 
-type HealthApi = Endpoint<(), response::Ok<Health>>;
+type HealthApi = Endpoint<Input, response::Ok<Health>>;
 
 async fn health(_req: RequestOf<HealthApi>) -> ReplyOf<HealthApi> {
     Ok(Responses::new(Health {
@@ -347,7 +356,7 @@ struct Upload {
     name: String,
 }
 
-type RawApi = Endpoint<ruse::Raw<Json<Upload>>, response::Ok<Health>>;
+type RawApi = Endpoint<Input<(), (), (), ruse::Raw<Json<Upload>>>, response::Ok<Health>>;
 
 async fn raw(request: RequestOf<RawApi>) -> ReplyOf<RawApi> {
     let _body = request.payload.collect().await.unwrap();
@@ -399,32 +408,34 @@ struct ThingBody {
     name: String,
 }
 
-async fn by_path(_req: Request<ruse::Path<ThingPath>>) -> ruse::Result<Responses<()>> {
+async fn by_path(_req: Request<Input<ThingPath>>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn by_query(_req: Request<ruse::Query<ThingQuery>>) -> ruse::Result<Responses<()>> {
+async fn by_query(_req: Request<Input<(), ThingQuery>>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn by_headers(_req: Request<ruse::Headers<ThingHeaders>>) -> ruse::Result<Responses<()>> {
+async fn by_headers(_req: Request<Input<(), (), ThingHeaders>>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
-async fn by_body(_req: Request<Json<ThingBody>>) -> ruse::Result<Responses<()>> {
+async fn by_body(_req: Request<Input<(), (), (), Json<ThingBody>>>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
 }
 
 #[test]
 fn a_decodable_input_keeps_the_decode_error() {
     let router = Router::new()
-        .with(Endpoint::<ruse::Path<ThingPath>>::get("byPath", "/path/:id").handle(by_path))
-        .with(Endpoint::<ruse::Query<ThingQuery>>::get("byQuery", "/query").handle(by_query))
+        .with(Endpoint::<Input<ThingPath>>::get("byPath", "/path/:id").handle(by_path))
+        .with(Endpoint::<Input<(), ThingQuery>>::get("byQuery", "/query").handle(by_query))
         .with(
-            Endpoint::<ruse::Headers<ThingHeaders>>::get("byHeaders", "/headers")
+            Endpoint::<Input<(), (), ThingHeaders>>::get("byHeaders", "/headers")
                 .handle(by_headers),
         )
-        .with(Endpoint::<Json<ThingBody>>::post("byBody", "/body").handle(by_body));
+        .with(
+            Endpoint::<Input<(), (), (), Json<ThingBody>>>::post("byBody", "/body").handle(by_body),
+        );
     let spec = spec(&router);
 
     for (path, method) in [
@@ -448,7 +459,7 @@ struct Problem {
     message: String,
 }
 
-type DeclaredApi = Endpoint<(), response::Ok<Health>, (response::BadRequest<Problem>,)>;
+type DeclaredApi = Endpoint<Input, response::Ok<Health>, (response::BadRequest<Problem>,)>;
 
 async fn declared(_req: RequestOf<DeclaredApi>) -> ReplyOf<DeclaredApi> {
     Err(Errors::new(Problem {

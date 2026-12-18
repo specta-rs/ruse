@@ -98,7 +98,7 @@ enum ResourceContent {
 ///
 /// ```
 /// use http::{Request, StatusCode};
-/// use ruse::{Body, Router};
+/// use ruse::{Body, Router, Input};
 /// use ruse_static::{EmbeddedFile, StaticAssets};
 ///
 /// static FILES: &[EmbeddedFile] = &[
@@ -151,7 +151,7 @@ impl StaticAssets {
     ///
     /// ```
     /// use http::{Request, StatusCode};
-    /// use ruse::{Body, Router};
+    /// use ruse::{Body, Router, Input};
     /// use ruse_static::StaticAssets;
     ///
     /// # #[tokio::main(flavor = "current_thread")]
@@ -189,7 +189,7 @@ impl StaticAssets {
     ///
     /// ```
     /// use http::{Request, StatusCode};
-    /// use ruse::{Body, Router};
+    /// use ruse::{Body, Router, Input};
     /// use ruse_static::{EmbeddedFile, StaticAssets};
     ///
     /// static FILES: &[EmbeddedFile] = &[
@@ -231,7 +231,7 @@ impl StaticAssets {
     ///
     /// ```
     /// use http::{Request, StatusCode};
-    /// use ruse::{Body, Router};
+    /// use ruse::{Body, Router, Input};
     /// use ruse_static::{EmbeddedFile, StaticAssets};
     ///
     /// static FILES: &[EmbeddedFile] = &[
@@ -263,7 +263,7 @@ impl StaticAssets {
     ///
     /// ```
     /// use http::{Request, StatusCode};
-    /// use ruse::{Body, Router};
+    /// use ruse::{Body, Router, Input};
     /// use ruse_static::{EmbeddedFile, StaticAssets};
     ///
     /// static FILES: &[EmbeddedFile] = &[EmbeddedFile { path: "index.html", bytes: b"home" }];
@@ -300,7 +300,7 @@ impl StaticAssets {
     ///
     /// ```
     /// use http::{Request, StatusCode};
-    /// use ruse::{Body, Router};
+    /// use ruse::{Body, Router, Input};
     /// use ruse_static::{EmbeddedFile, StaticAssets};
     ///
     /// static FILES: &[EmbeddedFile] = &[EmbeddedFile { path: "index.html", bytes: b"app" }];
@@ -335,7 +335,7 @@ impl StaticAssets {
     ///
     /// ```
     /// use http::Request;
-    /// use ruse::{Body, Router};
+    /// use ruse::{Body, Router, Input};
     /// use ruse_static::{EmbeddedFile, StaticAssets};
     ///
     /// static WEB: &[EmbeddedFile] = &[EmbeddedFile { path: "index.html", bytes: b"web" }];
@@ -374,10 +374,10 @@ impl StaticAssets {
     ///
     /// ```
     /// use http::{Request, StatusCode};
-    /// use ruse::{Body, Endpoint, Responses, Router, response};
+    /// use ruse::{Body, Endpoint, Responses, Router, response, Input};
     /// use ruse_static::{EmbeddedFile, StaticAssets};
     ///
-    /// const HEALTH: Endpoint<(), response::Ok<String>> = Endpoint::get("health", "/api/health");
+    /// const HEALTH: Endpoint<Input, response::Ok<String>> = Endpoint::get("health", "/api/health");
     ///
     /// static FILES: &[EmbeddedFile] = &[EmbeddedFile { path: "index.html", bytes: b"app" }];
     ///

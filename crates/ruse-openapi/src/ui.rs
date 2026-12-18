@@ -1,6 +1,6 @@
 //! Plumbing shared by the documentation UI modules.
 
-use ruse::{Endpoint, ErasedEndpoint, Headers, Response, Responses, WithHeaders, response};
+use ruse::{Endpoint, ErasedEndpoint, Input, Response, Responses, WithHeaders, response};
 use specta::{Type, Types, datatype::DataType};
 
 use ruse_static::conditional::{self, ConditionalHeaders, EntityHeaders};
@@ -42,11 +42,11 @@ impl From<Asset> for ruse::bytes::Bytes {
     all(feature = "scalar-bundled", not(feature = "scalar-cdn")),
     all(feature = "swagger-bundled", not(feature = "swagger-cdn")),
 ))]
-type AssetApi = Endpoint<(), response::Ok<ruse::Bytes<Asset>>>;
+type AssetApi = Endpoint<Input, response::Ok<ruse::Bytes<Asset>>>;
 
 /// An endpoint serving one revalidatable HTML page.
 type PageApi = Endpoint<
-    Headers<ConditionalHeaders>,
+    Input<(), (), ConditionalHeaders>,
     (
         response::Ok<ruse::Bytes<Asset>, EntityHeaders>,
         response::NotModified<(), EntityHeaders>,
