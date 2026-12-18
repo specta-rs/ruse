@@ -163,8 +163,12 @@ where
 /// its first request before closing.
 ///
 /// Upgraded `WebSocket` handlers and long-lived streaming responses are
-/// waited for too, so bound the drain with a timeout around `shutdown` (or
-/// around this future) when clients may keep them open indefinitely.
+/// waited for too. Use [`serve_with_graceful_shutdown_options`] with
+/// [`DrainOptions::connection_timeout`] and [`UpgradeDrain::Timeout`] /
+/// [`UpgradeDrain::Immediate`] to bound them. A timeout around the `shutdown`
+/// future only delays when shutdown starts; it does not bound draining.
+/// Timing out or cancelling the returned server future does close remaining
+/// connections.
 ///
 /// ```no_run
 /// # use ruse::Router;
@@ -214,13 +218,26 @@ pub enum UpgradeDrain {
 }
 
 /// Options for [`serve_with_graceful_shutdown_options`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DrainOptions {
     /// How to handle upgraded connections such as `WebSocket`s.
     pub upgrades: UpgradeDrain,
     /// If set, close non-upgraded connections that have not finished this
     /// long after shutdown begins.
     pub connection_timeout: Option<std::time::Duration>,
+    /// How long a draining upgraded handler has to close and finish before its
+    /// task is cancelled.
+    pub upgrade_close_grace: std::time::Duration,
+}
+
+impl Default for DrainOptions {
+    fn default() -> Self {
+        Self {
+            upgrades: UpgradeDrain::default(),
+            connection_timeout: None,
+            upgrade_close_grace: std::time::Duration::from_millis(250),
+        }
+    }
 }
 
 impl DrainOptions {
@@ -240,6 +257,14 @@ impl DrainOptions {
     #[must_use]
     pub fn connection_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.connection_timeout = Some(timeout);
+        self
+    }
+
+    /// Sets how long a draining upgraded handler may run after its close
+    /// signal before it is cancelled.
+    #[must_use]
+    pub fn upgrade_close_grace(mut self, grace: std::time::Duration) -> Self {
+        self.upgrade_close_grace = grace;
         self
     }
 }
@@ -306,7 +331,7 @@ where
     let router = Arc::new(router);
     let (drain_tx, drain_rx) = watch::channel(false);
     let (hard_drain_tx, hard_drain_rx) = watch::channel(false);
-    let tasks = Tasks::new();
+    let tasks = Tasks::new(options.upgrade_close_grace);
     let mut shards = ShardPool::new(drain_rx, hard_drain_rx, Some(Arc::clone(&tasks)));
     let _cancel_guard = GracefulCancelGuard {
         hard_drain_tx: hard_drain_tx.clone(),
@@ -585,10 +610,11 @@ pub(crate) struct Tasks {
     count: watch::Sender<usize>,
     upgraded_close: watch::Sender<bool>,
     close_signal: Arc<UpgradeClose>,
+    close_grace: std::time::Duration,
 }
 
 impl Tasks {
-    pub(crate) fn new() -> Arc<Self> {
+    pub(crate) fn new(close_grace: std::time::Duration) -> Arc<Self> {
         let (count, _) = watch::channel(0);
         let (upgraded_close, _) = watch::channel(false);
         Arc::new(Self {
@@ -598,7 +624,13 @@ impl Tasks {
                 closed: AtomicBool::new(false),
                 notify: Arc::new(Notify::new()),
             }),
+            close_grace,
         })
+    }
+
+    #[cfg(feature = "websocket")]
+    pub(crate) fn close_grace(&self) -> std::time::Duration {
+        self.close_grace
     }
 
     #[cfg(feature = "websocket")]

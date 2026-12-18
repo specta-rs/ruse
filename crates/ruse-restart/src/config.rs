@@ -30,6 +30,7 @@ pub struct Config {
     pub(crate) drain_timeout: Duration,
     pub(crate) handoff_delay: Duration,
     pub(crate) websocket_drain: Option<WebSocketDrain>,
+    pub(crate) websocket_close_grace: Option<Duration>,
 }
 
 impl Default for Config {
@@ -53,6 +54,7 @@ impl Config {
             drain_timeout: DEFAULT_DRAIN_TIMEOUT,
             handoff_delay: DEFAULT_HANDOFF_DELAY,
             websocket_drain: None,
+            websocket_close_grace: None,
         }
     }
 
@@ -61,10 +63,9 @@ impl Config {
     ///
     /// Old and new builds must use the same directory. Override it when the
     /// default temporary directory is not shared or is too long for a Unix
-    /// socket path. The directory must be private to the current user: on Unix
+    /// socket path. The directory is restricted to the current user: on Unix
     /// permissions are enforced (0700 for the directory, 0600 for files) and
-    /// on Windows the default is under `LOCALAPPDATA`, so a custom path must
-    /// have an owner-only ACL.
+    /// on Windows the directory receives a protected owner-only DACL.
     #[must_use]
     pub fn state_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.state_dir = Some(path.into());
@@ -103,6 +104,16 @@ impl Config {
     #[must_use]
     pub fn websocket_drain(mut self, drain: WebSocketDrain) -> Self {
         self.websocket_drain = Some(drain);
+        self
+    }
+
+    /// Sets how long a draining WebSocket handler may take to flush a close
+    /// frame and finish after its drain timeout before it is cancelled.
+    ///
+    /// Defaults to 250 milliseconds.
+    #[must_use]
+    pub fn websocket_close_grace(mut self, grace: Duration) -> Self {
+        self.websocket_close_grace = Some(grace);
         self
     }
 

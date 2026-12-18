@@ -277,6 +277,32 @@ mod imp {
                 })
     }
 
+    pub(crate) fn probe_control(endpoint: &ControlEndpoint) -> bool {
+        let ControlEndpoint::Unix { path } = endpoint;
+        match std::os::unix::net::UnixStream::connect(path) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                ) =>
+            {
+                false
+            }
+            Ok(_) | Err(_) => true,
+        }
+    }
+
+    pub(crate) fn try_clone_stream(stream: &StdControlStream) -> io::Result<StdControlStream> {
+        stream.try_clone()
+    }
+
+    pub(crate) fn shutdown_stream(stream: &StdControlStream) {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    }
+
     pub(crate) fn bind_public_listener(address: SocketAddr) -> io::Result<TcpListener> {
         let socket = Socket::new(
             Domain::for_address(address),
@@ -396,16 +422,28 @@ mod imp {
     use socket2::{Domain, Protocol, Socket, Type};
     use tokio::net::TcpListener as TokioTcpListener;
     use windows_sys::Win32::{
-        Foundation::HANDLE,
+        Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree},
         Networking::WinSock::{
             INVALID_SOCKET, SO_EXCLUSIVEADDRUSE, SOCKET, SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT,
             WSA_FLAG_OVERLAPPED, WSADuplicateSocketW, WSAPROTOCOL_INFOW, WSASocketW, setsockopt,
+        },
+        Security::Authorization::{
+            EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
+            SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
+        },
+        Security::{
+            ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+            DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, GetLengthSid,
+            GetTokenInformation, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+            PROTECTED_DACL_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY,
+            TOKEN_USER, TokenUser,
         },
         Storage::FileSystem::{
             LOCKFILE_EXCLUSIVE_LOCK, LockFileEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
             MoveFileExW, UnlockFileEx,
         },
         System::IO::OVERLAPPED,
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
     };
 
     use super::CONNECT_TIMEOUT;
@@ -576,6 +614,23 @@ mod imp {
         address.ip().is_loopback() && address.port() != 0
     }
 
+    pub(crate) fn probe_control(endpoint: &ControlEndpoint) -> bool {
+        let ControlEndpoint::Tcp { address } = endpoint;
+        match std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT) {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => true,
+            Err(_) => false,
+        }
+    }
+
+    pub(crate) fn try_clone_stream(stream: &StdControlStream) -> io::Result<StdControlStream> {
+        stream.try_clone()
+    }
+
+    pub(crate) fn shutdown_stream(stream: &StdControlStream) {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    }
+
     pub(crate) fn bind_public_listener(address: SocketAddr) -> io::Result<TcpListener> {
         let socket = Socket::new(
             Domain::for_address(address),
@@ -666,6 +721,189 @@ mod imp {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain(Some(0)).collect()
+    }
+
+    fn current_user_sid() -> io::Result<Vec<u8>> {
+        let mut token: HANDLE = ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut needed = 0u32;
+        unsafe {
+            GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
+        }
+        if needed == 0 {
+            unsafe {
+                CloseHandle(token);
+            }
+            return Err(io::Error::last_os_error());
+        }
+        let mut buffer = vec![0u8; needed as usize];
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            )
+        };
+        unsafe {
+            CloseHandle(token);
+        }
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let user = unsafe { &*(buffer.as_ptr().cast::<TOKEN_USER>()) };
+        let sid = user.User.Sid;
+        let length = unsafe { GetLengthSid(sid) } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), length) }.to_vec())
+    }
+
+    fn is_reparse_point(path: &Path) -> bool {
+        use std::os::windows::fs::MetadataExt as _;
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        std::fs::symlink_metadata(path)
+            .map(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+            .unwrap_or(true)
+    }
+
+    pub(crate) fn secure_private_path(path: &Path) -> io::Result<()> {
+        if is_reparse_point(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "state path must not be a symlink or reparse point",
+            ));
+        }
+        let sid = current_user_sid()?;
+        let mut access: EXPLICIT_ACCESS_W = unsafe { zeroed() };
+        access.grfAccessPermissions = 0x001F_01FF;
+        access.grfAccessMode = SET_ACCESS;
+        access.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+        access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        access.Trustee.TrusteeType = TRUSTEE_IS_USER;
+        access.Trustee.ptstrName = sid.as_ptr().cast_mut().cast();
+        let mut acl: *mut ACL = ptr::null_mut();
+        let error = unsafe { SetEntriesInAclW(1, &access, ptr::null(), &mut acl) };
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        let path = wide(path);
+        let error = unsafe {
+            SetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                acl,
+                ptr::null(),
+            )
+        };
+        if !acl.is_null() {
+            unsafe {
+                LocalFree(acl.cast::<std::ffi::c_void>() as HLOCAL);
+            }
+        }
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_private_path(path: &Path) -> io::Result<()> {
+        if is_reparse_point(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "state path must not be a symlink or reparse point",
+            ));
+        }
+        let user_sid = current_user_sid()?;
+        let wide_path = wide(path);
+        let mut owner: *mut std::ffi::c_void = ptr::null_mut();
+        let mut dacl: *mut ACL = ptr::null_mut();
+        let mut descriptor: *mut std::ffi::c_void = ptr::null_mut();
+        let info: OBJECT_SECURITY_INFORMATION =
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let error = unsafe {
+            GetNamedSecurityInfoW(
+                wide_path.as_ptr(),
+                SE_FILE_OBJECT,
+                info,
+                &mut owner,
+                ptr::null_mut(),
+                &mut dacl,
+                ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        let result = (|| {
+            if owner.is_null()
+                || unsafe { EqualSid(owner, user_sid.as_ptr().cast_mut().cast()) } == 0
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "state path is owned by another user",
+                ));
+            }
+            if dacl.is_null() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "state path has no DACL",
+                ));
+            }
+            let mut size: ACL_SIZE_INFORMATION = unsafe { zeroed() };
+            if unsafe {
+                GetAclInformation(
+                    dacl,
+                    (&mut size as *mut ACL_SIZE_INFORMATION).cast(),
+                    size_of::<ACL_SIZE_INFORMATION>() as u32,
+                    AclSizeInformation,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            for index in 0..size.AceCount {
+                let mut ace: *mut std::ffi::c_void = ptr::null_mut();
+                if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let header = unsafe { &*(ace.cast::<ACE_HEADER>()) };
+                // ACCESS_ALLOWED_ACE_TYPE is 0.
+                if header.AceType != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "state path DACL has an unexpected entry",
+                    ));
+                }
+                let allowed = unsafe { &*(ace.cast::<ACCESS_ALLOWED_ACE>()) };
+                let sid = (&allowed.SidStart as *const u32).cast_mut().cast();
+                if unsafe { EqualSid(sid, user_sid.as_ptr().cast_mut().cast()) } == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "state path grants access to another user",
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        if !descriptor.is_null() {
+            unsafe {
+                LocalFree(descriptor.cast::<std::ffi::c_void>() as HLOCAL);
+            }
+        }
+        result
     }
 }
 

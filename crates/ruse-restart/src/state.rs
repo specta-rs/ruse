@@ -20,33 +20,33 @@ pub(crate) enum ControlEndpoint {
     Tcp { address: SocketAddr },
 }
 
-/// The discovery file the active process leaves for a replacement.
+/// The discovery file describing the current (or offered) owner.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StateFile {
     pub(crate) protocol: u32,
     pub(crate) public: SocketAddr,
     pub(crate) control: ControlEndpoint,
     pub(crate) token: String,
+    /// Monotonic fencing generation. Every offer, claim, restore, or takeover
+    /// advances the epoch so stale handoffs cannot overwrite newer state.
+    pub(crate) epoch: u64,
+    /// True once the process named by this record has accepted ownership.
+    pub(crate) accepted: bool,
 }
 
-/// Removes the discovery file when its process stops, unless a newer process
-/// has already taken it over.
-#[derive(Debug)]
-pub(crate) struct StateGuard {
-    path: PathBuf,
-    token: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClaimResult {
+    Claimed,
+    AlreadyAccepted,
+    Aborted,
 }
 
-impl StateGuard {
-    pub(crate) fn new(path: PathBuf, token: String) -> Self {
-        Self { path, token }
-    }
-}
-
-impl Drop for StateGuard {
-    fn drop(&mut self) {
-        remove_if_token(&self.path, &self.token);
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OfferCheck {
+    NewAccepted,
+    RestoredOld,
+    OldStillOwner,
+    OtherOwner,
 }
 
 pub(crate) fn prepare_state_dir(state_dir: &Path) -> io::Result<()> {
@@ -76,7 +76,13 @@ pub(crate) fn prepare_state_dir(state_dir: &Path) -> io::Result<()> {
             fs::set_permissions(state_dir, fs::Permissions::from_mode(0o700))?;
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        fs::create_dir_all(state_dir)?;
+        platform::secure_private_path(state_dir)?;
+        platform::validate_private_path(state_dir)?;
+    }
+    #[cfg(not(any(unix, windows)))]
     fs::create_dir_all(state_dir)?;
     Ok(())
 }
@@ -135,12 +141,7 @@ pub(crate) fn hex_nibble(byte: u8) -> io::Result<u8> {
     }
 }
 
-pub(crate) fn write_state(path: &Path, state: &StateFile) -> io::Result<StateGuard> {
-    write_state_file(path, state)?;
-    Ok(StateGuard::new(path.to_path_buf(), state.token.clone()))
-}
-
-pub(crate) fn write_state_file(path: &Path, state: &StateFile) -> io::Result<()> {
+fn state_lock_path(path: &Path) -> io::Result<PathBuf> {
     let state_dir = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -148,7 +149,16 @@ pub(crate) fn write_state_file(path: &Path, state: &StateFile) -> io::Result<()>
         )
     })?;
     prepare_state_dir(state_dir)?;
-    let _lock = platform::lock_state_file(&state_dir.join(".lock"))?;
+    Ok(state_dir.join(".lock"))
+}
+
+fn write_state_at_locked(path: &Path, state: &StateFile) -> io::Result<()> {
+    let state_dir = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "state file path has no parent directory",
+        )
+    })?;
     let bytes = serde_json::to_vec(state).map_err(io::Error::other)?;
 
     let mut suffix = [0u8; 8];
@@ -176,6 +186,133 @@ pub(crate) fn write_state_file(path: &Path, state: &StateFile) -> io::Result<()>
         let _ = fs::remove_file(&temp);
     }
     write_result
+}
+
+/// Writes a fresh discovery file for a new active process.
+pub(crate) fn write_state(path: &Path, state: &StateFile) -> io::Result<()> {
+    let lock_path = state_lock_path(path)?;
+    let _lock = platform::lock_state_file(&lock_path)?;
+    write_state_at_locked(path, state)
+}
+
+/// Atomically replaces the old owner's state with an offered new owner.
+pub(crate) fn offer_state(
+    path: &Path,
+    expected_token: &str,
+    expected_epoch: u64,
+    offered: &StateFile,
+) -> io::Result<bool> {
+    let lock_path = state_lock_path(path)?;
+    let _lock = platform::lock_state_file(&lock_path)?;
+    let Some(current) = read_state_unlocked(path)? else {
+        return Ok(false);
+    };
+    if current.token != expected_token || current.epoch != expected_epoch || !current.accepted {
+        return Ok(false);
+    }
+    write_state_at_locked(path, offered)?;
+    Ok(true)
+}
+
+/// Claims an offered state for the new owner.
+pub(crate) fn claim_state(path: &Path, new_token: &str, new_epoch: u64) -> io::Result<ClaimResult> {
+    let lock_path = state_lock_path(path)?;
+    let _lock = platform::lock_state_file(&lock_path)?;
+    let Some(mut current) = read_state_unlocked(path)? else {
+        return Ok(ClaimResult::Aborted);
+    };
+    if current.token != new_token || current.epoch != new_epoch {
+        return Ok(ClaimResult::Aborted);
+    }
+    if current.accepted {
+        return Ok(ClaimResult::AlreadyAccepted);
+    }
+    current.accepted = true;
+    write_state_at_locked(path, &current)?;
+    Ok(ClaimResult::Claimed)
+}
+
+/// Takes over ownership when the previous owner is gone and its state is still
+/// recorded.
+pub(crate) fn takeover_if_old(
+    path: &Path,
+    old_token: &str,
+    old_epoch: u64,
+    new_state: &StateFile,
+) -> io::Result<bool> {
+    let lock_path = state_lock_path(path)?;
+    let _lock = platform::lock_state_file(&lock_path)?;
+    let Some(current) = read_state_unlocked(path)? else {
+        return Ok(false);
+    };
+    if current.token != old_token || current.epoch != old_epoch || !current.accepted {
+        return Ok(false);
+    }
+    write_state_at_locked(path, new_state)?;
+    Ok(true)
+}
+
+/// Resolves an offered handoff after the old process stops waiting for
+/// `Committed`: if the new owner accepted, the offer stands; otherwise the old
+/// process restores itself with a bumped epoch.
+pub(crate) fn finalize_offer(
+    path: &Path,
+    new_token: &str,
+    new_epoch: u64,
+    old_restored: &StateFile,
+) -> io::Result<OfferCheck> {
+    let lock_path = state_lock_path(path)?;
+    let _lock = platform::lock_state_file(&lock_path)?;
+    let Some(current) = read_state_unlocked(path)? else {
+        return Ok(OfferCheck::OtherOwner);
+    };
+    if current.token == new_token && current.epoch == new_epoch {
+        if current.accepted {
+            return Ok(OfferCheck::NewAccepted);
+        }
+        write_state_at_locked(path, old_restored)?;
+        return Ok(OfferCheck::RestoredOld);
+    }
+    if current.token == old_restored.token {
+        if current.epoch == old_restored.epoch {
+            return Ok(OfferCheck::RestoredOld);
+        }
+        return Ok(OfferCheck::OldStillOwner);
+    }
+    Ok(OfferCheck::OtherOwner)
+}
+
+pub(crate) fn commit_accepted(path: &Path, new_token: &str, new_epoch: u64) -> io::Result<bool> {
+    let lock_path = state_lock_path(path)?;
+    let _lock = platform::lock_state_file(&lock_path)?;
+    let Some(current) = read_state_unlocked(path)? else {
+        return Ok(false);
+    };
+    Ok(current.token == new_token && current.epoch == new_epoch && current.accepted)
+}
+
+/// Restores the old owner only if the offered new owner never accepted and
+/// appears to have died.
+pub(crate) fn restore_if_new_crashed(
+    path: &Path,
+    new_token: &str,
+    new_epoch: u64,
+    old_restored: &StateFile,
+) -> io::Result<bool> {
+    let lock_path = state_lock_path(path)?;
+    let _lock = platform::lock_state_file(&lock_path)?;
+    let Some(current) = read_state_unlocked(path)? else {
+        return Ok(false);
+    };
+    if current.token != new_token || current.epoch != new_epoch || !current.accepted {
+        return Ok(false);
+    }
+    write_state_at_locked(path, old_restored)?;
+    Ok(true)
+}
+
+pub(crate) fn read_state(path: &Path) -> io::Result<Option<StateFile>> {
+    read_state_unlocked(path)
 }
 
 fn read_state_unlocked(path: &Path) -> io::Result<Option<StateFile>> {
@@ -207,6 +344,12 @@ fn read_state_unlocked(path: &Path) -> io::Result<Option<StateFile>> {
             ));
         }
     }
+    #[cfg(windows)]
+    match fs::symlink_metadata(path) {
+        Ok(_) => platform::validate_private_path(path)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -217,18 +360,11 @@ fn read_state_unlocked(path: &Path) -> io::Result<Option<StateFile>> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-pub(crate) fn read_state(path: &Path) -> io::Result<Option<StateFile>> {
-    read_state_unlocked(path)
-}
-
-/// Removes the discovery file if it still belongs to `token`.
-///
-/// Returns true when the file was removed.
 pub(crate) fn remove_if_token(path: &Path, token: &str) -> bool {
-    let Some(state_dir) = path.parent() else {
+    let Ok(lock_path) = state_lock_path(path) else {
         return false;
     };
-    let Ok(_lock) = platform::lock_state_file(&state_dir.join(".lock")) else {
+    let Ok(_lock) = platform::lock_state_file(&lock_path) else {
         return false;
     };
     if let Ok(Some(state)) = read_state_unlocked(path)

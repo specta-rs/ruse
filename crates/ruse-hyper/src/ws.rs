@@ -10,7 +10,6 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::Duration,
 };
 
 use crate::serve::{Tasks, UpgradeClose};
@@ -76,17 +75,18 @@ pub(crate) fn finish(
                 .await;
         };
         let mut close = tasks.upgraded_close();
+        let grace = tasks.close_grace();
         tasks.spawn(async move {
             tokio::pin!(run);
             if *close.borrow() {
-                let _ = tokio::time::timeout(CLOSE_GRACE, &mut run).await;
+                let _ = tokio::time::timeout(grace, &mut run).await;
                 return;
             }
             tokio::select! {
                 () = &mut run => {}
                 changed = close.changed() => {
                     if changed.is_ok() && *close.borrow() {
-                        let _ = tokio::time::timeout(CLOSE_GRACE, &mut run).await;
+                        let _ = tokio::time::timeout(grace, &mut run).await;
                     } else {
                         run.await;
                     }
@@ -104,10 +104,6 @@ pub(crate) fn finish(
         });
     }
 }
-
-/// How long a draining WebSocket handler has to flush a close frame before it
-/// is dropped.
-const CLOSE_GRACE: Duration = Duration::from_millis(250);
 
 /// A `tokio-tungstenite` socket speaking Ruse's [`Message`]s.
 struct Transport {
@@ -127,9 +123,27 @@ impl Transport {
         }
     }
 
+    fn register_close_wait(&mut self, close: &Arc<UpgradeClose>, cx: &mut Context<'_>) {
+        if self.close_wait.is_none() {
+            let mut wait = close.notified();
+            let _ = wait.as_mut().poll(cx);
+            self.close_wait = Some(wait);
+        } else if let Some(wait) = &mut self.close_wait {
+            let _ = wait.as_mut().poll(cx);
+        }
+    }
+
     fn poll_closing(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Message, SocketError>>> {
         match Pin::new(&mut self.inner).poll_close(cx) {
             Poll::Ready(_) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn poll_drain_closed(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), SocketError>> {
+        self.closing = true;
+        match Pin::new(&mut self.inner).poll_close(cx) {
+            Poll::Ready(_) => Poll::Ready(Err(SocketError::new("websocket is draining"))),
             Poll::Pending => Poll::Pending,
         }
     }
@@ -181,13 +195,7 @@ impl Stream for Transport {
                 this.closing = true;
                 return this.poll_closing(cx);
             }
-            if this.close_wait.is_none() {
-                let mut wait = close.notified();
-                let _ = wait.as_mut().poll(cx);
-                this.close_wait = Some(wait);
-            } else if let Some(wait) = &mut this.close_wait {
-                let _ = wait.as_mut().poll(cx);
-            }
+            this.register_close_wait(&close, cx);
             if close.is_closed() {
                 this.closing = true;
                 return this.poll_closing(cx);
@@ -210,21 +218,40 @@ impl Sink<Message> for Transport {
     type Error = SocketError;
 
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), SocketError>> {
-        Pin::new(&mut self.get_mut().inner)
-            .poll_ready(cx)
-            .map_err(error)
+        let this = self.get_mut();
+        if let Some(close) = this.close.clone() {
+            this.register_close_wait(&close, cx);
+            if this.closing || close.is_closed() {
+                return this.poll_drain_closed(cx);
+            }
+        }
+        Pin::new(&mut this.inner).poll_ready(cx).map_err(error)
     }
 
     fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), SocketError> {
-        Pin::new(&mut self.get_mut().inner)
+        let this = self.get_mut();
+        if this.closing || this.close.as_ref().is_some_and(|close| close.is_closed()) {
+            return Err(SocketError::new("websocket is draining"));
+        }
+        Pin::new(&mut this.inner)
             .start_send(from_ruse(message))
             .map_err(error)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), SocketError>> {
-        Pin::new(&mut self.get_mut().inner)
-            .poll_flush(cx)
-            .map_err(error)
+        let this = self.get_mut();
+        if let Some(close) = this.close.clone() {
+            this.register_close_wait(&close, cx);
+            if this.closing || close.is_closed() {
+                match Pin::new(&mut this.inner).poll_flush(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Err(failure)) => return Poll::Ready(Err(error(failure))),
+                    Poll::Ready(Ok(())) => {}
+                }
+                return this.poll_drain_closed(cx);
+            }
+        }
+        Pin::new(&mut this.inner).poll_flush(cx).map_err(error)
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), SocketError>> {

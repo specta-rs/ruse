@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as
 #[cfg(windows)]
 pub(crate) use crate::state::{hex_decode, hex_encode};
 
-pub(crate) const PROTOCOL_VERSION: u32 = 2;
+pub(crate) const PROTOCOL_VERSION: u32 = 3;
 const MAX_MESSAGE_SIZE: usize = 64 * 1024;
 
 /// First message from a new process to the active process.
@@ -17,7 +17,10 @@ const MAX_MESSAGE_SIZE: usize = 64 * 1024;
 pub(crate) struct Hello {
     pub(crate) protocol: u32,
     pub(crate) token: String,
+    pub(crate) epoch: u64,
     pub(crate) pid: u32,
+    pub(crate) new_control: crate::state::ControlEndpoint,
+    pub(crate) new_token: String,
 }
 
 /// Messages from the active process to a replacement.
@@ -25,8 +28,7 @@ pub(crate) struct Hello {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum OldMessage {
     Listener { info: Option<String> },
-    Commit,
-    Final,
+    Commit { epoch: u64 },
     Rejected { reason: String },
 }
 

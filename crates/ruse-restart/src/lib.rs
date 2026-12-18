@@ -20,10 +20,12 @@
 //!    [`Config::handoff_delay`] (2 seconds by default). If the new process
 //!    crashes during this window, the old process stays active instead of
 //!    draining.
-//! 4. After the delay the old process atomically commits the handoff: the new
-//!    process writes the discovery file, confirms the commit, and the old
-//!    process stops accepting, drains its existing connections according to
-//!    the drain policy, and exits so its process memory is released.
+//! 4. After the delay the old process atomically commits the handoff: the
+//!    discovery file records a fenced offer, the new process claims it, and
+//!    the old process stops accepting, drains its existing connections
+//!    according to the drain policy, and exits so its process memory is
+//!    released. If the old process dies before commit, the new process takes
+//!    ownership of the already-handed-over listener.
 //!
 //! Connections are served by `ruse-hyper` directly, not proxied, so streaming,
 //! server-sent events, `WebSocket`s, and keep-alive behave normally.
@@ -84,8 +86,8 @@
 //! `LOCALAPPDATA` on Windows, or a per-user directory in the temp directory).
 //! Both builds must use the same state directory. On Unix the directory and
 //! discovery files are restricted to the current user (0700 / 0600); on
-//! Windows the default is under `LOCALAPPDATA`, and a custom directory must
-//! have an owner-only ACL.
+//! Windows they receive a protected owner-only DACL and discovery files are
+//! validated before use.
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 

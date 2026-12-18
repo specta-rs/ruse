@@ -20,10 +20,11 @@ starts:
 3. Once ready, both processes accept from the same listening socket during a
    configurable handoff delay (2 seconds by default). If the new process crashes
    during this window, the old process stays active as the sole owner.
-4. After the delay the old process commits the handoff: the new process writes
-   its discovery file, confirms the commit, and the old process stops accepting,
-   drains its existing connections according to the drain policy, and exits.
-   Retired processes do not keep consuming memory.
+4. After the delay the old process commits the handoff with a fenced discovery
+   record and the new process claims it; the old process stops accepting, drains
+   its existing connections according to the drain policy, and exits. Retired
+   processes do not keep consuming memory. If the old process dies before
+   commit, the new process takes ownership of the listener it already received.
 
 Connections are served directly by `ruse-hyper`, not proxied, so streaming,
 SSE, WebSockets and keep-alive behave as usual. This works on Linux, macOS and
@@ -65,16 +66,22 @@ ruse_restart::serve_with("0.0.0.0:3000", router, config).await.unwrap();
   (when set), `ruse-restart` under `LOCALAPPDATA` on Windows, or a per-user
   `ruse-restart-<uid>` path under the system temp directory on Unix. On Unix
   it is created/verified as owner-only (0700), and discovery files are
-  owner-only (0600). On Windows a custom directory must have an owner-only
-  ACL. Keep the path short on Unix because Unix socket paths have a small
-  length limit.
+  owner-only (0600). On Windows the state directory receives a protected
+  owner-only DACL and discovery files are validated before use. Keep the path
+  short on Unix because Unix socket paths have a small length limit.
 - `handoff_delay`: how long a new process must stay connected after reporting
   ready before the old one commits and starts draining (default 2 seconds).
+  During this window both processes serve from the shared listener; if the new
+  process crashes, the old one stays active, and if the old process dies, the
+  new one takes over ownership.
 - `drain_timeout`: hard timeout for non-WebSocket connections after drain
   starts (default 30 seconds). Also the default WebSocket timeout when no
   WebSocket policy is configured. Old and new builds should share the same
   config so the handoff wait matches the old process's handoff delay.
 - `websocket_drain`: WebSocket behavior when their process is replaced.
+- `websocket_close_grace`: how long a draining WebSocket handler may take to
+  flush a close frame and finish after its drain timeout before it is
+  cancelled (default 250 milliseconds).
 
 ## WebSocket drain policy
 

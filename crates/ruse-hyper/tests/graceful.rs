@@ -145,7 +145,7 @@ async fn serves_in_flight_and_newly_accepted_requests_while_draining() {
 
     shutdown.send(()).unwrap();
     fresh
-        .write_all(b"ow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .write_all(b"ow HTTP/1.1\r\nHost: x\r\n\r\n")
         .await
         .unwrap();
     release_tx.send_replace(true);
@@ -157,6 +157,12 @@ async fn serves_in_flight_and_newly_accepted_requests_while_draining() {
     );
     assert!(
         fresh_response.starts_with("HTTP/1.1 200 OK"),
+        "{fresh_response}"
+    );
+    assert!(
+        fresh_response
+            .to_ascii_lowercase()
+            .contains("connection: close"),
         "{fresh_response}"
     );
 
@@ -395,4 +401,104 @@ async fn cancelling_the_graceful_future_closes_connections() {
         .await
         .expect("cancelled graceful server closes its connections");
     assert!(matches!(read, Ok(0) | Err(_)), "got {read:?}");
+}
+
+#[tokio::test]
+async fn draining_websocket_stops_sink_only_handler_with_close_frame() {
+    let push = WsApi::get("push", "/push").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {
+            loop {
+                if socket
+                    .send(WsOut {
+                        text: "tick".into(),
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })))
+    });
+    let router = Router::new().with(push);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (shutdown, signal) = oneshot::channel::<()>();
+    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
+        listener,
+        router,
+        async {
+            let _ = signal.await;
+        },
+        DrainOptions::new().upgrades(UpgradeDrain::Immediate),
+    ));
+
+    let request = format!("ws://{address}/push")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("first frame")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Message::Text(_)));
+
+    shutdown.send(()).unwrap();
+    let mut saw_close = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, socket.next()).await {
+            Ok(Some(Ok(Message::Close(_)))) => {
+                saw_close = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(_)) | None) | Err(_) => break,
+        }
+    }
+    assert!(saw_close, "expected a websocket close frame");
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("server finishes")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn wait_upgrade_drain_keeps_websocket_until_client_closes() {
+    let router = ws_router();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (shutdown, signal) = oneshot::channel::<()>();
+    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
+        listener,
+        router,
+        async {
+            let _ = signal.await;
+        },
+        DrainOptions::new().upgrades(UpgradeDrain::Wait),
+    ));
+
+    let mut socket = ws_echo(address).await;
+    shutdown.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!server.is_finished());
+
+    socket
+        .send(Message::text(r#"{"text":"two"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        Message::text(r#"{"text":"two"}"#)
+    );
+    socket.close(None).await.unwrap();
+    drop(socket);
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("server finishes after the client closes")
+        .unwrap()
+        .unwrap();
 }

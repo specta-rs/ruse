@@ -823,23 +823,23 @@ async fn handoff_works_across_real_child_processes() {
     let address = free_address();
     let exe = std::env::current_exe().unwrap();
 
-    let spawn_child = |version: &str| {
+    let spawn_child = |version: &str, handoff_ms: u64, drain_ms: u64| {
         std::process::Command::new(&exe)
             .args(["--exact", "child_process_helper", "--nocapture"])
             .env("RUSE_RESTART_CHILD_ADDRESS", address.to_string())
             .env("RUSE_RESTART_CHILD_VERSION", version)
             .env("RUSE_RESTART_CHILD_STATE_DIR", dir.path())
-            .env("RUSE_RESTART_CHILD_HANDOFF_MS", "30")
-            .env("RUSE_RESTART_CHILD_DRAIN_MS", "2000")
+            .env("RUSE_RESTART_CHILD_HANDOFF_MS", handoff_ms.to_string())
+            .env("RUSE_RESTART_CHILD_DRAIN_MS", drain_ms.to_string())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap()
     };
 
-    let mut old = spawn_child("old");
+    let mut old = spawn_child("old", 30, 2000);
     wait_version(address, "old").await;
-    let mut new = spawn_child("new");
+    let mut new = spawn_child("new", 30, 2000);
     wait_version(address, "new").await;
     let old_status = timeout(
         Duration::from_secs(10),
@@ -855,4 +855,57 @@ async fn handoff_works_across_real_child_processes() {
 
     let _ = new.kill();
     let _ = new.wait();
+}
+
+#[tokio::test]
+async fn new_child_takes_over_when_old_child_dies_during_handoff() {
+    let dir = TestDir::new();
+    let address = free_address();
+    let exe = std::env::current_exe().unwrap();
+    let spawn_child = |version: &str, handoff_ms: u64| {
+        std::process::Command::new(&exe)
+            .args(["--exact", "child_process_helper", "--nocapture"])
+            .env("RUSE_RESTART_CHILD_ADDRESS", address.to_string())
+            .env("RUSE_RESTART_CHILD_VERSION", version)
+            .env("RUSE_RESTART_CHILD_STATE_DIR", dir.path())
+            .env("RUSE_RESTART_CHILD_HANDOFF_MS", handoff_ms.to_string())
+            .env("RUSE_RESTART_CHILD_DRAIN_MS", "2000")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+
+    let mut old = spawn_child("old", 1000);
+    wait_version(address, "old").await;
+    let mut new = spawn_child("new", 1000);
+    wait_version(address, "new").await;
+    old.kill().unwrap();
+    let status = timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || old.wait()),
+    )
+    .await
+    .expect("old child exits")
+    .unwrap()
+    .unwrap();
+    assert!(!status.success());
+
+    // The replacement should notice the old owner is gone, take ownership,
+    // and remain replaceable afterwards.
+    let mut final_child = spawn_child("final", 30);
+    wait_version(address, "final").await;
+    timeout(
+        Duration::from_secs(10),
+        tokio::task::spawn_blocking(move || new.wait()),
+    )
+    .await
+    .expect("new child exits after being replaced")
+    .unwrap()
+    .unwrap();
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains(r#"{"version":"final"}"#), "{response}");
+
+    let _ = final_child.kill();
+    let _ = final_child.wait();
 }
