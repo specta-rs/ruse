@@ -1376,7 +1376,7 @@ dependencies = [
 
 [[package]]
 name = "ruse"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "base64",
  "bytes",
@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "ruse-client"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "http",
  "reqwest",
@@ -1414,7 +1414,7 @@ dependencies = [
 
 [[package]]
 name = "ruse-example-basic"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "ruse",
  "ruse-hyper",
@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "ruse-example-composition"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "http",
  "ruse",
@@ -1442,7 +1442,7 @@ dependencies = [
 
 [[package]]
 name = "ruse-example-encodings"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "futures-util",
  "http",
@@ -1456,7 +1456,7 @@ dependencies = [
 
 [[package]]
 name = "ruse-example-errors"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "ruse",
  "ruse-hyper",
@@ -1468,7 +1468,7 @@ dependencies = [
 
 [[package]]
 name = "ruse-example-middleware"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "http",
  "ruse",
@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "ruse-example-workers"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "futures-util",
  "ruse",
@@ -1496,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "ruse-hyper"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "futures-core",
  "futures-sink",
@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "ruse-openapi"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "base64",
  "futures-util",
@@ -1533,7 +1533,7 @@ dependencies = [
 
 [[package]]
 name = "ruse-static"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "futures-core",
  "http",
@@ -1547,11 +1547,11 @@ dependencies = [
 
 [[package]]
 name = "ruse-static-build"
-version = "0.2.7"
+version = "0.2.8"
 
 [[package]]
 name = "ruse-tracing"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "http",
  "ruse",
@@ -1565,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "ruse-workers"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "futures-channel",
  "futures-core",
