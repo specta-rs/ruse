@@ -139,6 +139,8 @@ async fn sends_a_json_body_and_decodes_the_response() {
         .await
         .assert_status(StatusCode::OK);
 
+    assert_eq!(response.method(), &Method::POST);
+    assert_eq!(response.path(), "/users");
     assert_eq!(response.header("content-type"), Some("application/json"));
     assert_eq!(response.json::<String>(), "Ferris");
     assert_eq!(response.json_value(), serde_json::json!("Ferris"));

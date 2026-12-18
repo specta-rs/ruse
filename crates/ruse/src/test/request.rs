@@ -261,6 +261,16 @@ pub struct TestResponse {
 }
 
 impl TestResponse {
+    /// The HTTP method of the request.
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+
+    /// The path and query of the request.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Fails the test unless the response has `status`.
     ///
     /// The panic message names the request, the actual status and the
