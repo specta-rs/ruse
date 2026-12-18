@@ -353,11 +353,6 @@ merge!(
     "the endpoint's input declares a payload twice"
 );
 
-/// Resolves a slot to its type, `D` when it's unset. Sealed.
-///
-/// [`Request`](crate::Request) sees `()` for an unset path, query or
-/// headers slot and [`NoPayload`] for an unset payload.
-
 /// A marker tuple for one input's four part slots.
 #[doc(hidden)]
 pub trait SlotMarkers {
@@ -398,94 +393,94 @@ impl SlotMarkers for (Unset, Unset, Unset, Unset) {
     type Payload = Unset;
 }
 impl<T0> SlotMarkers for (Set<T0>, Unset, Unset, Unset) {
-    type Path = T0;
+    type Path = Set<T0>;
     type Query = Unset;
     type Headers = Unset;
     type Payload = Unset;
 }
 impl<T1> SlotMarkers for (Unset, Set<T1>, Unset, Unset) {
     type Path = Unset;
-    type Query = T1;
+    type Query = Set<T1>;
     type Headers = Unset;
     type Payload = Unset;
 }
 impl<T0, T1> SlotMarkers for (Set<T0>, Set<T1>, Unset, Unset) {
-    type Path = T0;
-    type Query = T1;
+    type Path = Set<T0>;
+    type Query = Set<T1>;
     type Headers = Unset;
     type Payload = Unset;
 }
 impl<T2> SlotMarkers for (Unset, Unset, Set<T2>, Unset) {
     type Path = Unset;
     type Query = Unset;
-    type Headers = T2;
+    type Headers = Set<T2>;
     type Payload = Unset;
 }
 impl<T0, T2> SlotMarkers for (Set<T0>, Unset, Set<T2>, Unset) {
-    type Path = T0;
+    type Path = Set<T0>;
     type Query = Unset;
-    type Headers = T2;
+    type Headers = Set<T2>;
     type Payload = Unset;
 }
 impl<T1, T2> SlotMarkers for (Unset, Set<T1>, Set<T2>, Unset) {
     type Path = Unset;
-    type Query = T1;
-    type Headers = T2;
+    type Query = Set<T1>;
+    type Headers = Set<T2>;
     type Payload = Unset;
 }
 impl<T0, T1, T2> SlotMarkers for (Set<T0>, Set<T1>, Set<T2>, Unset) {
-    type Path = T0;
-    type Query = T1;
-    type Headers = T2;
+    type Path = Set<T0>;
+    type Query = Set<T1>;
+    type Headers = Set<T2>;
     type Payload = Unset;
 }
 impl<T3> SlotMarkers for (Unset, Unset, Unset, Set<T3>) {
     type Path = Unset;
     type Query = Unset;
     type Headers = Unset;
-    type Payload = T3;
+    type Payload = Set<T3>;
 }
 impl<T0, T3> SlotMarkers for (Set<T0>, Unset, Unset, Set<T3>) {
-    type Path = T0;
+    type Path = Set<T0>;
     type Query = Unset;
     type Headers = Unset;
-    type Payload = T3;
+    type Payload = Set<T3>;
 }
 impl<T1, T3> SlotMarkers for (Unset, Set<T1>, Unset, Set<T3>) {
     type Path = Unset;
-    type Query = T1;
+    type Query = Set<T1>;
     type Headers = Unset;
-    type Payload = T3;
+    type Payload = Set<T3>;
 }
 impl<T0, T1, T3> SlotMarkers for (Set<T0>, Set<T1>, Unset, Set<T3>) {
-    type Path = T0;
-    type Query = T1;
+    type Path = Set<T0>;
+    type Query = Set<T1>;
     type Headers = Unset;
-    type Payload = T3;
+    type Payload = Set<T3>;
 }
 impl<T2, T3> SlotMarkers for (Unset, Unset, Set<T2>, Set<T3>) {
     type Path = Unset;
     type Query = Unset;
-    type Headers = T2;
-    type Payload = T3;
+    type Headers = Set<T2>;
+    type Payload = Set<T3>;
 }
 impl<T0, T2, T3> SlotMarkers for (Set<T0>, Unset, Set<T2>, Set<T3>) {
-    type Path = T0;
+    type Path = Set<T0>;
     type Query = Unset;
-    type Headers = T2;
-    type Payload = T3;
+    type Headers = Set<T2>;
+    type Payload = Set<T3>;
 }
 impl<T1, T2, T3> SlotMarkers for (Unset, Set<T1>, Set<T2>, Set<T3>) {
     type Path = Unset;
-    type Query = T1;
-    type Headers = T2;
-    type Payload = T3;
+    type Query = Set<T1>;
+    type Headers = Set<T2>;
+    type Payload = Set<T3>;
 }
 impl<T0, T1, T2, T3> SlotMarkers for (Set<T0>, Set<T1>, Set<T2>, Set<T3>) {
-    type Path = T0;
-    type Query = T1;
-    type Headers = T2;
-    type Payload = T3;
+    type Path = Set<T0>;
+    type Query = Set<T1>;
+    type Headers = Set<T2>;
+    type Payload = Set<T3>;
 }
 
 impl ResolveSlots for (Unset, Unset, Unset, Unset) {
@@ -909,6 +904,10 @@ impl MergeSlots<(Unset, Unset, Unset, Unset)> for (Unset, Unset, Unset, Unset) {
     type Output = (Unset, Unset, Unset, Unset);
 }
 
+/// Resolves a slot to its type, `D` when it's unset. Sealed.
+///
+/// [`Request`](crate::Request) sees `()` for an unset path, query or
+/// headers slot and [`NoPayload`] for an unset payload.
 #[doc(hidden)]
 pub trait Slot<D>: Sealed {
     /// The slot's type.
@@ -1055,12 +1054,19 @@ where
 impl<I> InputType for I
 where
     I: InputParts,
-    I::Slots: ResolveSlots,
+    I::Path: Slot<()>,
+    I::Query: Slot<()>,
+    I::Headers: Slot<()>,
+    I::Payload: Slot<NoPayload>,
+    <I::Path as Slot<()>>::Type: DeserializeOwned + Send + Type + 'static,
+    <I::Query as Slot<()>>::Type: DeserializeOwned + Send + Type + 'static,
+    <I::Headers as Slot<()>>::Type: DeserializeOwned + Send + Type + 'static,
+    <I::Payload as Slot<NoPayload>>::Type: PayloadPart,
 {
-    type Path = <I::Slots as ResolveSlots>::Path;
-    type Query = <I::Slots as ResolveSlots>::Query;
-    type Headers = <I::Slots as ResolveSlots>::Headers;
-    type Payload = <I::Slots as ResolveSlots>::Payload;
+    type Path = <I::Path as Slot<()>>::Type;
+    type Query = <I::Query as Slot<()>>::Type;
+    type Headers = <I::Headers as Slot<()>>::Type;
+    type Payload = <I::Payload as Slot<NoPayload>>::Type;
 
     const EMPTY: bool = !<I::Path as Slot<()>>::DECLARED
         && !<I::Query as Slot<()>>::DECLARED
@@ -1068,9 +1074,9 @@ where
 
     fn metadata(payload: PayloadOptions) -> InputMeta {
         InputMeta {
-            path: <I::Slots as ResolveSlots>::PATH_DECLARED.then(Schema::of::<Self::Path>),
-            query: <I::Slots as ResolveSlots>::QUERY_DECLARED.then(Schema::of::<Self::Query>),
-            headers: <I::Slots as ResolveSlots>::HEADERS_DECLARED.then(Schema::of::<Self::Headers>),
+            path: <I::Path as Slot<()>>::DECLARED.then(Schema::of::<Self::Path>),
+            query: <I::Query as Slot<()>>::DECLARED.then(Schema::of::<Self::Query>),
+            headers: <I::Headers as Slot<()>>::DECLARED.then(Schema::of::<Self::Headers>),
             payload: <Self::Payload as PayloadPart>::meta(payload),
             raw: <Self::Payload as PayloadPart>::RAW,
         }
