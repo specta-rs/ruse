@@ -1048,24 +1048,20 @@ fn handle_handoff(
                 let spawned = std::thread::Builder::new()
                     .name("ruse-restart-state-repair".into())
                     .spawn(move || repair_state(&thread_shared, &repair));
-                match spawned {
-                    Ok(handle) => {
-                        let mut registry = shared
-                            .handlers
+                if let Ok(handle) = spawned {
+                    let mut registry = shared
+                        .handlers
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    registry.threads.retain(|thread| !thread.is_finished());
+                    registry.threads.push(handle);
+                } else {
+                    *state = HandoffState::Idle;
+                    if let Some(restored) = fallback {
+                        *shared
+                            .state
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        registry.threads.retain(|thread| !thread.is_finished());
-                        registry.threads.push(handle);
-                        return;
-                    }
-                    Err(_) => {
-                        *state = HandoffState::Idle;
-                        if let Some(restored) = fallback {
-                            *shared
-                                .state
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
-                        }
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
                     }
                 }
             } else {

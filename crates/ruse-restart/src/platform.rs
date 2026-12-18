@@ -161,9 +161,10 @@ mod imp {
         _peer_pid: u32,
         handoff_delay: Duration,
     ) -> io::Result<()> {
+        let handoff_delay_ms = u64::try_from(handoff_delay.as_millis()).unwrap_or(u64::MAX);
         let bytes = encode_message(&OldMessage::Listener {
             info: None,
-            handoff_delay_ms: handoff_delay.as_millis().min(u128::from(u64::MAX)) as u64,
+            handoff_delay_ms,
         })?;
         let fds = [listener.as_fd()];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -685,11 +686,12 @@ mod imp {
         handoff_delay: Duration,
     ) -> io::Result<()> {
         let info = duplicate_socket(listener, peer_pid)?;
+        let handoff_delay_ms = u64::try_from(handoff_delay.as_millis()).unwrap_or(u64::MAX);
         write_message_blocking(
             stream,
             &OldMessage::Listener {
                 info: Some(hex_encode(&info)),
-                handoff_delay_ms: handoff_delay.as_millis().min(u128::from(u64::MAX)) as u64,
+                handoff_delay_ms,
             },
         )
     }
