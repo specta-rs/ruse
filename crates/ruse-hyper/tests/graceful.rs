@@ -1309,3 +1309,89 @@ async fn push_only_handler_answers_repeated_pings_behind_unread_data() {
     server.abort();
     let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
 }
+
+#[tokio::test]
+async fn reading_websocket_handler_survives_more_than_pending_byte_budget() {
+    let drain = WsApi::get("drain", "/drain").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {
+            while let Some(Ok(message)) = socket.recv().await {
+                let _ = message;
+            }
+        })))
+    });
+    let router = Router::new().with(drain);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+    let request = format!("ws://{address}/drain")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let payload = format!(r#"{{"text":"{}"}}"#, "x".repeat(1024 * 1024));
+    for _ in 0..5 {
+        socket.send(Message::text(payload.clone())).await.unwrap();
+    }
+    socket.send(Message::Ping(vec![9].into())).await.unwrap();
+    let mut pong = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(Message::Pong(_)))) =
+            tokio::time::timeout_at(deadline, socket.next()).await
+        {
+            pong = true;
+            break;
+        }
+    }
+    assert!(pong, "handler should remain alive after more than 4 MiB");
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peer_close_is_echoed_while_handler_keeps_sending() {
+    let spam = WsApi::get("spam-close", "/spam-close").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {
+            loop {
+                if socket
+                    .send(WsOut {
+                        text: "tick".into(),
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })))
+    });
+    let router = Router::new().with(spam);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+    let request = format!("ws://{address}/spam-close")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("first frame")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Message::Text(_)));
+    socket.send(Message::Close(None)).await.unwrap();
+    let mut saw_close = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, socket.next()).await {
+            Ok(Some(Ok(Message::Close(_)))) => {
+                saw_close = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(_)) | None) | Err(_) => break,
+        }
+    }
+    assert!(saw_close, "expected close echo while handler keeps sending");
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}

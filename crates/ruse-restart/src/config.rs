@@ -6,6 +6,8 @@ pub(crate) const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a new process must stay healthy before the old process drains.
 pub(crate) const DEFAULT_HANDOFF_DELAY: Duration = Duration::from_secs(2);
+/// Upper bound accepted for a configured handoff delay.
+pub(crate) const MAX_HANDOFF_DELAY: Duration = Duration::from_hours(24);
 
 /// What happens to existing WebSocket connections when their process is
 /// replaced.
@@ -90,7 +92,7 @@ impl Config {
     /// the sole owner instead of draining.
     #[must_use]
     pub fn handoff_delay(mut self, delay: Duration) -> Self {
-        self.handoff_delay = delay;
+        self.handoff_delay = delay.min(MAX_HANDOFF_DELAY);
         self
     }
 

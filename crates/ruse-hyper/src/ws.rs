@@ -238,9 +238,17 @@ async fn write_loop(
                         }
                         result = tokio::time::timeout(WRITE_TIMEOUT, writer.send(message)) => result,
                     };
-                    if !matches!(result, Ok(Ok(()))) {
-                        let _ = cancel_tx.send_replace(true);
-                        return;
+                    match result {
+                        Ok(Ok(())) => {}
+                        Ok(Err(failure)) if is_closed_write_error(&failure) => {
+                            let _ = tokio::time::timeout(WRITE_TIMEOUT, writer.flush()).await;
+                            let _ = cancel_tx.send_replace(true);
+                            return;
+                        }
+                        _ => {
+                            let _ = cancel_tx.send_replace(true);
+                            return;
+                        }
                     }
                 }
                 Some(Outgoing::Flush(ack)) => {
@@ -396,15 +404,16 @@ async fn read_loop(
                         }
                         message => {
                             if let Some(message) = into_ruse(message) {
-                                pending_bytes = pending_bytes.saturating_add(message_len(&message));
-                                if pending_bytes > MAX_PENDING_BYTES {
-                                    let _ = cancel_tx.send_replace(true);
-                                    break;
-                                }
                                 match incoming.try_send(Ok(message)) {
                                     Ok(()) => {}
                                     Err(mpsc::error::TrySendError::Full(message)) => {
                                         if let Ok(message) = message {
+                                            let len = message_len(&message);
+                                            if pending_bytes.saturating_add(len) > MAX_PENDING_BYTES {
+                                                let _ = cancel_tx.send_replace(true);
+                                                break;
+                                            }
+                                            pending_bytes = pending_bytes.saturating_add(len);
                                             pending.push_back(message);
                                         }
                                     }

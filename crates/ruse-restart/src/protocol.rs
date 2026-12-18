@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as
 #[cfg(windows)]
 pub(crate) use crate::state::{hex_decode, hex_encode};
 
-pub(crate) const PROTOCOL_VERSION: u32 = 4;
+pub(crate) const PROTOCOL_VERSION: u32 = 5;
 const MAX_MESSAGE_SIZE: usize = 64 * 1024;
 
 /// First message from a new process to the active process.

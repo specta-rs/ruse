@@ -148,6 +148,16 @@ where
         .map_err(RestartError::Io)
 }
 
+async fn probe_control_async(
+    endpoint: state::ControlEndpoint,
+    token: String,
+    epoch: u64,
+) -> Result<platform::Probe, RestartError> {
+    tokio::task::spawn_blocking(move || platform::probe_control(&endpoint, &token, epoch))
+        .await
+        .map_err(|error| RestartError::Io(io::Error::other(error)))
+}
+
 struct ActiveProcess {
     state: StateFile,
     path: PathBuf,
@@ -158,6 +168,25 @@ enum Discovery {
     Active(ActiveProcess),
     Pending,
     None { stale: Vec<SocketAddr> },
+}
+
+async fn remove_stale_state(
+    state_dir: &Path,
+    path: &Path,
+    state: &StateFile,
+) -> Result<bool, RestartError> {
+    let cleanup_path = path.to_path_buf();
+    let cleanup_token = state.token.clone();
+    let cleanup_epoch = state.epoch;
+    let removed = state_task(move || {
+        state::remove_stale_if_matches(&cleanup_path, &cleanup_token, cleanup_epoch)
+    })
+    .await
+    .map_err(as_state_error)?;
+    if removed {
+        platform::remove_stale_endpoint(&state.control, state_dir, &state.token);
+    }
+    Ok(removed)
 }
 
 async fn find_active(
@@ -176,28 +205,30 @@ async fn find_active(
             continue;
         };
         if let Err(error) = validate_state(&state, address, state_dir) {
-            if platform::validate_endpoint(&state.control, state_dir)
-                && matches!(
+            if platform::validate_endpoint(&state.control, state_dir) {
+                let connect_dead = matches!(
                     platform::connect(&state.control).await,
                     Err(ref connect_error) if is_stale_connection_error(connect_error)
-                )
-            {
-                let cleanup_path = path.clone();
-                let cleanup_token = state.token.clone();
-                let cleanup_epoch = state.epoch;
-                let _ = state_task(move || {
-                    state::remove_stale_if_matches(&cleanup_path, &cleanup_token, cleanup_epoch)
-                })
-                .await;
-                platform::remove_stale_endpoint(&state.control, state_dir, &state.token);
+                );
+                let pid_dead = state.pid != 0 && !platform::process_is_alive(state.pid);
+                if connect_dead || pid_dead {
+                    let _ = remove_stale_state(state_dir, &path, &state).await;
+                    if state.public == address {
+                        stale_addresses.push(address);
+                    }
+                    continue;
+                }
+            }
+            return Err(error);
+        }
+        if !state.accepted {
+            if state.pid != 0 && !platform::process_is_alive(state.pid) {
+                let _ = remove_stale_state(state_dir, &path, &state).await;
                 if state.public == address {
                     stale_addresses.push(address);
                 }
                 continue;
             }
-            return Err(error);
-        }
-        if !state.accepted {
             match platform::connect(&state.control).await {
                 Ok(stream) => {
                     drop(stream);
@@ -205,17 +236,11 @@ async fn find_active(
                     continue;
                 }
                 Err(error) if is_stale_connection_error(&error) => {
-                    let cleanup_path = path.clone();
-                    let cleanup_token = state.token.clone();
-                    let cleanup_epoch = state.epoch;
-                    let removed = state_task(move || {
-                        state::remove_stale_if_matches(&cleanup_path, &cleanup_token, cleanup_epoch)
-                    })
-                    .await
-                    .map_err(as_state_error)?;
+                    let removed = remove_stale_state(state_dir, &path, &state).await?;
                     if removed {
-                        platform::remove_stale_endpoint(&state.control, state_dir, &state.token);
-                        stale_addresses.push(state.public);
+                        if state.public == address {
+                            stale_addresses.push(address);
+                        }
                     } else {
                         pending = true;
                     }
@@ -226,26 +251,33 @@ async fn find_active(
                 }
             }
         }
-        match platform::connect(&state.control).await {
-            Ok(stream) => {
-                return Ok(Discovery::Active(ActiveProcess {
-                    state,
-                    path,
-                    stream,
-                }));
-            }
-            Err(error) if is_stale_connection_error(&error) => {
-                let cleanup_path = path.clone();
-                let cleanup_token = state.token.clone();
-                let cleanup_epoch = state.epoch;
-                let _ = state_task(move || {
-                    state::remove_stale_if_matches(&cleanup_path, &cleanup_token, cleanup_epoch)
-                })
-                .await;
-                platform::remove_stale_endpoint(&state.control, state_dir, &state.token);
+        if state.pid != 0 && !platform::process_is_alive(state.pid) {
+            let _ = remove_stale_state(state_dir, &path, &state).await;
+            stale_addresses.push(state.public);
+            continue;
+        }
+        match probe_control_async(state.control.clone(), state.token.clone(), state.epoch).await? {
+            platform::Probe::Alive => match platform::connect(&state.control).await {
+                Ok(stream) => {
+                    return Ok(Discovery::Active(ActiveProcess {
+                        state,
+                        path,
+                        stream,
+                    }));
+                }
+                Err(error) if is_stale_connection_error(&error) => {
+                    let _ = remove_stale_state(state_dir, &path, &state).await;
+                    stale_addresses.push(state.public);
+                }
+                Err(error) => return Err(RestartError::Io(error)),
+            },
+            platform::Probe::Dead => {
+                let _ = remove_stale_state(state_dir, &path, &state).await;
                 stale_addresses.push(state.public);
             }
-            Err(error) => return Err(RestartError::Io(error)),
+            platform::Probe::Unknown => {
+                pending = true;
+            }
         }
     }
     Ok(if pending {
@@ -290,6 +322,11 @@ fn validate_state(
     if !valid_token(&state.token) {
         return Err(RestartError::State(
             "discovery file has an invalid token".into(),
+        ));
+    }
+    if state.pid == 0 {
+        return Err(RestartError::State(
+            "discovery file has an invalid process id".into(),
         ));
     }
     if !platform::validate_endpoint(&state.control, state_dir) {
@@ -411,6 +448,7 @@ async fn start_fresh(
     let state = StateFile {
         protocol: PROTOCOL_VERSION,
         public,
+        pid: std::process::id(),
         control: control_endpoint,
         token: token.clone(),
         epoch: 1,
@@ -455,7 +493,13 @@ async fn take_over(
     config: Config,
     state_dir: PathBuf,
 ) -> Result<(), RestartError> {
+    let retry_deadline = Instant::now() + STARTUP_RETRY_TIMEOUT;
     'takeover: loop {
+        if Instant::now() >= retry_deadline {
+            return Err(RestartError::Protocol(
+                "replacement handoff could not be retried".into(),
+            ));
+        }
         let new_token = state::generate_token()?;
         let (control_listener, control_endpoint) =
             ControlListener::bind(&state_dir, &new_token).await?;
@@ -468,6 +512,7 @@ async fn take_over(
         let new_offered = StateFile {
             protocol: PROTOCOL_VERSION,
             public: old_state.public,
+            pid: std::process::id(),
             control: control_endpoint.clone(),
             token: new_token.clone(),
             epoch: offered_epoch,
@@ -484,10 +529,13 @@ async fn take_over(
             new_token: new_token.clone(),
             probe: false,
         };
+        let remaining = retry_deadline.saturating_duration_since(Instant::now());
+        let exchange_timeout =
+            platform::CONTROL_TIMEOUT.min(remaining.max(Duration::from_millis(100)));
         let exchange = tokio::task::spawn_blocking(
             move || -> io::Result<(std::net::TcpListener, Duration, StdControlStream)> {
                 let mut stream = stream;
-                platform::set_stream_timeouts(&stream, platform::CONTROL_TIMEOUT)?;
+                platform::set_stream_timeouts(&stream, exchange_timeout)?;
                 write_message_blocking(&mut stream, &hello)?;
                 let (listener, old_delay) = platform::recv_listener(&mut stream)?;
                 Ok((listener, old_delay, stream))
@@ -507,17 +555,51 @@ async fn take_over(
                 drop(control_listener);
                 let failed_token = old_state.token.clone();
                 let failed_epoch = old_state.epoch;
-                let deadline = Instant::now() + STARTUP_RETRY_TIMEOUT;
                 loop {
                     match find_active(&state_dir, &[old_state.public]).await? {
                         Discovery::Active(next) => {
-                            if next.state.token == failed_token && next.state.epoch == failed_epoch
-                            {
-                                return Err(RestartError::Protocol(
-                                    "the active process did not complete the handshake".into(),
-                                ));
+                            let same = next.state.token == failed_token
+                                && next.state.epoch == failed_epoch;
+                            if same {
+                                match probe_control_async(
+                                    next.state.control.clone(),
+                                    next.state.token.clone(),
+                                    next.state.epoch,
+                                )
+                                .await?
+                                {
+                                    platform::Probe::Alive => {
+                                        return Err(RestartError::Protocol(
+                                            "the active process did not complete the handshake"
+                                                .into(),
+                                        ));
+                                    }
+                                    platform::Probe::Unknown
+                                        if platform::process_is_alive(next.state.pid) =>
+                                    {
+                                        if Instant::now() >= retry_deadline {
+                                            return Err(RestartError::Protocol(
+                                                "replacement handoff could not be retried".into(),
+                                            ));
+                                        }
+                                        sleep(Duration::from_millis(25)).await;
+                                        continue;
+                                    }
+                                    _ => {
+                                        let _ =
+                                            remove_stale_state(&state_dir, &next.path, &next.state)
+                                                .await;
+                                        if Instant::now() >= retry_deadline {
+                                            return Err(RestartError::Protocol(
+                                                "replacement handoff could not be retried".into(),
+                                            ));
+                                        }
+                                        sleep(Duration::from_millis(25)).await;
+                                        continue;
+                                    }
+                                }
                             }
-                            if Instant::now() >= deadline {
+                            if Instant::now() >= retry_deadline {
                                 return Err(RestartError::Protocol(
                                     "replacement handoff could not be retried".into(),
                                 ));
@@ -527,7 +609,7 @@ async fn take_over(
                             continue 'takeover;
                         }
                         Discovery::Pending => {
-                            if Instant::now() >= deadline {
+                            if Instant::now() >= retry_deadline {
                                 return Err(RestartError::Protocol(
                                     "another handoff is still in progress".into(),
                                 ));
@@ -543,7 +625,7 @@ async fn take_over(
                                     .await;
                                 }
                                 Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
-                                    if Instant::now() >= deadline {
+                                    if Instant::now() >= retry_deadline {
                                         return Err(RestartError::Io(error));
                                     }
                                     sleep(Duration::from_millis(25)).await;
@@ -574,7 +656,9 @@ async fn take_over(
             .is_ok();
 
         let precommit: Option<u64> = if ready_sent {
-            let wait = old_handoff_delay.saturating_add(HANDOFF_WAIT_MARGIN);
+            let wait = old_handoff_delay
+                .min(crate::config::MAX_HANDOFF_DELAY)
+                .saturating_add(HANDOFF_WAIT_MARGIN);
             let mut deadline = Box::pin(sleep_until(Instant::now() + wait));
             tokio::select! {
                 result = &mut server => return result.map_err(RestartError::from),
@@ -684,6 +768,18 @@ async fn take_over(
             let _ = write_message(reader.get_mut(), &NewMessage::Committed).await;
         }
         drop(reader);
+        let verify_path = state_path.clone();
+        let verify_token = new_token.clone();
+        let verify_epoch = active_state.epoch;
+        let still_owned =
+            state_task(move || state::commit_accepted(&verify_path, &verify_token, verify_epoch))
+                .await
+                .map_err(as_state_error)?;
+        if !still_owned {
+            return Err(RestartError::Protocol(
+                "the handoff was fenced before activation".into(),
+            ));
+        }
 
         return drive_active(
             server.as_mut(),
@@ -734,6 +830,7 @@ where
         Arc::clone(&shared),
         control_listener,
     ))));
+    let _ownership_monitor = TaskGuard(Some(tokio::spawn(ownership_monitor(Arc::clone(&shared)))));
 
     let result = server.await;
     let _ = shutdown_tx.send_replace(true);
@@ -745,6 +842,46 @@ where
     cleanup_owner(owner).await;
     result?;
     Ok(())
+}
+
+async fn ownership_monitor(shared: Arc<ControlShared>) {
+    loop {
+        sleep(Duration::from_millis(100)).await;
+        if *shared.shutdown.borrow() {
+            return;
+        }
+        let idle_before = match shared.handoff.try_lock() {
+            Ok(state) => *state == HandoffState::Idle,
+            Err(_) => continue,
+        };
+        if !idle_before {
+            continue;
+        }
+        let expected = shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let path = shared.state_path.clone();
+        let Ok(Ok(current)) = tokio::task::spawn_blocking(move || state::read_state(&path)).await
+        else {
+            continue;
+        };
+        let idle_after = match shared.handoff.try_lock() {
+            Ok(state) => *state == HandoffState::Idle,
+            Err(_) => continue,
+        };
+        if !idle_after {
+            continue;
+        }
+        let owned = current.as_ref().is_some_and(|current| {
+            current.token == expected.token && current.epoch == expected.epoch && current.accepted
+        });
+        if !owned {
+            let _ = shared.shutdown.send_replace(true);
+            return;
+        }
+    }
 }
 
 struct TaskGuard(Option<tokio::task::JoinHandle<()>>);
@@ -1149,24 +1286,36 @@ fn repair_state(shared: &Arc<ControlShared>, repair: &PendingRepair) {
     }
 }
 
-fn probe_owner(endpoint: &state::ControlEndpoint, token: &str, epoch: u64) -> bool {
-    for attempt in 0..2 {
-        if platform::probe_control(endpoint, token, epoch) {
-            return true;
+fn probe_owner(endpoint: &state::ControlEndpoint, token: &str, epoch: u64) -> platform::Probe {
+    let mut result = platform::Probe::Unknown;
+    for attempt in 0..3 {
+        result = platform::probe_control(endpoint, token, epoch);
+        if result != platform::Probe::Unknown {
+            return result;
         }
-        if attempt == 0 {
-            std::thread::sleep(Duration::from_millis(25));
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
-    false
+    result
 }
 
+#[allow(
+    clippy::needless_continue,
+    clippy::match_same_arms,
+    clippy::too_many_lines
+)]
 fn resolve_offer_finalize(
     shared: &ControlShared,
     offered: &StateFile,
     old_restored: &StateFile,
 ) -> Result<(), HandoffAbort> {
-    for attempt in 0..160 {
+    let mut io_retries = 0u32;
+    let mut unaccepted_waits = 0u32;
+    loop {
+        if *shared.shutdown.borrow() {
+            return Err(HandoffAbort::none());
+        }
         match state::finalize_offer(
             &shared.state_path,
             &offered.token,
@@ -1174,41 +1323,122 @@ fn resolve_offer_finalize(
             old_restored,
         ) {
             Ok(state::OfferCheck::NewAccepted(current)) => {
-                if current.accepted && probe_owner(&current.control, &current.token, current.epoch)
-                {
-                    return Ok(());
-                }
-                match state::restore_old_fenced(
-                    &shared.state_path,
-                    &current.token,
-                    current.epoch,
-                    Some(current.accepted),
-                    old_restored,
-                ) {
-                    Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
-                    Ok(None) => {}
-                    Err(_) if attempt < 159 => {
+                match probe_owner(&current.control, &current.token, current.epoch) {
+                    platform::Probe::Alive => return Ok(()),
+                    platform::Probe::Dead => match state::restore_old_fenced(
+                        &shared.state_path,
+                        &current.token,
+                        current.epoch,
+                        Some(true),
+                        old_restored,
+                    ) {
+                        Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
+                        Ok(None) => {
+                            std::thread::sleep(Duration::from_millis(25));
+                            continue;
+                        }
+                        Err(_) => {
+                            io_retries += 1;
+                            if io_retries < 100 {
+                                std::thread::sleep(Duration::from_millis(50));
+                                continue;
+                            }
+                            return Err(HandoffAbort::restored_with_repair(
+                                old_restored.clone(),
+                                offered,
+                            ));
+                        }
+                    },
+                    platform::Probe::Unknown if platform::process_is_alive(current.pid) => {
                         std::thread::sleep(Duration::from_millis(50));
                         continue;
                     }
-                    Err(_) => {
-                        return Err(HandoffAbort::restored_with_repair(
-                            old_restored.clone(),
-                            offered,
-                        ));
+                    platform::Probe::Unknown => match state::restore_old_fenced(
+                        &shared.state_path,
+                        &current.token,
+                        current.epoch,
+                        Some(true),
+                        old_restored,
+                    ) {
+                        Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
+                        Ok(None) => {
+                            std::thread::sleep(Duration::from_millis(25));
+                            continue;
+                        }
+                        Err(_) => {
+                            io_retries += 1;
+                            if io_retries < 100 {
+                                std::thread::sleep(Duration::from_millis(50));
+                                continue;
+                            }
+                            return Err(HandoffAbort::restored_with_repair(
+                                old_restored.clone(),
+                                offered,
+                            ));
+                        }
+                    },
+                }
+            }
+            Ok(state::OfferCheck::Superseded(current)) if current.accepted => {
+                match probe_owner(&current.control, &current.token, current.epoch) {
+                    platform::Probe::Alive => return Ok(()),
+                    platform::Probe::Dead => match state::restore_old_fenced(
+                        &shared.state_path,
+                        &current.token,
+                        current.epoch,
+                        Some(true),
+                        old_restored,
+                    ) {
+                        Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
+                        Ok(None) => {
+                            std::thread::sleep(Duration::from_millis(25));
+                            continue;
+                        }
+                        Err(_) => {
+                            io_retries += 1;
+                            if io_retries < 100 {
+                                std::thread::sleep(Duration::from_millis(50));
+                                continue;
+                            }
+                            return Err(HandoffAbort::restored_with_repair(
+                                old_restored.clone(),
+                                offered,
+                            ));
+                        }
+                    },
+                    platform::Probe::Unknown if platform::process_is_alive(current.pid) => {
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
                     }
+                    platform::Probe::Unknown => match state::restore_old_fenced(
+                        &shared.state_path,
+                        &current.token,
+                        current.epoch,
+                        Some(true),
+                        old_restored,
+                    ) {
+                        Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
+                        Ok(None) => {
+                            std::thread::sleep(Duration::from_millis(25));
+                            continue;
+                        }
+                        Err(_) => {
+                            io_retries += 1;
+                            if io_retries < 100 {
+                                std::thread::sleep(Duration::from_millis(50));
+                                continue;
+                            }
+                            return Err(HandoffAbort::restored_with_repair(
+                                old_restored.clone(),
+                                offered,
+                            ));
+                        }
+                    },
                 }
             }
             Ok(state::OfferCheck::Superseded(current)) => {
-                if current.accepted && probe_owner(&current.control, &current.token, current.epoch)
-                {
-                    return Ok(());
-                }
-                // An unaccepted superseding offer may belong to a successor
-                // that is still handing off. Wait for it to be claimed or
-                // restored before fencing it, so a failed chain cannot leave
-                // the service with no owner.
-                if !current.accepted && attempt < 100 {
+                unaccepted_waits += 1;
+                if unaccepted_waits < 100 {
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 }
@@ -1216,16 +1446,21 @@ fn resolve_offer_finalize(
                     &shared.state_path,
                     &current.token,
                     current.epoch,
-                    Some(current.accepted),
+                    Some(false),
                     old_restored,
                 ) {
                     Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
-                    Ok(None) => {}
-                    Err(_) if attempt < 159 => {
-                        std::thread::sleep(Duration::from_millis(50));
+                    Ok(None) => {
+                        unaccepted_waits = 0;
+                        std::thread::sleep(Duration::from_millis(25));
                         continue;
                     }
                     Err(_) => {
+                        io_retries += 1;
+                        if io_retries < 100 {
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        }
                         return Err(HandoffAbort::restored_with_repair(
                             old_restored.clone(),
                             offered,
@@ -1239,23 +1474,19 @@ fn resolve_offer_finalize(
             ) => {
                 return Err(HandoffAbort::restored(restored));
             }
-            Err(_) if attempt < 159 => {
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
-            }
             Err(_) => {
+                io_retries += 1;
+                if io_retries < 100 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
                 return Err(HandoffAbort::restored_with_repair(
                     old_restored.clone(),
                     offered,
                 ));
             }
         }
-        std::thread::sleep(Duration::from_millis(5));
     }
-    Err(HandoffAbort::restored_with_repair(
-        old_restored.clone(),
-        offered,
-    ))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1311,6 +1542,7 @@ fn perform_handoff(
     let offered = StateFile {
         protocol: PROTOCOL_VERSION,
         public: current.public,
+        pid: hello.pid,
         control: hello.new_control.clone(),
         token: hello.new_token.clone(),
         epoch: offered_epoch,
@@ -1338,7 +1570,8 @@ fn perform_handoff(
     }
 
     let committed_deadline = StdInstant::now() + platform::CONTROL_TIMEOUT;
-    match read_message_blocking_until::<_, NewMessage>(stream, committed_deadline) {
+    let rr = read_message_blocking_until::<_, NewMessage>(stream, committed_deadline);
+    match rr {
         Ok(Some(NewMessage::Committed)) => {
             match state::commit_accepted(&shared.state_path, &offered.token, offered.epoch) {
                 Ok(true) => Ok(()),
@@ -1348,49 +1581,7 @@ fn perform_handoff(
         Err(error) if is_timeout_error(&error) => {
             resolve_offer_finalize(shared, &offered, &old_restored)
         }
-        _ => {
-            let offered_accepted = match state::read_state(&shared.state_path) {
-                Ok(Some(current)) => {
-                    current.token == offered.token
-                        && current.epoch == offered.epoch
-                        && current.accepted
-                }
-                Ok(None) => false,
-                Err(_) => {
-                    return Err(HandoffAbort::restored_with_repair(
-                        old_restored.clone(),
-                        &offered,
-                    ));
-                }
-            };
-            if offered_accepted && probe_owner(&hello.new_control, &offered.token, offered.epoch) {
-                return Ok(());
-            }
-            if offered_accepted {
-                for attempt in 0..20 {
-                    match state::restore_old_fenced(
-                        &shared.state_path,
-                        &offered.token,
-                        offered.epoch,
-                        Some(true),
-                        &old_restored,
-                    ) {
-                        Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
-                        Ok(None) => break,
-                        Err(_) if attempt < 19 => {
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
-                        Err(_) => {
-                            return Err(HandoffAbort::restored_with_repair(
-                                old_restored.clone(),
-                                &offered,
-                            ));
-                        }
-                    }
-                }
-            }
-            resolve_offer_finalize(shared, &offered, &old_restored)
-        }
+        _ => resolve_offer_finalize(shared, &offered, &old_restored),
     }
 }
 

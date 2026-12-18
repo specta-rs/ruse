@@ -25,6 +25,8 @@ pub(crate) enum ControlEndpoint {
 pub(crate) struct StateFile {
     pub(crate) protocol: u32,
     pub(crate) public: SocketAddr,
+    #[serde(default)]
+    pub(crate) pid: u32,
     pub(crate) control: ControlEndpoint,
     pub(crate) token: String,
     /// Monotonic fencing generation. Every offer, claim, restore, or takeover
@@ -446,8 +448,9 @@ mod tests {
     fn state(dir: &Path, token_byte: u8, epoch: u64, accepted: bool) -> StateFile {
         let token = char::from(token_byte).to_string().repeat(64);
         StateFile {
-            protocol: 4,
+            protocol: 5,
             public: "127.0.0.1:3000".parse().unwrap(),
+            pid: std::process::id(),
             control: ControlEndpoint::Unix {
                 path: dir.join(format!("s-{}.sock", &token[..16])),
             },

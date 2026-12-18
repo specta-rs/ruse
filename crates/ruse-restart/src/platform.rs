@@ -11,6 +11,13 @@ use crate::state::ControlEndpoint;
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Probe {
+    Alive,
+    Dead,
+    Unknown,
+}
+
 #[cfg(unix)]
 mod imp {
     use std::{
@@ -37,9 +44,12 @@ mod imp {
     use socket2::{Domain, Protocol, Socket, Type};
     use tokio::net::{UnixListener as TokioUnixListener, UnixStream as TokioUnixStream};
 
-    use super::CONNECT_TIMEOUT;
+    use super::{CONNECT_TIMEOUT, Probe};
     use crate::{
-        protocol::{OldMessage, encode_message},
+        protocol::{
+            Hello, OldMessage, PROTOCOL_VERSION, encode_message, read_message_blocking,
+            write_message_blocking,
+        },
         state::ControlEndpoint,
     };
 
@@ -134,7 +144,9 @@ mod imp {
         }
         let start = Instant::now();
         loop {
-            let _ = stream.set_read_timeout(Some(duration));
+            if stream.set_read_timeout(Some(duration)).is_err() {
+                return false;
+            }
             let mut byte = [0u8; 1];
             let Err(error) = stream.read(&mut byte) else {
                 return false;
@@ -300,38 +312,75 @@ mod imp {
                 })
     }
 
-    pub(crate) fn probe_control(endpoint: &ControlEndpoint, _token: &str, _epoch: u64) -> bool {
+    pub(crate) fn probe_control(endpoint: &ControlEndpoint, token: &str, epoch: u64) -> Probe {
         let ControlEndpoint::Unix { path } = endpoint;
-        match std::os::unix::net::UnixStream::connect(path) {
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionAborted
-                ) =>
-            {
-                false
+        let Ok(socket) = Socket::new(Domain::UNIX, Type::STREAM, None) else {
+            return Probe::Unknown;
+        };
+        let address = match socket2::SockAddr::unix(path) {
+            Ok(address) => address,
+            Err(error) => {
+                return if error.kind() == io::ErrorKind::NotFound {
+                    Probe::Dead
+                } else {
+                    Probe::Unknown
+                };
             }
-            Ok(_) => true,
-            Err(_) => false,
+        };
+        if let Err(error) = socket.connect_timeout(&address, CONNECT_TIMEOUT) {
+            return if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+            ) {
+                Probe::Dead
+            } else {
+                Probe::Unknown
+            };
+        }
+        let mut stream: std::os::unix::net::UnixStream = socket.into();
+        if stream.set_read_timeout(Some(CONNECT_TIMEOUT)).is_err()
+            || stream.set_write_timeout(Some(CONNECT_TIMEOUT)).is_err()
+        {
+            return Probe::Unknown;
+        }
+        let hello = Hello {
+            protocol: PROTOCOL_VERSION,
+            token: token.to_owned(),
+            epoch,
+            pid: std::process::id(),
+            new_control: endpoint.clone(),
+            new_token: "0".repeat(64),
+            probe: true,
+        };
+        if write_message_blocking(&mut stream, &hello).is_err() {
+            return Probe::Unknown;
+        }
+        match read_message_blocking::<_, OldMessage>(&mut stream) {
+            Ok(Some(OldMessage::Alive {
+                token: actual_token,
+                epoch: actual_epoch,
+            })) if actual_token == token && actual_epoch == epoch => Probe::Alive,
+            _ => Probe::Unknown,
         }
     }
 
-    pub(crate) fn control_is_definitely_dead(endpoint: &ControlEndpoint) -> bool {
-        let ControlEndpoint::Unix { path } = endpoint;
-        matches!(
-            std::os::unix::net::UnixStream::connect(path),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionAborted
-                )
-        )
+    pub(crate) fn process_is_alive(pid: u32) -> bool {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        if pid == 0 {
+            return false;
+        }
+        let Some(pid) = rustix::process::Pid::from_raw(pid) else {
+            return false;
+        };
+        match rustix::process::test_kill_process(pid) {
+            Ok(()) | Err(rustix::io::Errno::PERM) => true,
+            Err(_) => false,
+        }
     }
 
     pub(crate) fn try_clone_stream(stream: &StdControlStream) -> io::Result<StdControlStream> {
@@ -375,7 +424,9 @@ mod imp {
             let Ok(state) = serde_json::from_slice::<crate::state::StateFile>(&bytes) else {
                 continue;
             };
-            if candidates.contains(&state.public) || !control_is_definitely_dead(&state.control) {
+            if candidates.contains(&state.public)
+                || probe_control(&state.control, &state.token, state.epoch) != Probe::Dead
+            {
                 continue;
             }
             if crate::state::remove_stale_if_matches(&path, &state.token, state.epoch)
@@ -542,11 +593,12 @@ mod imp {
         },
         System::IO::OVERLAPPED,
         System::Threading::{
-            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+            GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+            PROCESS_QUERY_LIMITED_INFORMATION,
         },
     };
 
-    use super::CONNECT_TIMEOUT;
+    use super::{CONNECT_TIMEOUT, Probe};
     use crate::{
         protocol::{
             Hello, OldMessage, PROTOCOL_VERSION, hex_decode, hex_encode, read_message_blocking,
@@ -613,7 +665,9 @@ mod imp {
         if duration.is_zero() {
             return true;
         }
-        let _ = stream.set_read_timeout(Some(duration));
+        if stream.set_read_timeout(Some(duration)).is_err() {
+            return false;
+        }
         let mut byte = [0u8; 1];
         match io::Read::read(stream, &mut byte) {
             Ok(_) => false,
@@ -726,15 +780,29 @@ mod imp {
         address.ip().is_loopback() && address.port() != 0
     }
 
-    pub(crate) fn probe_control(endpoint: &ControlEndpoint, token: &str, epoch: u64) -> bool {
+    pub(crate) fn probe_control(endpoint: &ControlEndpoint, token: &str, epoch: u64) -> Probe {
         let ControlEndpoint::Tcp { address } = endpoint;
-        let Ok(mut stream) = std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT) else {
-            return false;
+        let mut stream = match std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT) {
+            Ok(stream) => stream,
+            Err(error) => {
+                return if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                ) || matches!(error.raw_os_error(), Some(10061 | 10054 | 10053))
+                {
+                    Probe::Dead
+                } else {
+                    Probe::Unknown
+                };
+            }
         };
         if stream.set_read_timeout(Some(CONNECT_TIMEOUT)).is_err()
             || stream.set_write_timeout(Some(CONNECT_TIMEOUT)).is_err()
         {
-            return false;
+            return Probe::Unknown;
         }
         let hello = Hello {
             protocol: PROTOCOL_VERSION,
@@ -746,31 +814,31 @@ mod imp {
             probe: true,
         };
         if write_message_blocking(&mut stream, &hello).is_err() {
-            return false;
+            return Probe::Unknown;
         }
-        matches!(
-            read_message_blocking::<_, OldMessage>(&mut stream),
+        match read_message_blocking::<_, OldMessage>(&mut stream) {
             Ok(Some(OldMessage::Alive {
                 token: actual_token,
                 epoch: actual_epoch,
-            })) if actual_token == token && actual_epoch == epoch
-        )
+            })) if actual_token == token && actual_epoch == epoch => Probe::Alive,
+            _ => Probe::Unknown,
+        }
     }
 
-    pub(crate) fn control_is_definitely_dead(endpoint: &ControlEndpoint) -> bool {
-        let ControlEndpoint::Tcp { address } = endpoint;
-        match std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT) {
-            Ok(_) => false,
-            Err(error) => {
-                matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionAborted
-                ) || matches!(error.raw_os_error(), Some(10061 | 10054 | 10053))
-            }
+    pub(crate) fn process_is_alive(pid: u32) -> bool {
+        if pid == 0 {
+            return false;
         }
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return !matches!(io::Error::last_os_error().raw_os_error(), Some(87));
+        }
+        let mut code = 0u32;
+        let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
+        unsafe {
+            CloseHandle(handle);
+        }
+        ok == 0 || code == 259
     }
 
     fn token_user_sid(token: HANDLE) -> io::Result<Vec<u8>> {
@@ -1008,7 +1076,9 @@ mod imp {
             let Ok(Some(state)) = crate::state::read_state(&path) else {
                 continue;
             };
-            if candidates.contains(&state.public) || !control_is_definitely_dead(&state.control) {
+            if candidates.contains(&state.public)
+                || probe_control(&state.control, &state.token, state.epoch) != Probe::Dead
+            {
                 continue;
             }
             let _ = crate::state::remove_stale_if_matches(&path, &state.token, state.epoch);
