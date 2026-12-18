@@ -115,25 +115,23 @@ where
                     ));
                 }
                 sleep(Duration::from_millis(25)).await;
-                continue;
             }
-            Discovery::None => {}
-        }
-        match bind_public(&candidates) {
-            Ok((listener, clone, public)) => {
-                let router = router.take().expect("router is only used once");
-                return Box::pin(start_fresh(
-                    listener, clone, public, router, config, state_dir,
-                ))
-                .await;
-            }
-            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
-                if Instant::now() >= deadline {
-                    return Err(RestartError::Io(error));
+            Discovery::None { stale } => match bind_public_with_stale(&stale, &candidates) {
+                Ok((listener, clone, public)) => {
+                    let router = router.take().expect("router is only used once");
+                    return Box::pin(start_fresh(
+                        listener, clone, public, router, config, state_dir,
+                    ))
+                    .await;
                 }
-                sleep(Duration::from_millis(25)).await;
-            }
-            Err(error) => return Err(RestartError::Io(error)),
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                    if Instant::now() >= deadline {
+                        return Err(RestartError::Io(error));
+                    }
+                    sleep(Duration::from_millis(25)).await;
+                }
+                Err(error) => return Err(RestartError::Io(error)),
+            },
         }
     }
 }
@@ -158,7 +156,7 @@ struct ActiveProcess {
 enum Discovery {
     Active(ActiveProcess),
     Pending,
-    None,
+    None { stale: Vec<SocketAddr> },
 }
 
 async fn find_active(
@@ -166,6 +164,7 @@ async fn find_active(
     candidates: &[SocketAddr],
 ) -> Result<Discovery, RestartError> {
     let mut pending = false;
+    let mut stale_addresses = Vec::new();
     for &address in candidates {
         let path = state::state_path(state_dir, address);
         let read_path = path.clone();
@@ -177,10 +176,31 @@ async fn find_active(
         };
         validate_state(&state, address, state_dir)?;
         if !state.accepted {
-            // Another handoff is in flight. Wait for it to finalize instead of
-            // binding a different address in the meantime.
-            pending = true;
-            continue;
+            match platform::connect(&state.control).await {
+                Ok(stream) => {
+                    drop(stream);
+                    pending = true;
+                    continue;
+                }
+                Err(error) if is_stale_connection_error(&error) => {
+                    let cleanup_path = path.clone();
+                    let cleanup_token = state.token.clone();
+                    let cleanup_epoch = state.epoch;
+                    let removed = state_task(move || {
+                        state::remove_stale_if_matches(&cleanup_path, &cleanup_token, cleanup_epoch)
+                    })
+                    .await
+                    .map_err(as_state_error)?;
+                    if removed {
+                        platform::remove_stale_endpoint(&state.control, state_dir, &state.token);
+                        stale_addresses.push(state.public);
+                    } else {
+                        pending = true;
+                    }
+                    continue;
+                }
+                Err(error) => return Err(RestartError::Io(error)),
+            }
         }
         match platform::connect(&state.control).await {
             Ok(stream) => {
@@ -190,14 +210,18 @@ async fn find_active(
                     stream,
                 }));
             }
-            Err(error) if is_stale_connection_error(&error) => {}
+            Err(error) if is_stale_connection_error(&error) => {
+                stale_addresses.push(state.public);
+            }
             Err(error) => return Err(RestartError::Io(error)),
         }
     }
     Ok(if pending {
         Discovery::Pending
     } else {
-        Discovery::None
+        Discovery::None {
+            stale: stale_addresses,
+        }
     })
 }
 
@@ -261,6 +285,23 @@ fn is_timeout_error(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
     )
+}
+
+fn bind_public_with_stale(
+    stale: &[SocketAddr],
+    candidates: &[SocketAddr],
+) -> io::Result<(std::net::TcpListener, std::net::TcpListener, SocketAddr)> {
+    if !stale.is_empty() {
+        let mut addresses = Vec::with_capacity(stale.len() + candidates.len());
+        addresses.extend_from_slice(stale);
+        for address in candidates {
+            if !addresses.contains(address) {
+                addresses.push(*address);
+            }
+        }
+        return bind_public(&addresses);
+    }
+    bind_public(candidates)
 }
 
 fn bind_public(
@@ -961,6 +1002,18 @@ fn handle_handoff(
     }
 }
 
+fn probe_owner(endpoint: &state::ControlEndpoint) -> bool {
+    for attempt in 0..2 {
+        if platform::probe_control(endpoint) {
+            return true;
+        }
+        if attempt == 0 {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    false
+}
+
 fn resolve_offer_finalize(
     shared: &ControlShared,
     offered: &StateFile,
@@ -973,20 +1026,17 @@ fn resolve_offer_finalize(
             offered.epoch,
             old_restored,
         ) {
-            Ok(
-                state::OfferCheck::NewAccepted(current) | state::OfferCheck::Superseded(current),
-            ) if current.accepted && platform::probe_control(&current.control) => {
+            // A newer epoch can only exist after the offered owner accepted
+            // and advanced the state, so the old owner must retire.
+            Ok(state::OfferCheck::Superseded(current)) if current.epoch > offered.epoch => {
                 return Ok(());
             }
             Ok(
-                state::OfferCheck::RestoredOld(restored)
-                | state::OfferCheck::OldStillOwner(restored),
-            ) => {
-                return Err(HandoffAbort::restored(restored));
-            }
-            Ok(
                 state::OfferCheck::NewAccepted(current) | state::OfferCheck::Superseded(current),
             ) => {
+                if current.accepted && probe_owner(&current.control) {
+                    return Ok(());
+                }
                 match state::restore_old_fenced(
                     &shared.state_path,
                     &current.token,
@@ -1004,6 +1054,12 @@ fn resolve_offer_finalize(
                         ));
                     }
                 }
+            }
+            Ok(
+                state::OfferCheck::RestoredOld(restored)
+                | state::OfferCheck::OldStillOwner(restored),
+            ) => {
+                return Err(HandoffAbort::restored(restored));
             }
             Err(_) if attempt < 19 => std::thread::sleep(Duration::from_millis(50)),
             Err(_) => {
@@ -1127,7 +1183,7 @@ fn perform_handoff(
                     ));
                 }
             };
-            if offered_accepted && platform::probe_control(&hello.new_control) {
+            if offered_accepted && probe_owner(&hello.new_control) {
                 return Ok(());
             }
             if offered_accepted {

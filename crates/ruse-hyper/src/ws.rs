@@ -84,31 +84,33 @@ pub(crate) fn finish(
         response.headers_mut().insert(SEC_WEBSOCKET_ACCEPT, accept);
     }
     if let Some(tasks) = tasks {
-        let mut close = tasks.upgraded_close();
-        let close_signal = tasks.upgraded_close();
+        let close = tasks.upgraded_close();
         let grace = tasks.close_grace();
         tasks.spawn(async move {
-            let run = run_upgrade(upgrade, on_upgrade, Some(close_signal), grace);
-            tokio::pin!(run);
-            if *close.borrow() {
-                let _ = tokio::time::timeout(grace, &mut run).await;
-                return;
-            }
-            tokio::select! {
-                () = &mut run => {}
-                changed = close.changed() => {
-                    if changed.is_ok() && *close.borrow() {
-                        let _ = tokio::time::timeout(grace, &mut run).await;
-                    } else {
-                        run.await;
-                    }
-                }
-            }
+            run_upgrade(upgrade, on_upgrade, Some(close), grace).await;
         });
     } else {
         tokio::spawn(async move {
             run_upgrade(upgrade, on_upgrade, None, DEFAULT_CLOSE_GRACE).await;
         });
+    }
+}
+
+async fn wait_flag(flag: Option<watch::Receiver<bool>>) {
+    let Some(mut flag) = flag else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    if *flag.borrow() {
+        return;
+    }
+    loop {
+        if flag.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        if *flag.borrow() {
+            return;
+        }
     }
 }
 
@@ -122,11 +124,27 @@ async fn run_upgrade(
         return;
     };
     let socket = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
-    let (transport, driver) = Transport::new(socket, close, grace);
-    let run = on_upgrade.run(transport);
-    tokio::pin!(run);
-    run.await;
-    driver.shutdown().await;
+    let (transport, driver) = Transport::new(socket, close.clone(), grace);
+    let mut handler = Box::pin(on_upgrade.run(transport));
+    let canceled = if let Some(close) = close {
+        let close_future = wait_flag(Some(close));
+        tokio::pin!(close_future);
+        tokio::select! {
+            () = &mut handler => false,
+            () = &mut close_future => {
+                tokio::time::timeout(grace, &mut handler).await.is_err()
+            }
+        }
+    } else {
+        handler.as_mut().await;
+        false
+    };
+    drop(handler);
+    if canceled {
+        driver.cancel().await;
+    } else {
+        driver.shutdown().await;
+    }
 }
 
 struct Driver {
@@ -136,8 +154,14 @@ struct Driver {
 }
 
 impl Driver {
-    async fn shutdown(mut self) {
+    async fn cancel(mut self) {
+        self.writer.abort();
         self.reader.abort();
+        let _ = (&mut self.writer).await;
+        let _ = (&mut self.reader).await;
+    }
+
+    async fn shutdown(mut self) {
         if tokio::time::timeout(self.grace, &mut self.writer)
             .await
             .is_err()
@@ -145,6 +169,7 @@ impl Driver {
             self.writer.abort();
             let _ = (&mut self.writer).await;
         }
+        self.reader.abort();
         let _ = (&mut self.reader).await;
     }
 }
@@ -161,44 +186,33 @@ enum Outgoing {
     Flush(oneshot::Sender<Result<(), SocketError>>),
 }
 
-async fn wait_close(close: Option<watch::Receiver<bool>>) {
-    let Some(mut close) = close else {
-        std::future::pending::<()>().await;
-        return;
-    };
-    if *close.borrow() {
-        return;
-    }
-    loop {
-        if close.changed().await.is_err() {
-            std::future::pending::<()>().await;
-        }
-        if *close.borrow() {
-            return;
-        }
-    }
-}
-
 async fn write_loop(
     mut writer: SocketWriter,
     mut outgoing: CommandReceiver<Outgoing>,
     close: Option<watch::Receiver<bool>>,
+    cancel: watch::Receiver<bool>,
+    cancel_tx: watch::Sender<bool>,
     grace: Duration,
 ) {
-    let mut close_future = Box::pin(wait_close(close));
+    let mut close_future = Box::pin(wait_flag(close));
+    let mut cancel_future = Box::pin(wait_flag(Some(cancel)));
     let mut handler_closed = false;
     loop {
         tokio::select! {
             biased;
             () = &mut close_future => break,
+            () = &mut cancel_future => break,
             command = outgoing.next() => match command {
                 Some(Outgoing::Message(message)) => {
                     if matches!(message, tungstenite::Message::Close(_)) {
                         handler_closed = true;
                     }
-                    match tokio::time::timeout(WRITE_TIMEOUT, writer.send(message)).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(_)) | Err(_) => return,
+                    if !matches!(
+                        tokio::time::timeout(WRITE_TIMEOUT, writer.send(message)).await,
+                        Ok(Ok(()))
+                    ) {
+                        let _ = cancel_tx.send_replace(true);
+                        return;
                     }
                 }
                 Some(Outgoing::Flush(ack)) => {
@@ -210,17 +224,16 @@ async fn write_loop(
                     let failed = result.is_err();
                     let _ = ack.send(result);
                     if failed {
+                        let _ = cancel_tx.send_replace(true);
                         return;
                     }
                 }
-                None => {
-                    let _ = tokio::time::timeout(grace, writer.flush()).await;
-                    return;
-                }
+                None => break,
             },
         }
     }
     let _ = tokio::time::timeout(grace, drain_and_close(writer, outgoing, handler_closed)).await;
+    let _ = cancel_tx.send_replace(true);
 }
 
 async fn drain_and_close(
@@ -261,20 +274,28 @@ async fn read_loop(
     mut reader: SocketReader,
     incoming: mpsc::Sender<Result<Message, SocketError>>,
     close: Option<watch::Receiver<bool>>,
+    cancel: watch::Receiver<bool>,
+    cancel_tx: watch::Sender<bool>,
 ) {
-    let mut close_future = Box::pin(wait_close(close));
+    let mut close_future = Box::pin(wait_flag(close));
+    let mut cancel_future = Box::pin(wait_flag(Some(cancel)));
     let mut pending = None;
+    let mut done = false;
     loop {
         tokio::select! {
             biased;
             () = &mut close_future => break,
-            message = reader.next(), if pending.is_none() => match message {
+            () = &mut cancel_future => break,
+            message = reader.next(), if pending.is_none() && !done => match message {
                 Some(Ok(message)) => {
                     if let Some(message) = into_ruse(message) {
                         pending = Some(Ok(message));
                     }
                 }
-                Some(Err(failure)) => pending = Some(Err(error(failure))),
+                Some(Err(failure)) => {
+                    pending = Some(Err(error(failure)));
+                    done = true;
+                }
                 None => break,
             },
             permit = incoming.reserve(), if pending.is_some() => match permit {
@@ -282,11 +303,15 @@ async fn read_loop(
                     if let Some(item) = pending.take() {
                         permit.send(item);
                     }
+                    if done {
+                        break;
+                    }
                 }
                 Err(_) => break,
             },
         }
     }
+    let _ = cancel_tx.send_replace(true);
 }
 
 /// A bounded channel-backed socket speaking Ruse's [`Message`]s.
@@ -296,6 +321,7 @@ struct Transport {
     flush_ack: Option<oneshot::Receiver<Result<(), SocketError>>>,
     close_queued: bool,
     close_flushed: bool,
+    cancel: Option<watch::Sender<bool>>,
 }
 
 impl Transport {
@@ -306,9 +332,23 @@ impl Transport {
     ) -> (Self, Driver) {
         let (outgoing_tx, outgoing_rx) = command_channel(OUTGOING_BUFFER);
         let (incoming_tx, incoming_rx) = mpsc::channel(INCOMING_BUFFER);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
         let (writer, reader) = socket.split();
-        let writer_task = tokio::spawn(write_loop(writer, outgoing_rx, close.clone(), grace));
-        let reader_task = tokio::spawn(read_loop(reader, incoming_tx, close));
+        let writer_task = tokio::spawn(write_loop(
+            writer,
+            outgoing_rx,
+            close.clone(),
+            cancel_rx.clone(),
+            cancel_tx.clone(),
+            grace,
+        ));
+        let reader_task = tokio::spawn(read_loop(
+            reader,
+            incoming_tx,
+            close,
+            cancel_rx,
+            cancel_tx.clone(),
+        ));
         (
             Self {
                 incoming: incoming_rx,
@@ -316,6 +356,7 @@ impl Transport {
                 flush_ack: None,
                 close_queued: false,
                 close_flushed: false,
+                cancel: Some(cancel_tx),
             },
             Driver {
                 writer: writer_task,
@@ -323,6 +364,14 @@ impl Transport {
                 grace,
             },
         )
+    }
+}
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send_replace(true);
+        }
     }
 }
 
@@ -407,7 +456,9 @@ impl Sink<Message> for Transport {
                 return Err(SocketError::new("websocket is already closing"));
             }
             this.close_queued = true;
+            this.close_flushed = false;
         }
+        this.flush_ack = None;
         Pin::new(&mut this.outgoing)
             .start_send(Outgoing::Message(from_ruse(message)))
             .map_err(|_| closed_error())
@@ -444,12 +495,11 @@ impl Sink<Message> for Transport {
         }
         if this.flush_ack.is_some() {
             match std::task::ready!(poll_flush_ack(&mut this.flush_ack, cx)) {
-                Ok(()) => {
-                    if this.close_queued {
-                        this.close_flushed = true;
-                    }
+                Ok(()) if this.close_queued => {
+                    this.close_flushed = true;
                     return Poll::Ready(Ok(()));
                 }
+                Ok(()) => {}
                 Err(failure) => return Poll::Ready(Err(failure)),
             }
         }
@@ -466,6 +516,8 @@ impl Sink<Message> for Transport {
                 return Poll::Ready(Err(closed_error()));
             }
             this.close_queued = true;
+            this.close_flushed = false;
+            this.flush_ack = None;
         }
         match Pin::new(&mut this.outgoing).poll_ready(cx) {
             Poll::Pending => return Poll::Pending,

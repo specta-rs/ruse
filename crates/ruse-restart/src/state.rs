@@ -346,7 +346,6 @@ pub(crate) fn write_if_absent(path: &Path, state: &StateFile) -> io::Result<bool
 }
 
 /// Removes a discovery record only if it still matches the stale snapshot.
-#[cfg(unix)]
 pub(crate) fn remove_stale_if_matches(
     path: &Path,
     expected_token: &str,
@@ -479,7 +478,9 @@ mod tests {
         write_state(&path, &superseding).unwrap();
 
         let check = finalize_offer(&path, &offered.token, offered.epoch, &old_restored).unwrap();
-        assert!(matches!(check, OfferCheck::Superseded(current) if !current.accepted));
+        assert!(
+            matches!(check, OfferCheck::Superseded(current) if !current.accepted && current.epoch > offered.epoch)
+        );
 
         let restored =
             restore_old_fenced(&path, &superseding.token, superseding.epoch, &old_restored)

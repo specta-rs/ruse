@@ -784,18 +784,30 @@ async fn cancelling_graceful_server_with_active_websocket_closes_it() {
 
 #[tokio::test]
 async fn non_reading_client_does_not_block_drain() {
-    let firehose = WsApi::get("firehose", "/firehose").handle(|_| async {
-        Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {
-            loop {
-                if socket
-                    .send_message(ruse::ws::Message::Text("x".repeat(64 * 1024)))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })))
+    let blocked = Arc::new(AtomicBool::new(false));
+    let blocked_route = Arc::clone(&blocked);
+    let firehose = WsApi::get("firehose", "/firehose").handle(move |_| {
+        let blocked = Arc::clone(&blocked_route);
+        async move {
+            Ok(Responses::new(Ws::on_upgrade(
+                move |mut socket| async move {
+                    loop {
+                        let payload = ruse::ws::Message::Text("x".repeat(128 * 1024));
+                        if tokio::time::timeout(
+                            Duration::from_millis(200),
+                            socket.send_message(payload),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            blocked.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                    std::future::pending::<()>().await;
+                },
+            )))
+        }
     });
     let router = Router::new().with(firehose);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -816,8 +828,14 @@ async fn non_reading_client_does_not_block_drain() {
         .into_client_request()
         .unwrap();
     let socket = tokio_tungstenite::connect_async(request).await.unwrap().0;
-    // Let the handler fill the send buffer while the client never reads.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Wait until the send path is actually blocked on the non-reading client.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !blocked.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("writer should apply backpressure to a non-reading client");
     shutdown.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(2), server)
         .await
@@ -867,6 +885,134 @@ async fn handler_close_frame_is_flushed_once() {
         .await
         .expect("closed");
     assert!(next.is_none());
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}
+
+#[tokio::test]
+async fn handler_return_sends_a_close_frame() {
+    let returning = WsApi::get("returning", "/returning").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {
+            let _ = socket.send(WsOut { text: "bye".into() }).await;
+        })))
+    });
+    let router = Router::new().with(returning);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+
+    let request = format!("ws://{address}/returning")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("text frame")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Message::Text(_)));
+    let close = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("close frame")
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(close, Message::Close(_)),
+        "expected a close frame after handler return, got {close:?}"
+    );
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}
+
+#[tokio::test]
+async fn dropping_socket_closes_peer_while_handler_keeps_running() {
+    let dropped = WsApi::get("dropped", "/dropped").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {
+            let _ = socket.send(WsOut { text: "bye".into() }).await;
+            drop(socket);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        })))
+    });
+    let router = Router::new().with(dropped);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+
+    let request = format!("ws://{address}/dropped")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("text frame")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Message::Text(_)));
+    let mut closed = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, socket.next()).await {
+            Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => {
+                closed = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+    assert!(closed, "dropping the socket should close the peer promptly");
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}
+
+#[tokio::test]
+async fn client_eof_unblocks_a_sink_only_handler() {
+    let finished = Arc::new(AtomicBool::new(false));
+    let finished_route = Arc::clone(&finished);
+    let sink = WsApi::get("sink-only", "/sink-only").handle(move |_| {
+        let finished = Arc::clone(&finished_route);
+        async move {
+            Ok(Responses::new(Ws::on_upgrade(
+                move |mut socket| async move {
+                    loop {
+                        if socket
+                            .send(WsOut {
+                                text: "tick".into(),
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    finished.store(true, Ordering::SeqCst);
+                },
+            )))
+        }
+    });
+    let router = Router::new().with(sink);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+
+    let request = format!("ws://{address}/sink-only")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("first frame")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Message::Text(_)));
+    drop(socket);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !finished.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("client EOF should close the writer and fail the handler's send");
     server.abort();
     let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
 }

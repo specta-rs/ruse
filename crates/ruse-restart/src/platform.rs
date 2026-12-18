@@ -450,6 +450,19 @@ mod imp {
         }
     }
 
+    pub(crate) fn remove_stale_endpoint(endpoint: &ControlEndpoint, state_dir: &Path, token: &str) {
+        let ControlEndpoint::Unix { path } = endpoint;
+        let Some(suffix) = token.get(..16) else {
+            return;
+        };
+        let expected = format!("s-{suffix}.sock");
+        if path.parent() == Some(state_dir)
+            && path.file_name().and_then(|name| name.to_str()) == Some(expected.as_str())
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+
     pub(crate) struct StateLock {
         file: File,
     }
@@ -519,8 +532,8 @@ mod imp {
             ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
             DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, GetLengthSid,
             GetTokenInformation, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-            PROTECTED_DACL_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY,
-            TOKEN_USER, TokenUser,
+            PROTECTED_DACL_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_OWNER,
+            TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
         },
         Storage::FileSystem::{
             LOCKFILE_EXCLUSIVE_LOCK, LockFileEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
@@ -735,6 +748,48 @@ mod imp {
         Ok(unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), length) }.to_vec())
     }
 
+    fn token_owner_sid(token: HANDLE) -> io::Result<Vec<u8>> {
+        let mut needed = 0u32;
+        unsafe {
+            GetTokenInformation(token, TokenOwner, ptr::null_mut(), 0, &mut needed);
+        }
+        if needed == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buffer = vec![0u8; needed as usize];
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenOwner,
+                buffer.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let owner = unsafe { &*(buffer.as_ptr().cast::<TOKEN_OWNER>()) };
+        let sid = owner.Owner;
+        let length = unsafe { GetLengthSid(sid) } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), length) }.to_vec())
+    }
+
+    fn current_owner_sid() -> io::Result<Vec<u8>> {
+        let mut token: HANDLE = ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let result = token_owner_sid(token);
+        unsafe {
+            CloseHandle(token);
+        }
+        result
+    }
+
     fn process_user_sid(pid: u32) -> io::Result<Vec<u8>> {
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if process.is_null() {
@@ -880,7 +935,31 @@ mod imp {
         Ok(socket.into())
     }
 
-    pub(crate) fn cleanup_stale_control_files(_state_dir: &Path) {}
+    pub(crate) fn cleanup_stale_control_files(state_dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(state_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Ok(Some(state)) = crate::state::read_state(&path) else {
+                continue;
+            };
+            if !validate_endpoint(&state.control, state_dir) || probe_control(&state.control) {
+                continue;
+            }
+            let _ = crate::state::remove_stale_if_matches(&path, &state.token, state.epoch);
+        }
+    }
+
+    pub(crate) fn remove_stale_endpoint(
+        _endpoint: &ControlEndpoint,
+        _state_dir: &Path,
+        _token: &str,
+    ) {
+    }
 
     pub(crate) struct StateLock {
         file: File,
@@ -1015,6 +1094,7 @@ mod imp {
             ));
         }
         let user_sid = current_user_sid()?;
+        let owner_sid = current_owner_sid()?;
         let wide_path = wide(path);
         let mut owner: *mut std::ffi::c_void = ptr::null_mut();
         let mut dacl: *mut ACL = ptr::null_mut();
@@ -1038,7 +1118,8 @@ mod imp {
         }
         let result = (|| {
             if owner.is_null()
-                || unsafe { EqualSid(owner, user_sid.as_ptr().cast_mut().cast()) } == 0
+                || (unsafe { EqualSid(owner, user_sid.as_ptr().cast_mut().cast()) } == 0
+                    && unsafe { EqualSid(owner, owner_sid.as_ptr().cast_mut().cast()) } == 0)
             {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
