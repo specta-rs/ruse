@@ -72,8 +72,37 @@
 //! assert_eq!(errors.take::<UserNotFound, _>().unwrap().id, 2);
 //! # }
 //! ```
+//!
+//! # Raw requests
+//!
+//! [`TestRequest`] drives [`Router::handle`] directly for HTTP-level cases the
+//! typed client doesn't express, such as an unknown route, a malformed
+//! payload or a middleware header. It returns a [`TestResponse`] with the
+//! status, headers and buffered body, plus assertion and decoding helpers:
+//!
+//! ```
+//! use ruse::{Endpoint, Input, Responses, Router, StatusCode, response, test::TestRequest};
+//!
+//! const PING: Endpoint<Input, response::Ok<String>> = Endpoint::get("ping", "/ping");
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() {
+//! let router = Router::new()
+//!     .with(PING.handle(|_req| async { Ok(Responses::new("pong".to_owned())) }));
+//!
+//! let response = TestRequest::get(&router, "/ping")
+//!     .header("accept", "application/json")
+//!     .send()
+//!     .await
+//!     .assert_status(StatusCode::OK);
+//! assert_eq!(response.json::<String>(), "pong");
+//! # }
+//! ```
 
 use std::fmt;
+
+mod request;
+pub use request::{TestRequest, TestResponse};
 
 use crate::{
     Body, Router,
