@@ -42,12 +42,11 @@ impl Default for Config {
 impl Config {
     /// Creates the default configuration.
     ///
-    /// The state directory defaults to `ruse-restart` inside the platform's
-    /// runtime/temporary directory (`XDG_RUNTIME_DIR` when set, otherwise a
-    /// per-user directory under the system temp directory; on Windows
-    /// `LOCALAPPDATA` is preferred). The drain timeout defaults to 30 seconds,
-    /// the handoff delay to 2 seconds, and `WebSocket`s follow the drain
-    /// timeout unless [`Config::websocket_drain`] is set.
+    /// The state directory defaults to `ruse-restart` inside
+    /// `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix
+    /// and under `LOCALAPPDATA` on Windows. The drain timeout defaults to 30
+    /// seconds, the handoff delay to 2 seconds, and `WebSocket`s follow the
+    /// drain timeout unless [`Config::websocket_drain`] is set.
     pub fn new() -> Self {
         Self {
             state_dir: None,
@@ -124,10 +123,22 @@ impl Config {
 
 fn default_state_dir() -> PathBuf {
     #[cfg(unix)]
-    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
-        && !runtime.is_empty()
     {
-        return PathBuf::from(runtime).join("ruse-restart");
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
+            && !runtime.is_empty()
+        {
+            return PathBuf::from(runtime).join("ruse-restart");
+        }
+        if let Some(state) = std::env::var_os("XDG_STATE_HOME")
+            && !state.is_empty()
+        {
+            return PathBuf::from(state).join("ruse-restart");
+        }
+        if let Some(home) = std::env::var_os("HOME")
+            && !home.is_empty()
+        {
+            return PathBuf::from(home).join(".local/state/ruse-restart");
+        }
     }
     #[cfg(windows)]
     if let Some(local) = std::env::var_os("LOCALAPPDATA")

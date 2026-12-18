@@ -83,7 +83,8 @@
 //! The active process stores its control endpoint and a random token in a
 //! discovery file named for the public socket address under the state
 //! directory ([`Config::state_dir`] or `ruse-restart` in `XDG_RUNTIME_DIR`,
-//! `LOCALAPPDATA` on Windows, or a per-user directory in the temp directory).
+//! `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix, and under
+//! `LOCALAPPDATA` on Windows).
 //! Both builds must use the same state directory. On Unix the directory and
 //! discovery files are restricted to the current user (0700 / 0600); on
 //! Windows they receive a protected owner-only DACL and discovery files are

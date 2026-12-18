@@ -114,6 +114,10 @@ mod imp {
         stream.set_write_timeout(Some(timeout))
     }
 
+    pub(crate) fn peer_is_same_user(_stream: &ControlStream) -> bool {
+        true
+    }
+
     /// Waits for `duration`, returning true if the peer stayed connected.
     pub(crate) fn wait_for_peer(stream: &mut StdControlStream, duration: Duration) -> bool {
         if duration.is_zero() {
@@ -291,7 +295,8 @@ mod imp {
             {
                 false
             }
-            Ok(_) | Err(_) => true,
+            Ok(_) => true,
+            Err(_) => false,
         }
     }
 
@@ -316,6 +321,7 @@ mod imp {
         Ok(socket.into())
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn cleanup_stale_control_files(state_dir: &Path) {
         use std::collections::HashSet;
 
@@ -332,9 +338,49 @@ mod imp {
             if let Ok(bytes) = fs::read(entry.path())
                 && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
                 && let Some(token) = value.get("token").and_then(|token| token.as_str())
+                && token.is_ascii()
                 && token.len() >= 16
             {
                 referenced.insert(token[..16].to_owned());
+            }
+        }
+        // Remove discovery records whose control endpoint is dead, along with
+        // the socket they referenced.
+        for entry in &entries {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !metadata.file_type().is_file() {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let Ok(state) = serde_json::from_slice::<crate::state::StateFile>(&bytes) else {
+                continue;
+            };
+            let ControlEndpoint::Unix { path: socket } = &state.control;
+            if socket.parent() != Some(state_dir) {
+                continue;
+            }
+            let dead = matches!(
+                std::os::unix::net::UnixStream::connect(socket),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::ConnectionRefused
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                    )
+            );
+            if dead {
+                let _ = fs::remove_file(socket);
+                let _ = fs::remove_file(&path);
             }
         }
         for entry in entries {
@@ -442,10 +488,14 @@ mod imp {
     use socket2::{Domain, Protocol, Socket, Type};
     use tokio::net::TcpListener as TokioTcpListener;
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree},
+        Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, HLOCAL, LocalFree},
+        NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
+        },
         Networking::WinSock::{
-            INVALID_SOCKET, SO_EXCLUSIVEADDRUSE, SOCKET, SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT,
-            WSA_FLAG_OVERLAPPED, WSADuplicateSocketW, WSAPROTOCOL_INFOW, WSASocketW, setsockopt,
+            AF_INET, INVALID_SOCKET, SO_EXCLUSIVEADDRUSE, SOCKET, SOL_SOCKET,
+            WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADuplicateSocketW,
+            WSAPROTOCOL_INFOW, WSASocketW, setsockopt,
         },
         Security::Authorization::{
             EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
@@ -463,7 +513,9 @@ mod imp {
             MoveFileExW, UnlockFileEx,
         },
         System::IO::OVERLAPPED,
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
+        System::Threading::{
+            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        },
     };
 
     use super::CONNECT_TIMEOUT;
@@ -636,11 +688,148 @@ mod imp {
 
     pub(crate) fn probe_control(endpoint: &ControlEndpoint) -> bool {
         let ControlEndpoint::Tcp { address } = endpoint;
-        match std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT) {
-            Ok(_) => true,
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => true,
-            Err(_) => false,
+        std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT).is_ok()
+    }
+
+    fn token_user_sid(token: HANDLE) -> io::Result<Vec<u8>> {
+        let mut needed = 0u32;
+        unsafe {
+            GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
         }
+        if needed == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buffer = vec![0u8; needed as usize];
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let user = unsafe { &*(buffer.as_ptr().cast::<TOKEN_USER>()) };
+        let sid = user.User.Sid;
+        let length = unsafe { GetLengthSid(sid) } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), length) }.to_vec())
+    }
+
+    fn process_user_sid(pid: u32) -> io::Result<Vec<u8>> {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut token: HANDLE = ptr::null_mut();
+        let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
+        let error = io::Error::last_os_error();
+        unsafe {
+            CloseHandle(process);
+        }
+        if ok == 0 {
+            return Err(error);
+        }
+        let result = token_user_sid(token);
+        unsafe {
+            CloseHandle(token);
+        }
+        result
+    }
+
+    fn tcp_owner_pid(
+        local_addr: [u8; 4],
+        local_port: u16,
+        remote_addr: [u8; 4],
+        remote_port: u16,
+    ) -> Option<u32> {
+        let mut size = 0u32;
+        let status = unsafe {
+            GetExtendedTcpTable(
+                ptr::null_mut(),
+                &mut size,
+                0,
+                u32::from(AF_INET),
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            )
+        };
+        if status != ERROR_INSUFFICIENT_BUFFER || size == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; size as usize];
+        loop {
+            let status = unsafe {
+                GetExtendedTcpTable(
+                    buffer.as_mut_ptr().cast(),
+                    &mut size,
+                    0,
+                    u32::from(AF_INET),
+                    TCP_TABLE_OWNER_PID_ALL,
+                    0,
+                )
+            };
+            if status == 0 {
+                break;
+            }
+            if status == ERROR_INSUFFICIENT_BUFFER && size as usize > buffer.len() {
+                buffer.resize(size as usize, 0);
+                continue;
+            }
+            return None;
+        }
+        let count = unsafe { ptr::read_unaligned(buffer.as_ptr().cast::<u32>()) } as usize;
+        let row_size = size_of::<MIB_TCPROW_OWNER_PID>();
+        let base = size_of::<u32>();
+        let local_addr = u32::from_ne_bytes(local_addr);
+        let remote_addr = u32::from_ne_bytes(remote_addr);
+        let local_port = local_port.to_be();
+        let remote_port = remote_port.to_be();
+        for index in 0..count {
+            let offset = base.checked_add(index.checked_mul(row_size)?)?;
+            if offset.checked_add(row_size)? > buffer.len() {
+                break;
+            }
+            let row = unsafe {
+                ptr::read_unaligned(buffer.as_ptr().add(offset).cast::<MIB_TCPROW_OWNER_PID>())
+            };
+            if row.dwOwningPid != 0
+                && row.dwState == MIB_TCP_STATE_ESTAB as u32
+                && row.dwLocalAddr == local_addr
+                && (row.dwLocalPort & 0xFFFF) as u16 == local_port
+                && row.dwRemoteAddr == remote_addr
+                && (row.dwRemotePort & 0xFFFF) as u16 == remote_port
+            {
+                return Some(row.dwOwningPid);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn peer_is_same_user(stream: &ControlStream) -> bool {
+        let (Ok(local), Ok(peer)) = (stream.local_addr(), stream.peer_addr()) else {
+            return false;
+        };
+        let (SocketAddr::V4(local), SocketAddr::V4(peer)) = (local, peer) else {
+            return false;
+        };
+        let Some(pid) = tcp_owner_pid(
+            peer.ip().octets(),
+            peer.port(),
+            local.ip().octets(),
+            local.port(),
+        ) else {
+            return false;
+        };
+        let Ok(current) = current_user_sid() else {
+            return false;
+        };
+        process_user_sid(pid).is_ok_and(|sid| sid == current)
     }
 
     pub(crate) fn try_clone_stream(stream: &StdControlStream) -> io::Result<StdControlStream> {
@@ -744,39 +933,11 @@ mod imp {
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut needed = 0u32;
-        unsafe {
-            GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
-        }
-        if needed == 0 {
-            unsafe {
-                CloseHandle(token);
-            }
-            return Err(io::Error::last_os_error());
-        }
-        let mut buffer = vec![0u8; needed as usize];
-        let ok = unsafe {
-            GetTokenInformation(
-                token,
-                TokenUser,
-                buffer.as_mut_ptr().cast(),
-                needed,
-                &mut needed,
-            )
-        };
+        let result = token_user_sid(token);
         unsafe {
             CloseHandle(token);
         }
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let user = unsafe { &*(buffer.as_ptr().cast::<TOKEN_USER>()) };
-        let sid = user.User.Sid;
-        let length = unsafe { GetLengthSid(sid) } as usize;
-        if length == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), length) }.to_vec())
+        result
     }
 
     fn is_reparse_point(path: &Path) -> bool {

@@ -7,7 +7,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, TryLockError,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant as StdInstant},
@@ -105,12 +105,15 @@ where
     loop {
         if let Some(active) = find_active(&state_dir, &candidates).await? {
             let router = router.take().expect("router is only used once");
-            return take_over(active, router, config, state_dir).await;
+            return Box::pin(take_over(active, router, config, state_dir)).await;
         }
         match bind_public(&candidates) {
             Ok((listener, clone, public)) => {
                 let router = router.take().expect("router is only used once");
-                return start_fresh(listener, clone, public, router, config, state_dir).await;
+                return Box::pin(start_fresh(
+                    listener, clone, public, router, config, state_dir,
+                ))
+                .await;
             }
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
                 if Instant::now() >= deadline {
@@ -376,7 +379,7 @@ async fn take_over(
         new_control: control_endpoint,
         new_token: new_token.clone(),
     };
-    let (listener, stream) = tokio::task::spawn_blocking(
+    let exchange = tokio::task::spawn_blocking(
         move || -> io::Result<(std::net::TcpListener, StdControlStream)> {
             let mut stream = stream;
             platform::set_stream_timeouts(&stream, platform::CONTROL_TIMEOUT)?;
@@ -386,7 +389,24 @@ async fn take_over(
         },
     )
     .await
-    .map_err(|error| RestartError::Io(io::Error::other(error)))??;
+    .map_err(|error| RestartError::Io(io::Error::other(error)))?;
+    let (listener, stream) = match exchange {
+        Ok(exchange) => exchange,
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+            return Err(RestartError::Protocol(error.to_string()));
+        }
+        Err(error) => {
+            // The old process may have died before handing over the listener.
+            // If the public address is free, start fresh rather than failing.
+            if let Ok(listener) = platform::bind_public_listener(old_state.public) {
+                let clone = listener.try_clone()?;
+                let public = listener.local_addr()?;
+                drop(control_listener);
+                return start_fresh(listener, clone, public, router, config, state_dir).await;
+            }
+            return Err(RestartError::Io(error));
+        }
+    };
 
     let public_clone = listener.try_clone()?;
     let listener = to_tokio_listener(listener)?;
@@ -401,22 +421,26 @@ async fn take_over(
 
     let stream = platform::from_std(stream)?;
     let mut reader = BufReader::new(stream);
-    write_message(reader.get_mut(), &NewMessage::Ready)
+    let ready_sent = write_message(reader.get_mut(), &NewMessage::Ready)
         .await
-        .map_err(RestartError::Io)?;
+        .is_ok();
 
-    let wait = config.handoff_delay.saturating_add(HANDOFF_WAIT_MARGIN);
-    let mut deadline = Box::pin(sleep_until(Instant::now() + wait));
-    let precommit: Option<u64> = tokio::select! {
-        result = &mut server => return result.map_err(RestartError::from),
-        () = &mut deadline => None,
-        message = read_message::<_, OldMessage>(&mut reader) => match message {
-            Ok(Some(OldMessage::Commit { epoch })) => Some(epoch),
-            Ok(Some(OldMessage::Rejected { reason })) => {
-                return Err(RestartError::Protocol(reason));
-            }
-            Ok(Some(OldMessage::Listener { .. }) | None) | Err(_) => None,
-        },
+    let precommit: Option<u64> = if ready_sent {
+        let wait = config.handoff_delay.saturating_add(HANDOFF_WAIT_MARGIN);
+        let mut deadline = Box::pin(sleep_until(Instant::now() + wait));
+        tokio::select! {
+            result = &mut server => return result.map_err(RestartError::from),
+            () = &mut deadline => None,
+            message = read_message::<_, OldMessage>(&mut reader) => match message {
+                Ok(Some(OldMessage::Commit { epoch })) => Some(epoch),
+                Ok(Some(OldMessage::Rejected { reason })) => {
+                    return Err(RestartError::Protocol(reason));
+                }
+                Ok(Some(OldMessage::Listener { .. }) | None) | Err(_) => None,
+            },
+        }
+    } else {
+        None
     };
 
     let claim_epoch = precommit.unwrap_or(new_offered.epoch);
@@ -529,7 +553,7 @@ where
         handoff: Mutex::new(HandoffState::Idle),
         handoff_delay: config.handoff_delay,
         handlers: Mutex::new(HandlerRegistry::default()),
-        preauth: AtomicUsize::new(0),
+        preauth_tasks: Mutex::new(HashMap::new()),
         next_handler: AtomicU64::new(1),
         state_dir,
     });
@@ -589,7 +613,7 @@ struct ControlShared {
     handoff: Mutex<HandoffState>,
     handoff_delay: Duration,
     handlers: Mutex<HandlerRegistry>,
-    preauth: AtomicUsize,
+    preauth_tasks: Mutex<HashMap<u64, tokio::task::JoinHandle<()>>>,
     next_handler: AtomicU64,
     state_dir: PathBuf,
 }
@@ -625,6 +649,16 @@ async fn stop_handlers(shared: Arc<ControlShared>) {
         for handle in threads {
             let _ = handle.join();
         }
+        let tasks = {
+            let mut tasks = shared
+                .preauth_tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *tasks)
+        };
+        for (_, handle) in tasks {
+            handle.abort();
+        }
     })
     .await;
 }
@@ -648,21 +682,21 @@ async fn control_accept_loop(shared: Arc<ControlShared>, listener: ControlListen
                         drop(stream);
                         break;
                     }
-                    if shared
-                        .preauth
-                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                            (count < 128).then_some(count + 1)
-                        })
-                        .is_err()
-                    {
+                    if !platform::peer_is_same_user(&stream) {
                         drop(stream);
                         continue;
                     }
-                    let shared = Arc::clone(&shared);
-                    tokio::spawn(async move {
-                        preauth_handoff(Arc::clone(&shared), stream).await;
-                        shared.preauth.fetch_sub(1, Ordering::SeqCst);
+                    let id = shared.next_handler.fetch_add(1, Ordering::SeqCst);
+                    let task_shared = Arc::clone(&shared);
+                    let handle = tokio::spawn(async move {
+                        preauth_handoff(task_shared, stream).await;
                     });
+                    let mut tasks = shared
+                        .preauth_tasks
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    tasks.retain(|_, handle| !handle.is_finished());
+                    tasks.insert(id, handle);
                 }
                 Err(error) if is_connection_error(&error) => {}
                 Err(_) => sleep(Duration::from_millis(100)).await,
@@ -681,13 +715,41 @@ fn reject_handoff(stream: &mut StdControlStream, reason: &str) {
     );
 }
 
+struct PendingRepair {
+    offered_token: String,
+    offered_epoch: u64,
+    old: StateFile,
+}
+
 struct HandoffAbort {
     restored: Option<StateFile>,
+    repair: Option<Box<PendingRepair>>,
 }
 
 impl HandoffAbort {
     fn none() -> Self {
-        Self { restored: None }
+        Self {
+            restored: None,
+            repair: None,
+        }
+    }
+
+    fn restored(restored: StateFile) -> Self {
+        Self {
+            restored: Some(restored),
+            repair: None,
+        }
+    }
+
+    fn restored_with_repair(restored: StateFile, offered: &StateFile) -> Self {
+        Self {
+            restored: Some(restored.clone()),
+            repair: Some(Box::new(PendingRepair {
+                offered_token: offered.token.clone(),
+                offered_epoch: offered.epoch,
+                old: restored,
+            })),
+        }
     }
 }
 
@@ -807,6 +869,26 @@ fn handle_handoff(shared: &Arc<ControlShared>, mut stream: StdControlStream, hel
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
             }
+            if let Some(repair) = abort.repair {
+                let path = shared.state_path.clone();
+                let _ = std::thread::Builder::new()
+                    .name("ruse-restart-state-repair".into())
+                    .spawn(move || {
+                        for attempt in 0..240 {
+                            match state::restore_if_new_crashed(
+                                &path,
+                                &repair.offered_token,
+                                repair.offered_epoch,
+                                &repair.old,
+                            ) {
+                                Err(_) if attempt < 239 => {
+                                    std::thread::sleep(Duration::from_millis(250));
+                                }
+                                Ok(_) | Err(_) => break,
+                            }
+                        }
+                    });
+            }
         }
     }
 }
@@ -816,18 +898,28 @@ fn resolve_offer_finalize(
     offered: &StateFile,
     old_restored: &StateFile,
 ) -> Result<(), HandoffAbort> {
-    match state::finalize_offer(
-        &shared.state_path,
-        &offered.token,
-        offered.epoch,
-        old_restored,
-    ) {
-        Ok(state::OfferCheck::NewAccepted | state::OfferCheck::Superseded) => Ok(()),
-        Ok(state::OfferCheck::RestoredOld) => Err(HandoffAbort {
-            restored: Some(old_restored.clone()),
-        }),
-        Ok(state::OfferCheck::OldStillOwner) | Err(_) => Err(HandoffAbort::none()),
+    for attempt in 0..20 {
+        match state::finalize_offer(
+            &shared.state_path,
+            &offered.token,
+            offered.epoch,
+            old_restored,
+        ) {
+            Ok(state::OfferCheck::NewAccepted | state::OfferCheck::Superseded) => return Ok(()),
+            Ok(state::OfferCheck::RestoredOld) => {
+                return Err(HandoffAbort::restored(old_restored.clone()));
+            }
+            Ok(state::OfferCheck::OldStillOwner) => return Err(HandoffAbort::none()),
+            Err(_) if attempt < 19 => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => {
+                return Err(HandoffAbort::restored_with_repair(
+                    old_restored.clone(),
+                    offered,
+                ));
+            }
+        }
     }
+    Err(HandoffAbort::none())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -918,36 +1010,41 @@ fn perform_handoff(
             resolve_offer_finalize(shared, &offered, &old_restored)
         }
         _ => {
-            let accepted_alive = match state::read_state(&shared.state_path) {
-                Ok(Some(current))
-                    if current.token == offered.token
+            let offered_accepted = match state::read_state(&shared.state_path) {
+                Ok(Some(current)) => {
+                    current.token == offered.token
                         && current.epoch == offered.epoch
-                        && current.accepted =>
-                {
-                    platform::probe_control(&hello.new_control)
+                        && current.accepted
                 }
-                _ => false,
+                Ok(None) => false,
+                Err(_) => return Err(HandoffAbort::none()),
             };
-            if accepted_alive {
-                return Ok(());
-            }
-            if let Ok(Some(current)) = state::read_state(&shared.state_path)
-                && current.token == offered.token
-                && current.epoch == offered.epoch
-                && current.accepted
-                && matches!(
-                    state::restore_if_new_crashed(
+            if offered_accepted {
+                if platform::probe_control(&hello.new_control) {
+                    return Ok(());
+                }
+                let mut restore_error = false;
+                for attempt in 0..20 {
+                    match state::restore_if_new_crashed(
                         &shared.state_path,
                         &offered.token,
                         offered.epoch,
                         &old_restored,
-                    ),
-                    Ok(true)
-                )
-            {
-                return Err(HandoffAbort {
-                    restored: Some(old_restored),
-                });
+                    ) {
+                        Ok(true) => return Err(HandoffAbort::restored(old_restored)),
+                        Ok(false) => break,
+                        Err(_) if attempt < 19 => {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        Err(_) => {
+                            restore_error = true;
+                            break;
+                        }
+                    }
+                }
+                if restore_error {
+                    return Err(HandoffAbort::restored_with_repair(old_restored, &offered));
+                }
             }
             resolve_offer_finalize(shared, &offered, &old_restored)
         }

@@ -295,8 +295,8 @@ pub(crate) fn commit_accepted(path: &Path, new_token: &str, new_epoch: u64) -> i
     Ok(current.token == new_token && current.epoch == new_epoch && current.accepted)
 }
 
-/// Restores the old owner if the offered new owner accepted ownership but its
-/// control endpoint is unreachable and it appears to have died.
+/// Restores the old owner while the discovery file still describes the offered
+/// new owner, which has been found unreachable.
 pub(crate) fn restore_if_new_crashed(
     path: &Path,
     new_token: &str,
@@ -308,7 +308,7 @@ pub(crate) fn restore_if_new_crashed(
     let Some(current) = read_state_unlocked(path)? else {
         return Ok(false);
     };
-    if current.token != new_token || current.epoch != new_epoch || !current.accepted {
+    if current.token != new_token || current.epoch != new_epoch {
         return Ok(false);
     }
     write_state_at_locked(path, old_restored)?;

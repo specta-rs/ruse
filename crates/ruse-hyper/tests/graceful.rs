@@ -629,3 +629,155 @@ async fn cancelling_graceful_server_before_shutdown_closes_connections() {
         .expect("cancelled server closes connections before shutdown");
     assert!(matches!(read, Ok(0) | Err(_)), "got {read:?}");
 }
+
+#[tokio::test]
+async fn sleeping_websocket_handler_still_gets_a_close_frame_on_drain() {
+    let sleeping = WsApi::get("sleep", "/sleep").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|socket| async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(socket);
+        })))
+    });
+    let router = Router::new().with(sleeping);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (shutdown, signal) = oneshot::channel::<()>();
+    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
+        listener,
+        router,
+        async {
+            let _ = signal.await;
+        },
+        DrainOptions::new()
+            .upgrades(UpgradeDrain::Immediate)
+            .upgrade_close_grace(Duration::from_millis(50)),
+    ));
+
+    let request = format!("ws://{address}/sleep")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    shutdown.send(()).unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("close frame arrives even though handler is sleeping")
+        .expect("socket still open")
+        .expect("valid frame");
+    assert!(
+        matches!(message, Message::Close(_)),
+        "expected close frame, got {message:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("server finishes after grace")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn draining_split_websocket_closes_both_halves() {
+    let split = WsApi::get("split", "/split").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|socket| async move {
+            let (mut sender, mut receiver) = socket.split();
+            let reader = async move { while let Some(Ok(_message)) = receiver.recv().await {} };
+            let writer = async move {
+                loop {
+                    if sender
+                        .send(WsOut {
+                            text: "tick".into(),
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            futures_util::future::join(reader, writer).await;
+        })))
+    });
+    let router = Router::new().with(split);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (shutdown, signal) = oneshot::channel::<()>();
+    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
+        listener,
+        router,
+        async {
+            let _ = signal.await;
+        },
+        DrainOptions::new().upgrades(UpgradeDrain::Immediate),
+    ));
+
+    let request = format!("ws://{address}/split")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("first frame")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Message::Text(_)));
+
+    shutdown.send(()).unwrap();
+    let mut saw_close = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, socket.next()).await {
+            Ok(Some(Ok(Message::Close(_)))) => {
+                saw_close = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(_)) | None) | Err(_) => break,
+        }
+    }
+    assert!(saw_close, "expected a websocket close frame");
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("server finishes")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_graceful_server_with_active_websocket_closes_it() {
+    let router = ws_router();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
+        listener,
+        router,
+        std::future::pending::<()>(),
+        DrainOptions::new()
+            .upgrades(UpgradeDrain::Wait)
+            .upgrade_close_grace(Duration::from_millis(100)),
+    ));
+
+    let mut socket = ws_echo(address).await;
+    server.abort();
+    let _ = server.await;
+    let mut saw_close = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, socket.next()).await {
+            Ok(Some(Ok(Message::Close(_)))) => {
+                saw_close = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(_)) | None) | Err(_) => break,
+        }
+    }
+    assert!(
+        saw_close,
+        "expected a websocket close frame on cancellation"
+    );
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(2), socket.get_mut().read(&mut byte))
+        .await
+        .expect("cancelled server closes the websocket");
+    assert!(matches!(read, Ok(0) | Err(_)), "got {read:?}");
+}

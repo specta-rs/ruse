@@ -30,7 +30,6 @@ use ruse::{
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{
-        Notify,
         mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
         watch,
     },
@@ -340,6 +339,7 @@ where
     tokio::pin!(shutdown);
     loop {
         let accepted = tokio::select! {
+            biased;
             () = &mut shutdown => break,
             accepted = listener.accept() => accepted,
         };
@@ -351,6 +351,7 @@ where
             // still allowing shutdown to proceed.
             Err(_) => {
                 tokio::select! {
+                    biased;
                     () = &mut shutdown => break,
                     () = tokio::time::sleep(ACCEPT_BACKOFF) => continue,
                 }
@@ -609,7 +610,6 @@ fn is_connection_error(error: &io::Error) -> bool {
 pub(crate) struct Tasks {
     count: watch::Sender<usize>,
     upgraded_close: watch::Sender<bool>,
-    close_signal: Arc<UpgradeClose>,
     #[cfg(feature = "websocket")]
     close_grace: std::time::Duration,
 }
@@ -623,10 +623,6 @@ impl Tasks {
         Arc::new(Self {
             count,
             upgraded_close,
-            close_signal: Arc::new(UpgradeClose {
-                closed: AtomicBool::new(false),
-                notify: Arc::new(Notify::new()),
-            }),
             #[cfg(feature = "websocket")]
             close_grace,
         })
@@ -658,43 +654,13 @@ impl Tasks {
         self.upgraded_close.subscribe()
     }
 
-    #[cfg(feature = "websocket")]
-    pub(crate) fn upgraded_close_signal(&self) -> Arc<UpgradeClose> {
-        Arc::clone(&self.close_signal)
-    }
-
     pub(crate) fn close_upgraded(&self) {
         let _ = self.upgraded_close.send_replace(true);
-        self.close_signal.close();
     }
 
     async fn wait_zero(&self) {
         let mut receiver = self.count.subscribe();
         let _ = receiver.wait_for(|&count| count == 0).await;
-    }
-}
-
-/// A pollable close signal shared with upgraded connections.
-pub(crate) struct UpgradeClose {
-    closed: AtomicBool,
-    notify: Arc<Notify>,
-}
-
-impl UpgradeClose {
-    pub(crate) fn close(&self) {
-        if !self.closed.swap(true, Ordering::SeqCst) {
-            self.notify.notify_waiters();
-        }
-    }
-
-    #[cfg(feature = "websocket")]
-    pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
-    }
-
-    #[cfg(feature = "websocket")]
-    pub(crate) fn notified(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        Box::pin(self.notify.clone().notified_owned())
     }
 }
 

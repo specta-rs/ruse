@@ -704,9 +704,10 @@ async fn concurrent_replacements_are_rejected_without_duplicating_workers() {
         result = &mut first => ("second", result, &mut second),
         result = &mut second => ("first", result, &mut first),
     };
+    let loser_error = loser_result.unwrap().unwrap_err();
     assert!(
-        loser_result.unwrap().is_err(),
-        "the losing replacement must be rejected"
+        matches!(loser_error, RestartError::Protocol(_)),
+        "the losing replacement must be rejected as a protocol error: {loser_error}"
     );
     wait_version(address, winner).await;
 
@@ -761,8 +762,8 @@ fn stale_discovery_and_control_socket_are_recovered() {
     // Recreate a stale discovery file and control socket left by a crash.
     fs::write(&discovery, &bytes).unwrap();
     fs::set_permissions(&discovery, fs::Permissions::from_mode(0o600)).unwrap();
-    if let Some(path) = socket_path {
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    if let Some(ref path) = socket_path {
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
         drop(listener);
     }
 
@@ -779,6 +780,12 @@ fn stale_discovery_and_control_socket_are_recovered() {
         wait_version(address, "new").await;
         let response = get(address, "/version").await.unwrap();
         assert!(response.contains(r#"{"version":"new"}"#), "{response}");
+        if let Some(old_socket) = socket_path {
+            assert!(
+                !old_socket.exists(),
+                "stale control socket should be removed on startup"
+            );
+        }
         task.abort();
         let _ = task.await;
     });
