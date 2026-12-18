@@ -781,3 +781,92 @@ async fn cancelling_graceful_server_with_active_websocket_closes_it() {
         .expect("cancelled server closes the websocket");
     assert!(matches!(read, Ok(0) | Err(_)), "got {read:?}");
 }
+
+#[tokio::test]
+async fn non_reading_client_does_not_block_drain() {
+    let firehose = WsApi::get("firehose", "/firehose").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {
+            loop {
+                if socket
+                    .send_message(ruse::ws::Message::Text("x".repeat(64 * 1024)))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })))
+    });
+    let router = Router::new().with(firehose);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (shutdown, signal) = oneshot::channel::<()>();
+    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
+        listener,
+        router,
+        async {
+            let _ = signal.await;
+        },
+        DrainOptions::new()
+            .upgrades(UpgradeDrain::Immediate)
+            .upgrade_close_grace(Duration::from_millis(100)),
+    ));
+
+    let request = format!("ws://{address}/firehose")
+        .into_client_request()
+        .unwrap();
+    let socket = tokio_tungstenite::connect_async(request).await.unwrap().0;
+    // Let the handler fill the send buffer while the client never reads.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shutdown.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("retired server must not hang on a non-reading websocket client")
+        .unwrap()
+        .unwrap();
+    drop(socket);
+}
+
+#[tokio::test]
+async fn handler_close_frame_is_flushed_once() {
+    let closing = WsApi::get("closing", "/closing").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {
+            let _ = socket.recv().await;
+            let _ = socket
+                .close(Some(ruse::ws::CloseFrame {
+                    code: 1000,
+                    reason: "bye".into(),
+                }))
+                .await;
+        })))
+    });
+    let router = Router::new().with(closing);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+
+    let request = format!("ws://{address}/closing")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::text(r#"{"text":"hi"}"#))
+        .await
+        .unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("close frame")
+        .unwrap()
+        .unwrap();
+    let Message::Close(Some(frame)) = message else {
+        panic!("expected a close frame with a code, got {message:?}");
+    };
+    assert_eq!(u16::from(frame.code), 1000);
+    assert_eq!(frame.reason.as_str(), "bye");
+    let next = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("closed");
+    assert!(next.is_none());
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}

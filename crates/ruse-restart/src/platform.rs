@@ -114,7 +114,12 @@ mod imp {
         stream.set_write_timeout(Some(timeout))
     }
 
-    pub(crate) fn peer_is_same_user(_stream: &ControlStream) -> bool {
+    #[allow(clippy::unnecessary_wraps)]
+    pub(crate) fn authenticated_peer_pid(_stream: &ControlStream) -> Option<u32> {
+        Some(0)
+    }
+
+    pub(crate) fn validate_peer_pid(_authenticated: u32, _claimed: u32) -> bool {
         true
     }
 
@@ -345,7 +350,9 @@ mod imp {
             }
         }
         // Remove discovery records whose control endpoint is dead, along with
-        // the socket they referenced.
+        // the socket they referenced. Removal is serialized with state writes
+        // and re-checked against the exact stale record so a concurrent fresh
+        // write can never be unlinked.
         for entry in &entries {
             let path = entry.path();
             if path.extension().is_none_or(|ext| ext != "json") {
@@ -354,7 +361,7 @@ mod imp {
             let Ok(metadata) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if !metadata.file_type().is_file() {
+            if !metadata.file_type().is_file() || metadata.uid() != uid {
                 continue;
             }
             let Ok(bytes) = fs::read(&path) else {
@@ -364,7 +371,12 @@ mod imp {
                 continue;
             };
             let ControlEndpoint::Unix { path: socket } = &state.control;
-            if socket.parent() != Some(state_dir) {
+            let Some(suffix) = state.token.get(..16) else {
+                continue;
+            };
+            if !suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || socket != &state_dir.join(format!("s-{suffix}.sock"))
+            {
                 continue;
             }
             let dead = matches!(
@@ -378,9 +390,11 @@ mod imp {
                             | io::ErrorKind::ConnectionAborted
                     )
             );
-            if dead {
+            if dead
+                && crate::state::remove_stale_if_matches(&path, &state.token, state.epoch)
+                    .unwrap_or(false)
+            {
                 let _ = fs::remove_file(socket);
-                let _ = fs::remove_file(&path);
             }
         }
         for entry in entries {
@@ -811,25 +825,26 @@ mod imp {
         None
     }
 
-    pub(crate) fn peer_is_same_user(stream: &ControlStream) -> bool {
+    pub(crate) fn authenticated_peer_pid(stream: &ControlStream) -> Option<u32> {
         let (Ok(local), Ok(peer)) = (stream.local_addr(), stream.peer_addr()) else {
-            return false;
+            return None;
         };
         let (SocketAddr::V4(local), SocketAddr::V4(peer)) = (local, peer) else {
-            return false;
+            return None;
         };
-        let Some(pid) = tcp_owner_pid(
+        let pid = tcp_owner_pid(
             peer.ip().octets(),
             peer.port(),
             local.ip().octets(),
             local.port(),
-        ) else {
-            return false;
-        };
-        let Ok(current) = current_user_sid() else {
-            return false;
-        };
-        process_user_sid(pid).is_ok_and(|sid| sid == current)
+        )?;
+        let current = current_user_sid().ok()?;
+        let sid = process_user_sid(pid).ok()?;
+        (sid == current).then_some(pid)
+    }
+
+    pub(crate) fn validate_peer_pid(authenticated: u32, claimed: u32) -> bool {
+        authenticated != 0 && claimed != 0 && authenticated == claimed
     }
 
     pub(crate) fn try_clone_stream(stream: &StdControlStream) -> io::Result<StdControlStream> {

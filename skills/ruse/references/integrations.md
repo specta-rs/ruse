@@ -7,14 +7,15 @@ ruse_hyper::serve("0.0.0.0:3000", router).await?;          // &str, SocketAddr, 
 ruse_hyper::serve(tokio::net::TcpListener::bind(addr).await?, router).await?; // or a listener
 ```
 
-`serve` validates the router first (`ServeError::Validation`), then serves
-HTTP/1.1 with streaming bodies and WebSocket upgrades, and runs until an I/O
-error (`ServeError::Io`). To stop accepting and drain connections, use
-`ruse_hyper::serve_with_graceful_shutdown(listener, router, shutdown_future)`;
-dropping the plain `serve` future only closes the listener, while connections
-already accepted keep running. Build the router however you like, including
-`async` setup, before calling either. Docs: <https://docs.rs/ruse-hyper>,
-<https://hyper.rs>.
+`serve` validates the router and binds the listener first (returning only
+`ServeError::Validation` or `ServeError::Io` on startup failure), then serves
+HTTP/1.1 with streaming bodies and WebSocket upgrades until the future is
+dropped; accept errors after binding are retried. Dropping the plain `serve`
+future only closes the listener, while connections already accepted keep
+running. To stop accepting and drain connections, use
+`ruse_hyper::serve_with_graceful_shutdown(listener, router, shutdown_future)`.
+Build the router however you like, including `async` setup, before calling
+either. Docs: <https://docs.rs/ruse-hyper>, <https://hyper.rs>.
 
 For zero-downtime restarts between builds, use the optional `ruse-restart`
 crate: no supervisor process or systemd integration is needed. In the app, call
