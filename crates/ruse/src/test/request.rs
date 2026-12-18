@@ -109,28 +109,47 @@ impl<'a> TestRequest<'a> {
     /// Appends a request header.
     ///
     /// Repeated calls with the same name append values, such as several
-    /// `Cookie` or `Accept` lines. Panics when `name` or `value` isn't valid
-    /// for an HTTP header.
+    /// `Cookie` or `Accept` lines.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `name` isn't a valid header name or `value` isn't a valid
+    /// header value, naming the header in the message.
+    #[track_caller]
     pub fn header(mut self, name: &str, value: impl AsRef<str>) -> Self {
-        self.headers.append(
-            HeaderName::from_bytes(name.as_bytes()).expect("valid header name"),
-            HeaderValue::from_str(value.as_ref()).expect("valid header value"),
-        );
+        let value = value.as_ref();
+        let header_name = HeaderName::from_bytes(name.as_bytes())
+            .unwrap_or_else(|error| panic!("invalid header name `{name}`: {error}"));
+        let header_value = HeaderValue::from_str(value)
+            .unwrap_or_else(|error| panic!("invalid value for header `{name}`: {error}"));
+        self.headers.append(header_name, header_value);
         self
     }
 
     /// Sets `Authorization: Bearer <token>`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `token` can't be sent in a header value, such as when it
+    /// contains a newline.
+    #[track_caller]
     pub fn bearer(mut self, token: &str) -> Self {
-        let value = HeaderValue::from_str(&format!("Bearer {token}")).expect("valid bearer token");
+        let value = HeaderValue::from_str(&format!("Bearer {token}"))
+            .unwrap_or_else(|error| panic!("invalid bearer token: {error}"));
         self.headers.insert(AUTHORIZATION, value);
         self
     }
 
     /// Sends a JSON body and sets `Content-Type: application/json`.
     ///
+    /// # Panics
+    ///
     /// Panics when `body` fails to serialize.
+    #[track_caller]
     pub fn json(mut self, body: impl Serialize) -> Self {
-        self.body = Body::from(serde_json::to_vec(&body).expect("serialize JSON body"));
+        let body = serde_json::to_vec(&body)
+            .unwrap_or_else(|error| panic!("failed to serialize JSON body: {error}"));
+        self.body = Body::from(body);
         self.headers
             .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         self
@@ -191,7 +210,7 @@ impl<'a> TestRequest<'a> {
             .method(method.clone())
             .uri(path.as_str())
             .body(body)
-            .expect("valid test request");
+            .unwrap_or_else(|error| panic!("{method} {path} isn't a valid test request: {error}"));
         *request.headers_mut() = headers;
 
         let response = router.handle(request).await;

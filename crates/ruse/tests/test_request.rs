@@ -277,3 +277,46 @@ async fn send_validates_the_router() {
         .with(PING.handle(ping));
     let _ = TestRequest::get(&router, "/ping").send().await;
 }
+
+struct Unserializable;
+
+impl Serialize for Unserializable {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("nope"))
+    }
+}
+
+#[tokio::test]
+#[should_panic(expected = "failed to serialize JSON body: nope")]
+async fn json_names_when_the_body_cannot_serialize() {
+    let router = router();
+    let _ = TestRequest::post(&router, "/users").json(&Unserializable);
+}
+
+#[tokio::test]
+#[should_panic(expected = "invalid header name `bad name`")]
+async fn header_names_an_invalid_name() {
+    let router = router();
+    let _ = TestRequest::get(&router, "/tags").header("bad name", "value");
+}
+
+#[tokio::test]
+#[should_panic(expected = "invalid value for header `x-tag`")]
+async fn header_names_an_invalid_value() {
+    let router = router();
+    let _ = TestRequest::get(&router, "/tags").header("x-tag", "a\nb");
+}
+
+#[tokio::test]
+#[should_panic(expected = "invalid bearer token")]
+async fn bearer_names_an_invalid_token() {
+    let router = router();
+    let _ = TestRequest::get(&router, "/whoami").bearer("a\nb");
+}
+
+#[tokio::test]
+#[should_panic(expected = "GET not a path isn't a valid test request")]
+async fn request_build_failure_names_the_request() {
+    let router = router();
+    let _ = TestRequest::get(&router, "not a path").send().await;
+}
