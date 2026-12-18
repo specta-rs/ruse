@@ -318,7 +318,9 @@ async fn rejects_path_traversal() {
 
 #[tokio::test]
 async fn streams_large_disk_files_in_bounded_chunks() {
-    let contents: Vec<u8> = (0..300 * 1024)
+    // Larger than the size hashed in memory, so even the first request
+    // streams the file.
+    let contents: Vec<u8> = (0..3 * 1024 * 1024)
         .map(|index| u8::try_from(index % 251).unwrap())
         .collect();
     let site = TempSite::new(&[]);
@@ -345,6 +347,39 @@ async fn streams_large_disk_files_in_bounded_chunks() {
     }
     assert!(chunks > 1);
     assert_eq!(collected, contents);
+}
+
+/// A disk file's `ETag` is cached once the file has settled, and a rewrite
+/// with the same length still changes it.
+#[tokio::test]
+async fn cached_disk_etags_follow_rewrites() {
+    let site = TempSite::new(&[("page.txt", "version one")]);
+    let assets = site.assets();
+    // Files changed in the last two seconds are never cached.
+    std::thread::sleep(std::time::Duration::from_millis(2200));
+
+    let first = call(assets.clone(), request(Method::GET, "/page.txt", &[])).await;
+    let first_etag = header(&first, "etag").unwrap();
+    assert_eq!(first_etag, ruse_static::etag(b"version one"));
+    assert_eq!(body(first).await, b"version one");
+
+    // Served again from the cached tag; a match is a `304`.
+    let cached = call(
+        assets.clone(),
+        request(Method::GET, "/page.txt", &[("if-none-match", &first_etag)]),
+    )
+    .await;
+    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+
+    // Same length, rewritten in place: the change time moves, so the cached
+    // tag is not reused.
+    fs::write(site.root.join("page.txt"), "version two").unwrap();
+    let second = call(assets, request(Method::GET, "/page.txt", &[])).await;
+    assert_eq!(
+        header(&second, "etag").unwrap(),
+        ruse_static::etag(b"version two")
+    );
+    assert_eq!(body(second).await, b"version two");
 }
 
 #[tokio::test]

@@ -1,26 +1,46 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
+    fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
     task::{Context, Poll},
+    time::{Duration, SystemTime},
 };
 
 use futures_core::Stream;
 use http::{
-    HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode,
+    HeaderMap, HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode,
     header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, ETAG},
 };
-use ruse::{Body, Router, bytes::Bytes};
+use ruse::{
+    Body, Router,
+    bytes::{Bytes, BytesMut},
+};
 
-use crate::conditional::{EntityHeaders, etag, etag_reader};
+use crate::conditional::{etag, etag_matches_headers, etag_reader};
 
 const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
 const HTML_CACHE: &str = "no-cache";
 const PUBLIC_CACHE: &str = "public, max-age=3600";
 
+/// Disk files up to this size are read into memory with a single `read`
+/// instead of being streamed.
+const SMALL_FILE: u64 = 256 * 1024;
+/// A disk file whose `ETag` isn't cached is hashed and served from the same
+/// buffer when it's at most this size; larger ones are hashed in a separate
+/// pass and then streamed.
+const HASH_IN_MEMORY: u64 = 1024 * 1024;
+/// The chunk size for streaming larger disk files.
+const CHUNK: usize = 64 * 1024;
+/// How long after its last change a disk file's `ETag` may be cached. A file
+/// changed more recently is rehashed on every request, so a rewrite within
+/// the file system's timestamp granularity can't leave a stale tag.
+const RACY_WINDOW: Duration = Duration::from_secs(2);
+/// The most disk `ETag`s kept; the cache is cleared when it fills up.
+const ETAG_CACHE_LIMIT: usize = 4096;
 /// One file compiled into the binary, for [`StaticAssets::embedded`].
 ///
 /// [`bundled!`](crate::bundled) generates these with [`include_bytes!`] in
@@ -55,28 +75,136 @@ struct EmbeddedSite {
     files: HashMap<&'static str, EmbeddedEntry>,
 }
 
+/// An embedded file with its response headers computed up front.
 #[derive(Debug)]
 struct EmbeddedEntry {
     bytes: &'static [u8],
-    etag: String,
+    etag: HeaderValue,
+    content_type: HeaderValue,
+    cache_control: HeaderValue,
+}
+
+#[derive(Debug)]
+struct DiskSite {
+    root: PathBuf,
+    /// The canonical `root`, once it exists. Refreshed when a file seems to
+    /// escape it, in case the root was replaced.
+    canonical_root: Mutex<Option<Arc<Path>>>,
+    /// `ETag`s of files that haven't changed recently, by canonical path.
+    etags: Mutex<HashMap<PathBuf, (Stamp, HeaderValue)>>,
+}
+
+/// What identifies a version of a disk file without reading it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+
+impl Stamp {
+    fn of(metadata: &Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            #[cfg(unix)]
+            inode: (metadata.dev(), metadata.ino()),
+        }
+    }
+
+    /// Whether the file last changed long enough ago that a rewrite would
+    /// show up as a different stamp.
+    fn is_settled(&self) -> bool {
+        #[cfg(unix)]
+        let changed = u64::try_from(self.changed.0)
+            .ok()
+            .map(|secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+        #[cfg(not(unix))]
+        let changed = None;
+        let newest = self.modified.max(changed);
+        newest
+            .and_then(|newest| SystemTime::now().duration_since(newest).ok())
+            .is_some_and(|age| age > RACY_WINDOW)
+    }
+}
+
+impl DiskSite {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            canonical_root: Mutex::new(None),
+            etags: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The canonical root, computed again when `refresh` is set.
+    fn canonical_root(&self, refresh: bool) -> io::Result<Arc<Path>> {
+        let mut cached = self
+            .canonical_root
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !refresh && let Some(root) = &*cached {
+            return Ok(root.clone());
+        }
+        let root: Arc<Path> = self.root.canonicalize()?.into();
+        *cached = Some(root.clone());
+        Ok(root)
+    }
+
+    fn cached_etag(&self, path: &Path, stamp: &Stamp) -> Option<HeaderValue> {
+        let etags = self
+            .etags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        etags
+            .get(path)
+            .filter(|(cached, _)| cached == stamp)
+            .map(|(_, etag)| etag.clone())
+    }
+
+    fn store_etag(&self, path: PathBuf, stamp: Stamp, etag: &HeaderValue) {
+        if !stamp.is_settled() {
+            return;
+        }
+        let mut etags = self
+            .etags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if etags.len() >= ETAG_CACHE_LIMIT {
+            etags.clear();
+        }
+        etags.insert(path, (stamp, etag.clone()));
+    }
 }
 
 #[derive(Clone, Debug)]
 enum Source {
-    Disk(PathBuf),
+    Disk(Arc<DiskSite>),
     Embedded(Arc<EmbeddedSite>),
 }
 
-struct Resource {
-    content: ResourceContent,
-    etag: Option<String>,
+/// A file that exists, ready to answer a request.
+enum Resource {
+    Embedded {
+        bytes: &'static [u8],
+        etag: HeaderValue,
+        content_type: HeaderValue,
+        cache_control: HeaderValue,
+    },
+    Disk {
+        file: File,
+        path: PathBuf,
+        stamp: Stamp,
+        etag: Option<HeaderValue>,
+    },
 }
-
-enum ResourceContent {
-    Bytes(Cow<'static, [u8]>),
-    File(std::fs::File),
-}
-
 /// A static site served by a Ruse router fallback.
 ///
 /// Create one with [`disk`](Self::disk), [`embedded`](Self::embedded) or
@@ -141,7 +269,9 @@ impl StaticAssets {
     /// every path `404`, and changes on disk are visible on the next request.
     /// A relative `root` is resolved against the process's working directory.
     ///
-    /// The `ETag` is recomputed from the file's bytes on every request. Only
+    /// The `ETag` is the SHA-256 of the file's bytes. It's cached while the
+    /// file's size, modification and change times stay the same; a file
+    /// changed in the last two seconds is hashed again on every request. Only
     /// regular files are served. Symlinks are followed as long as the file
     /// they resolve to is inside `root`; one that leads outside it is a
     /// `404`. I/O errors other than "not found" produce an empty
@@ -175,7 +305,7 @@ impl StaticAssets {
     /// # }
     /// ```
     pub fn disk(root: impl Into<PathBuf>) -> Self {
-        Self::new(Source::Disk(root.into()))
+        Self::new(Source::Disk(Arc::new(DiskSite::new(root.into()))))
     }
 
     /// Serves files embedded in the binary.
@@ -210,9 +340,11 @@ impl StaticAssets {
         for file in files {
             entries
                 .entry(file.path.trim_start_matches('/'))
-                .or_insert_with(|| EmbeddedEntry {
+                .or_insert_with_key(|path| EmbeddedEntry {
                     bytes: file.bytes,
-                    etag: etag(file.bytes),
+                    etag: header_etag(&etag(file.bytes)),
+                    content_type: HeaderValue::from_static(content_type(path)),
+                    cache_control: HeaderValue::from_static(cache_control(path)),
                 });
         }
         Self::new(Source::Embedded(Arc::new(EmbeddedSite { files: entries })))
@@ -458,16 +590,13 @@ impl StaticAssets {
     /// assert_eq!(post.headers()["allow"], "GET, HEAD");
     /// ```
     pub fn serve(&self, request: &HttpRequest<Body>) -> HttpResponse<Body> {
-        let path = request.uri().path();
-        let Some((segments, trailing_slash)) = decode_segments(path) else {
-            return empty_response(StatusCode::FORBIDDEN)
-                .body(Body::empty())
-                .unwrap_or_else(|_| HttpResponse::new(Body::empty()));
+        let Some((relative, trailing_slash)) = decode_path(request.uri().path()) else {
+            return empty(StatusCode::FORBIDDEN);
         };
-        let excluded = self.is_excluded(&normalized_path(&segments));
+        let excluded = self.is_excluded(&relative);
 
-        let Ok(resolved) = self.resolve(&segments, trailing_slash) else {
-            return server_error();
+        let Ok(resolved) = self.resolve(&relative, trailing_slash) else {
+            return empty(StatusCode::INTERNAL_SERVER_ERROR);
         };
 
         let method = request.method();
@@ -476,220 +605,304 @@ impl StaticAssets {
                 match self.spa_index.map(|index| self.read(index)) {
                     Some(Ok(Some(_))) => true,
                     Some(Ok(None)) | None => false,
-                    Some(Err(_)) => return server_error(),
+                    Some(Err(_)) => return empty(StatusCode::INTERNAL_SERVER_ERROR),
                 }
             } else {
                 false
             };
             if resolved.is_some() || spa_available {
-                return empty_response(StatusCode::METHOD_NOT_ALLOWED)
-                    .header(ALLOW, HeaderValue::from_static("GET, HEAD"))
-                    .body(Body::empty())
-                    .unwrap_or_else(|_| server_error());
+                let mut response = empty(StatusCode::METHOD_NOT_ALLOWED);
+                response
+                    .headers_mut()
+                    .insert(ALLOW, HeaderValue::from_static("GET, HEAD"));
+                return response;
             }
-            return empty_response(StatusCode::NOT_FOUND)
-                .body(Body::empty())
-                .unwrap_or_else(|_| HttpResponse::new(Body::empty()));
+            return empty(StatusCode::NOT_FOUND);
         }
 
         if let Some((relative, resource)) = resolved {
-            return match respond(request, &relative, resource) {
-                Ok(response) => response,
-                Err(_) => server_error(),
-            };
+            return self.respond(request, &relative, resource);
         }
 
         if let Some(index) = self.spa_index
             && !excluded
         {
             match self.read(index) {
-                Ok(Some(resource)) => {
-                    return match respond(request, index, resource) {
-                        Ok(response) => response,
-                        Err(_) => server_error(),
-                    };
-                }
+                Ok(Some(resource)) => return self.respond(request, index, resource),
                 Ok(None) => {}
-                Err(_) => return server_error(),
+                Err(_) => return empty(StatusCode::INTERNAL_SERVER_ERROR),
             }
         }
 
-        empty_response(StatusCode::NOT_FOUND)
-            .body(Body::empty())
-            .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
+        empty(StatusCode::NOT_FOUND)
     }
 
-    fn is_excluded(&self, path: &str) -> bool {
+    /// Whether `relative` (without a leading `/`) is under an excluded prefix.
+    fn is_excluded(&self, relative: &str) -> bool {
         self.excluded_prefixes.iter().any(|prefix| {
-            let prefix = prefix.as_str();
-            path == prefix
-                || path
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with('/'))
+            let prefix = &prefix[1..];
+            relative
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         })
     }
 
-    fn resolve(
+    fn resolve<'a>(
         &self,
-        segments: &[String],
+        relative: &'a str,
         trailing_slash: bool,
-    ) -> io::Result<Option<(String, Resource)>> {
-        if segments.is_empty() {
+    ) -> io::Result<Option<(Cow<'a, str>, Resource)>> {
+        if relative.is_empty() {
             return Ok(self
                 .read("index.html")?
-                .map(|resource| ("index.html".to_owned(), resource)));
+                .map(|resource| (Cow::Borrowed("index.html"), resource)));
         }
 
-        let base = segments.join("/");
-        let candidate = if trailing_slash {
-            format!("{base}/index.html")
-        } else {
-            base.clone()
-        };
-
-        if let Some(resource) = self.read(&candidate)? {
-            return Ok(Some((candidate, resource)));
+        if !trailing_slash && let Some(resource) = self.read(relative)? {
+            return Ok(Some((Cow::Borrowed(relative), resource)));
         }
 
-        if !trailing_slash {
-            let index = format!("{base}/index.html");
-            if let Some(resource) = self.read(&index)? {
-                return Ok(Some((index, resource)));
-            }
-        }
-
-        Ok(None)
+        let index = format!("{relative}/index.html");
+        Ok(self
+            .read(&index)?
+            .map(|resource| (Cow::Owned(index), resource)))
     }
 
     fn read(&self, relative: &str) -> io::Result<Option<Resource>> {
         match &self.source {
-            Source::Disk(root) => {
-                let Some(path) = disk_path(root, relative) else {
-                    return Ok(None);
-                };
-                let metadata = match std::fs::metadata(&path) {
-                    Ok(metadata) => metadata,
-                    Err(error) if is_missing_file(&error) => return Ok(None),
-                    Err(error) => return Err(error),
-                };
-                if !metadata.is_file() {
-                    return Ok(None);
+            Source::Embedded(site) => Ok(site.files.get(relative).map(|file| Resource::Embedded {
+                bytes: file.bytes,
+                etag: file.etag.clone(),
+                content_type: file.content_type.clone(),
+                cache_control: file.cache_control.clone(),
+            })),
+            Source::Disk(site) => read_disk(site, relative),
+        }
+    }
+
+    fn respond(
+        &self,
+        request: &HttpRequest<Body>,
+        relative: &str,
+        resource: Resource,
+    ) -> HttpResponse<Body> {
+        let head = request.method() == http::Method::HEAD;
+        match resource {
+            Resource::Embedded {
+                bytes,
+                etag,
+                content_type,
+                cache_control,
+            } => {
+                if etag_matches_headers(request.headers(), &etag) {
+                    return not_modified(etag, cache_control);
                 }
-                // A symlink may point anywhere; only serve files whose real
-                // path is still inside the root.
-                let real = match (root.canonicalize(), path.canonicalize()) {
-                    (Ok(root), Ok(real)) if real.starts_with(&root) => real,
-                    (Ok(_), Ok(_)) => return Ok(None),
-                    (Err(error), _) | (_, Err(error)) if is_missing_file(&error) => {
-                        return Ok(None);
-                    }
-                    (Err(error), _) | (_, Err(error)) => return Err(error),
+                let body = if head {
+                    Body::empty()
+                } else {
+                    Body::from(bytes)
                 };
-                match std::fs::File::open(&real) {
-                    Ok(file) => Ok(Some(Resource {
-                        content: ResourceContent::File(file),
-                        etag: None,
-                    })),
-                    Err(error) if is_missing_file(&error) => Ok(None),
-                    Err(error) => Err(error),
+                ok(body, content_type, cache_control, etag)
+            }
+            Resource::Disk {
+                file,
+                path,
+                stamp,
+                etag,
+            } => {
+                let Source::Disk(site) = &self.source else {
+                    return empty(StatusCode::INTERNAL_SERVER_ERROR);
+                };
+                match respond_disk(site, request, relative, head, file, path, stamp, etag) {
+                    Ok(response) => response,
+                    Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR),
                 }
             }
-            Source::Embedded(site) => Ok(site.files.get(relative).map(|file| Resource {
-                content: ResourceContent::Bytes(Cow::Borrowed(file.bytes)),
-                etag: Some(file.etag.clone()),
-            })),
         }
     }
 }
 
-fn respond(
+/// Opens `relative` below the disk root, if it's a regular file whose real
+/// path is inside the root.
+fn read_disk(site: &DiskSite, relative: &str) -> io::Result<Option<Resource>> {
+    let Some(path) = disk_path(&site.root, relative) else {
+        return Ok(None);
+    };
+    // A plain `stat` rules out missing paths and directories cheaply, before
+    // resolving every component of the path.
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if is_missing_file(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    // A symlink may point anywhere; only serve files whose real path is
+    // still inside the root.
+    let real = match path.canonicalize() {
+        Ok(real) => real,
+        Err(error) if is_missing_file(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let root = match site.canonical_root(false) {
+        Ok(root) => root,
+        Err(error) if is_missing_file(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !real.starts_with(&root) {
+        // The root may have been replaced since it was cached.
+        match site.canonical_root(true) {
+            Ok(root) if real.starts_with(&root) => {}
+            Ok(_) => return Ok(None),
+            Err(error) if is_missing_file(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    let file = match File::open(&real) {
+        Ok(file) => file,
+        Err(error) if is_missing_file(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let stamp = Stamp::of(&metadata);
+    let etag = site.cached_etag(&real, &stamp);
+    Ok(Some(Resource::Disk {
+        file,
+        path: real,
+        stamp,
+        etag,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn respond_disk(
+    site: &DiskSite,
     request: &HttpRequest<Body>,
     relative: &str,
-    resource: Resource,
+    head: bool,
+    mut file: File,
+    path: PathBuf,
+    stamp: Stamp,
+    etag: Option<HeaderValue>,
 ) -> io::Result<HttpResponse<Body>> {
-    let Resource {
-        content,
-        etag: cached_etag,
-    } = resource;
-    let (etag, source) = match content {
-        ResourceContent::Bytes(bytes) => {
-            let etag = cached_etag.unwrap_or_else(|| etag(bytes.as_ref()));
-            (etag, BodySource::Bytes(bytes))
+    let len = stamp.len;
+    let content_type = HeaderValue::from_static(content_type(relative));
+    let cache_control = HeaderValue::from_static(cache_control(relative));
+
+    // With no cached `ETag`, a small file is read once, hashed, and served
+    // from the same buffer.
+    let (etag, buffered) = match etag {
+        Some(etag) => (etag, None),
+        None if len <= HASH_IN_MEMORY => {
+            let bytes = read_exact_len(&mut file, len)?;
+            let etag = header_etag(&crate::conditional::etag(&bytes));
+            site.store_etag(path, stamp, &etag);
+            (etag, Some(bytes))
         }
-        ResourceContent::File(mut file) => {
-            let (etag, len) = etag_reader(&mut file)?;
+        None => {
+            let (tag, hashed) = etag_reader(&mut file)?;
+            if hashed != len {
+                return Err(io::Error::other(
+                    "the static file changed while it was read",
+                ));
+            }
             file.seek(SeekFrom::Start(0))?;
-            (etag, BodySource::File { file, len })
+            let etag = header_etag(&tag);
+            site.store_etag(path, stamp, &etag);
+            (etag, None)
         }
     };
-    let headers = EntityHeaders::new(etag);
-    let cache_control = cache_control(relative);
-    if headers.matches_headers(request.headers()) {
-        return Ok(empty_response(StatusCode::NOT_MODIFIED)
-            .header(
-                ETAG,
-                HeaderValue::from_str(&headers.etag).unwrap_or(HeaderValue::from_static("")),
-            )
-            .header(CACHE_CONTROL, HeaderValue::from_static(cache_control))
-            .body(Body::empty())
-            .unwrap_or_else(|_| HttpResponse::new(Body::empty())));
+
+    if etag_matches_headers(request.headers(), &etag) {
+        return Ok(not_modified(etag, cache_control));
     }
 
-    let body = if request.method() == http::Method::HEAD {
+    let body = if head || len == 0 {
         Body::empty()
+    } else if let Some(bytes) = buffered {
+        Body::from(bytes)
+    } else if len <= SMALL_FILE {
+        Body::from(read_exact_len(&mut file, len)?)
     } else {
-        match source {
-            BodySource::Bytes(Cow::Borrowed(slice)) => Body::from(slice),
-            BodySource::Bytes(Cow::Owned(vec)) => Body::from(vec),
-            BodySource::File { len: 0, .. } => Body::empty(),
-            BodySource::File { file, len } => Body::from_stream(FileChunks {
-                file,
-                remaining: len,
-            })
-            .with_length(len),
-        }
+        Body::from_stream(FileChunks {
+            file,
+            remaining: len,
+            buffer: BytesMut::new(),
+        })
+        .with_length(len)
     };
-
-    Ok(empty_response(StatusCode::OK)
-        .header(
-            CONTENT_TYPE,
-            HeaderValue::from_static(content_type(relative)),
-        )
-        .header(CACHE_CONTROL, HeaderValue::from_static(cache_control))
-        .header(
-            ETAG,
-            HeaderValue::from_str(&headers.etag).unwrap_or(HeaderValue::from_static("")),
-        )
-        .body(body)
-        .unwrap_or_else(|_| HttpResponse::new(Body::empty())))
+    Ok(ok(body, content_type, cache_control, etag))
 }
 
-enum BodySource {
-    Bytes(Cow<'static, [u8]>),
-    File { file: std::fs::File, len: u64 },
+fn header_etag(etag: &str) -> HeaderValue {
+    HeaderValue::from_str(etag).unwrap_or(HeaderValue::from_static(""))
+}
+
+/// Reads exactly `len` bytes, the file's size when it was opened.
+fn read_exact_len(file: &mut File, len: u64) -> io::Result<Bytes> {
+    let len = usize::try_from(len).map_err(|_| io::Error::other("the file is too large"))?;
+    let mut bytes = vec![0; len];
+    file.read_exact(&mut bytes)?;
+    Ok(Bytes::from(bytes))
+}
+
+fn ok(
+    body: Body,
+    content_type: HeaderValue,
+    cache_control: HeaderValue,
+    etag: HeaderValue,
+) -> HttpResponse<Body> {
+    let mut response = HttpResponse::new(body);
+    let headers = response.headers_mut();
+    *headers = HeaderMap::with_capacity(4);
+    headers.insert(CONTENT_TYPE, content_type);
+    headers.insert(CACHE_CONTROL, cache_control);
+    headers.insert(ETAG, etag);
+    response
+}
+
+fn not_modified(etag: HeaderValue, cache_control: HeaderValue) -> HttpResponse<Body> {
+    let mut response = empty(StatusCode::NOT_MODIFIED);
+    let headers = response.headers_mut();
+    *headers = HeaderMap::with_capacity(2);
+    headers.insert(ETAG, etag);
+    headers.insert(CACHE_CONTROL, cache_control);
+    response
+}
+
+fn empty(status: StatusCode) -> HttpResponse<Body> {
+    let mut response = HttpResponse::new(Body::empty());
+    *response.status_mut() = status;
+    response
 }
 
 /// A disk file streamed in bounded chunks instead of read into memory at once.
+///
+/// One buffer is reused: once the server has written a chunk and dropped it,
+/// the next `reserve` reclaims the same allocation.
 struct FileChunks {
-    file: std::fs::File,
+    file: File,
     remaining: u64,
+    buffer: BytesMut,
 }
 
 impl Stream for FileChunks {
     type Item = io::Result<Bytes>;
 
     fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        const CHUNK: usize = 64 * 1024;
         let this = self.get_mut();
         if this.remaining == 0 {
             return Poll::Ready(None);
         }
-        let limit = usize::try_from(this.remaining)
+        let want = usize::try_from(this.remaining)
             .unwrap_or(usize::MAX)
             .min(CHUNK);
-        let mut buffer = vec![0u8; limit];
+        this.buffer.reserve(want);
+        this.buffer.resize(want, 0);
         loop {
-            match this.file.read(&mut buffer) {
+            match this.file.read(&mut this.buffer[..]) {
                 Ok(0) => {
                     this.remaining = 0;
                     return Poll::Ready(Some(Err(io::Error::new(
@@ -699,8 +912,8 @@ impl Stream for FileChunks {
                 }
                 Ok(read) => {
                     this.remaining -= read as u64;
-                    buffer.truncate(read);
-                    return Poll::Ready(Some(Ok(Bytes::from(buffer))));
+                    this.buffer.truncate(read);
+                    return Poll::Ready(Some(Ok(this.buffer.split().freeze())));
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => {
@@ -710,10 +923,6 @@ impl Stream for FileChunks {
             }
         }
     }
-}
-
-fn normalized_path(segments: &[String]) -> String {
-    format!("/{}", segments.join("/"))
 }
 
 fn is_normal_segment(segment: &str) -> bool {
@@ -745,16 +954,6 @@ fn disk_path(root: &Path, relative: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-fn empty_response(status: StatusCode) -> http::response::Builder {
-    HttpResponse::builder().status(status)
-}
-
-fn server_error() -> HttpResponse<Body> {
-    empty_response(StatusCode::INTERNAL_SERVER_ERROR)
-        .body(Body::empty())
-        .unwrap_or_else(|_| HttpResponse::new(Body::empty()))
-}
-
 fn is_missing_file(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -768,76 +967,111 @@ fn is_missing_file(error: &io::Error) -> bool {
 fn cache_control(relative: &str) -> &'static str {
     if relative.starts_with("assets/") {
         IMMUTABLE_CACHE
-    } else if extension(relative).is_some_and(|extension| extension == "html" || extension == "htm")
-    {
+    } else if extension(relative).is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
+    }) {
         HTML_CACHE
     } else {
         PUBLIC_CACHE
     }
 }
 
-fn extension(relative: &str) -> Option<String> {
+fn extension(relative: &str) -> Option<&str> {
     relative
         .rsplit('/')
         .next()
         .and_then(|name| name.rsplit_once('.'))
-        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .map(|(_, extension)| extension)
 }
 
 fn content_type(relative: &str) -> &'static str {
-    let extension = extension(relative);
-
-    match extension.as_deref() {
-        Some("html" | "htm") => "text/html; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("js" | "mjs") => "text/javascript; charset=utf-8",
-        Some("json" | "map") => "application/json; charset=utf-8",
-        Some("txt") => "text/plain; charset=utf-8",
-        Some("xml") => "application/xml; charset=utf-8",
-        Some("svg") => "image/svg+xml; charset=utf-8",
-        Some("ico") => "image/x-icon",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("avif") => "image/avif",
-        Some("woff") => "font/woff",
-        Some("woff2") => "font/woff2",
-        Some("ttf") => "font/ttf",
-        Some("otf") => "font/otf",
-        Some("wasm") => "application/wasm",
-        Some("pdf") => "application/pdf",
-        Some("webmanifest") => "application/manifest+json; charset=utf-8",
+    let Some(extension) = extension(relative) else {
+        return "application/octet-stream";
+    };
+    // Lowercase into a stack buffer: every known extension is short.
+    let mut buffer = [0u8; 12];
+    let Some(lower) = buffer.get_mut(..extension.len()) else {
+        return "application/octet-stream";
+    };
+    lower.copy_from_slice(extension.as_bytes());
+    lower.make_ascii_lowercase();
+    match &*lower {
+        b"html" | b"htm" => "text/html; charset=utf-8",
+        b"css" => "text/css; charset=utf-8",
+        b"js" | b"mjs" => "text/javascript; charset=utf-8",
+        b"json" | b"map" => "application/json; charset=utf-8",
+        b"txt" => "text/plain; charset=utf-8",
+        b"xml" => "application/xml; charset=utf-8",
+        b"svg" => "image/svg+xml; charset=utf-8",
+        b"ico" => "image/x-icon",
+        b"png" => "image/png",
+        b"jpg" | b"jpeg" => "image/jpeg",
+        b"gif" => "image/gif",
+        b"webp" => "image/webp",
+        b"avif" => "image/avif",
+        b"woff" => "font/woff",
+        b"woff2" => "font/woff2",
+        b"ttf" => "font/ttf",
+        b"otf" => "font/otf",
+        b"wasm" => "application/wasm",
+        b"pdf" => "application/pdf",
+        b"webmanifest" => "application/manifest+json; charset=utf-8",
         _ => "application/octet-stream",
     }
 }
 
-fn decode_segments(path: &str) -> Option<(Vec<String>, bool)> {
+/// Decodes a request path into the site-relative path (no leading or
+/// trailing `/`, no empty segments) and whether it ended in `/`. `None`
+/// rejects the path.
+///
+/// A path that is already clean is borrowed, so the common case allocates
+/// nothing.
+fn decode_path(path: &str) -> Option<(Cow<'_, str>, bool)> {
     if !path.starts_with('/') {
         return None;
     }
-
-    let decoded = percent_decode(path)?;
-    if decoded.contains('\0') || decoded.contains('\\') {
-        return None;
+    match percent_decode(path)? {
+        Cow::Borrowed(decoded) => normalize(decoded),
+        Cow::Owned(decoded) => normalize(&decoded)
+            .map(|(relative, trailing)| (Cow::Owned(relative.into_owned()), trailing)),
     }
-
-    let trailing_slash = decoded.ends_with('/');
-    let mut segments = Vec::new();
-    for segment in decoded.split('/') {
-        if segment.is_empty() {
-            continue;
-        }
-        if !is_normal_segment(segment) {
-            return None;
-        }
-        segments.push(segment.to_owned());
-    }
-
-    Some((segments, trailing_slash))
 }
 
-fn percent_decode(value: &str) -> Option<String> {
+fn normalize(decoded: &str) -> Option<(Cow<'_, str>, bool)> {
+    if decoded.contains(['\0', '\\']) {
+        return None;
+    }
+    let trailing_slash = decoded.ends_with('/');
+    let trimmed = decoded.trim_matches('/');
+    let mut clean = true;
+    if !trimmed.is_empty() {
+        for segment in trimmed.split('/') {
+            if segment.is_empty() {
+                clean = false;
+            } else if !is_normal_segment(segment) {
+                return None;
+            }
+        }
+    }
+    let relative = if clean {
+        Cow::Borrowed(trimmed)
+    } else {
+        let mut joined = String::with_capacity(trimmed.len());
+        for segment in trimmed.split('/').filter(|segment| !segment.is_empty()) {
+            if !joined.is_empty() {
+                joined.push('/');
+            }
+            joined.push_str(segment);
+        }
+        Cow::Owned(joined)
+    };
+    Some((relative, trailing_slash))
+}
+
+fn percent_decode(value: &str) -> Option<Cow<'_, str>> {
+    if !value.contains('%') {
+        return Some(Cow::Borrowed(value));
+    }
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -855,7 +1089,7 @@ fn percent_decode(value: &str) -> Option<String> {
             index += 1;
         }
     }
-    String::from_utf8(out).ok()
+    String::from_utf8(out).ok().map(Cow::Owned)
 }
 
 fn hex_value(byte: u8) -> Option<u8> {
