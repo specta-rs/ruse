@@ -1185,9 +1185,9 @@ mod imp {
     }
 
     pub(crate) fn secure_state_dir_children(dir: &Path) -> io::Result<()> {
-        for entry in fs::read_dir(dir)? {
+        for entry in std::fs::read_dir(dir)? {
             let path = entry?.path();
-            let metadata = fs::symlink_metadata(&path)?;
+            let metadata = std::fs::symlink_metadata(&path)?;
             if metadata.file_type().is_file() {
                 secure_private_path(&path)?;
             }
