@@ -610,6 +610,7 @@ pub(crate) struct Tasks {
     count: watch::Sender<usize>,
     upgraded_close: watch::Sender<bool>,
     close_signal: Arc<UpgradeClose>,
+    #[cfg(feature = "websocket")]
     close_grace: std::time::Duration,
 }
 
@@ -617,6 +618,8 @@ impl Tasks {
     pub(crate) fn new(close_grace: std::time::Duration) -> Arc<Self> {
         let (count, _) = watch::channel(0);
         let (upgraded_close, _) = watch::channel(false);
+        #[cfg(not(feature = "websocket"))]
+        let _ = close_grace;
         Arc::new(Self {
             count,
             upgraded_close,
@@ -624,6 +627,7 @@ impl Tasks {
                 closed: AtomicBool::new(false),
                 notify: Arc::new(Notify::new()),
             }),
+            #[cfg(feature = "websocket")]
             close_grace,
         })
     }
@@ -702,18 +706,25 @@ async fn serve_connection(
     tasks: Option<Arc<Tasks>>,
 ) -> Result<(), hyper::Error> {
     let (started_tx, started_rx) = watch::channel(false);
+    let in_flight = Arc::new(AtomicBool::new(false));
+    let service_in_flight = Arc::clone(&in_flight);
     let service_drain = drain.clone();
     let service = service_fn(move |mut request| {
         let _ = started_tx.send_replace(true);
+        service_in_flight.store(true, Ordering::SeqCst);
         let websocket = detach_request(&mut request);
         let router = Arc::clone(&router);
         let tasks = tasks.clone();
+        let in_flight = Arc::clone(&service_in_flight);
         let service_drain = service_drain.clone();
         async move {
             let mut response = match handle(&router, request, websocket, tasks).await {
                 Ok(response) => response,
                 Err(never) => match never {},
             };
+            if response.status() != hyper::StatusCode::SWITCHING_PROTOCOLS {
+                in_flight.store(false, Ordering::SeqCst);
+            }
             // A connection that had not completed a request when drain began
             // was left alone so its first request can still be served. Ask
             // Hyper to close it after this response instead.
@@ -752,37 +763,42 @@ async fn serve_connection(
         return Ok(());
     }
     let mut draining = *drain.borrow_and_update();
-    if draining && *started_rx.borrow() {
+    if draining && *started_rx.borrow() && !in_flight.load(Ordering::SeqCst) {
         connection.as_mut().graceful_shutdown();
     }
     loop {
         tokio::select! {
             result = connection.as_mut() => return result,
-            changed = hard_drain.changed() => match changed {
-                Ok(()) => {
+            changed = hard_drain.changed() => {
+                if changed.is_ok() {
                     if *hard_drain.borrow_and_update() {
                         return Ok(());
                     }
+                } else {
+                    if *hard_drain.borrow() {
+                        return Ok(());
+                    }
+                    return connection.as_mut().await;
                 }
-                Err(_) => return connection.as_mut().await,
             },
             changed = drain.changed(), if !draining => {
-                match changed {
-                    Ok(()) => {
-                        if *drain.borrow_and_update() {
-                            draining = true;
-                            // Idle connections and connections mid-request can
-                            // be closed by Hyper after the current response.
-                            // A connection that has not sent a request yet is
-                            // still served its first request (the service adds
-                            // `Connection: close` to that response).
-                            if *started_rx.borrow() {
-                                connection.as_mut().graceful_shutdown();
-                            }
+                if changed.is_ok() {
+                    if *drain.borrow_and_update() {
+                        draining = true;
+                        // Close idle connections immediately. In-flight
+                        // requests get Connection: close from the service
+                        // instead; disabling keep-alive while a 101
+                        // handshake is in flight corrupts the upgrade.
+                        if *started_rx.borrow() && !in_flight.load(Ordering::SeqCst) {
+                            connection.as_mut().graceful_shutdown();
                         }
                     }
+                } else {
                     // The plain server future was dropped; keep serving.
-                    Err(_) => return connection.as_mut().await,
+                    if *hard_drain.borrow() {
+                        return Ok(());
+                    }
+                    return connection.as_mut().await;
                 }
             }
         }

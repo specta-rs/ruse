@@ -46,7 +46,7 @@ pub(crate) enum OfferCheck {
     NewAccepted,
     RestoredOld,
     OldStillOwner,
-    OtherOwner,
+    Superseded,
 }
 
 pub(crate) fn prepare_state_dir(state_dir: &Path) -> io::Result<()> {
@@ -264,22 +264,26 @@ pub(crate) fn finalize_offer(
     let lock_path = state_lock_path(path)?;
     let _lock = platform::lock_state_file(&lock_path)?;
     let Some(current) = read_state_unlocked(path)? else {
-        return Ok(OfferCheck::OtherOwner);
-    };
-    if current.token == new_token && current.epoch == new_epoch {
-        if current.accepted {
-            return Ok(OfferCheck::NewAccepted);
-        }
         write_state_at_locked(path, old_restored)?;
         return Ok(OfferCheck::RestoredOld);
+    };
+    if current.token == new_token {
+        if current.epoch == new_epoch {
+            if current.accepted {
+                return Ok(OfferCheck::NewAccepted);
+            }
+            write_state_at_locked(path, old_restored)?;
+            return Ok(OfferCheck::RestoredOld);
+        }
+        return Ok(OfferCheck::Superseded);
     }
     if current.token == old_restored.token {
-        if current.epoch == old_restored.epoch {
+        if current.epoch >= old_restored.epoch {
             return Ok(OfferCheck::RestoredOld);
         }
         return Ok(OfferCheck::OldStillOwner);
     }
-    Ok(OfferCheck::OtherOwner)
+    Ok(OfferCheck::Superseded)
 }
 
 pub(crate) fn commit_accepted(path: &Path, new_token: &str, new_epoch: u64) -> io::Result<bool> {
@@ -291,8 +295,8 @@ pub(crate) fn commit_accepted(path: &Path, new_token: &str, new_epoch: u64) -> i
     Ok(current.token == new_token && current.epoch == new_epoch && current.accepted)
 }
 
-/// Restores the old owner only if the offered new owner never accepted and
-/// appears to have died.
+/// Restores the old owner if the offered new owner accepted ownership but its
+/// control endpoint is unreachable and it appears to have died.
 pub(crate) fn restore_if_new_crashed(
     path: &Path,
     new_token: &str,

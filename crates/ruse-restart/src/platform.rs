@@ -222,6 +222,7 @@ mod imp {
                 if let RecvAncillaryMessage::ScmRights(mut fds) = message
                     && let Some(fd) = fds.next()
                 {
+                    fcntl_setfd(&fd, FdFlags::CLOEXEC).map_err(io::Error::from)?;
                     received = Some(fd);
                 }
             }
@@ -259,7 +260,6 @@ mod imp {
                 "listener handoff did not include a descriptor",
             )
         })?;
-        fcntl_setfd(&fd, FdFlags::CLOEXEC).map_err(io::Error::from)?;
         Ok(TcpListener::from(fd))
     }
 
@@ -316,28 +316,28 @@ mod imp {
         Ok(socket.into())
     }
 
-    pub(crate) fn remove_control_endpoint(
-        endpoint: &ControlEndpoint,
-        state_dir: &Path,
-    ) -> io::Result<()> {
-        if let ControlEndpoint::Unix { path } = endpoint
-            && validate_endpoint(endpoint, state_dir)
-        {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn cleanup_stale_control_files(state_dir: &Path) {
+        use std::collections::HashSet;
+
         let uid = rustix::process::geteuid().as_raw();
         let Ok(entries) = fs::read_dir(state_dir) else {
             return;
         };
-        for entry in entries.flatten() {
+        let entries: Vec<_> = entries.flatten().collect();
+        let mut referenced = HashSet::new();
+        for entry in &entries {
+            if entry.path().extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(entry.path())
+                && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                && let Some(token) = value.get("token").and_then(|token| token.as_str())
+                && token.len() >= 16
+            {
+                referenced.insert(token[..16].to_owned());
+            }
+        }
+        for entry in entries {
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
@@ -348,13 +348,33 @@ mod imp {
             if metadata.uid() != uid {
                 continue;
             }
-            if name.starts_with("s-")
+            if name.len() >= 7
+                && name.starts_with("s-")
                 && Path::new(name)
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("sock"))
             {
-                if metadata.file_type().is_socket()
-                    && std::os::unix::net::UnixStream::connect(&path).is_err()
+                if referenced.contains(&name[2..name.len().saturating_sub(5)]) {
+                    continue;
+                }
+                let old = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age > Duration::from_secs(300));
+                if old
+                    && metadata.file_type().is_socket()
+                    && matches!(
+                        std::os::unix::net::UnixStream::connect(&path),
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::NotFound
+                                    | io::ErrorKind::ConnectionRefused
+                                    | io::ErrorKind::ConnectionReset
+                                    | io::ErrorKind::ConnectionAborted
+                            )
+                    )
                 {
                     let _ = fs::remove_file(&path);
                 }
@@ -654,13 +674,6 @@ mod imp {
         socket.bind(&address)?;
         socket.listen(1024)?;
         Ok(socket.into())
-    }
-
-    pub(crate) fn remove_control_endpoint(
-        _endpoint: &ControlEndpoint,
-        _state_dir: &Path,
-    ) -> io::Result<()> {
-        Ok(())
     }
 
     pub(crate) fn cleanup_stale_control_files(_state_dir: &Path) {}

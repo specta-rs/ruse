@@ -909,3 +909,52 @@ async fn new_child_takes_over_when_old_child_dies_during_handoff() {
     let _ = final_child.kill();
     let _ = final_child.wait();
 }
+
+#[tokio::test]
+async fn malformed_or_insecure_discovery_file_returns_state_error() {
+    let dir = TestDir::new();
+    let address = free_address();
+    let mut name = String::new();
+    for byte in address.to_string().as_bytes() {
+        use std::fmt::Write as _;
+        let _ = write!(&mut name, "{byte:02x}");
+    }
+    name.push_str(".json");
+    let discovery = dir.path().join(name);
+
+    std::fs::write(&discovery, b"{not json").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&discovery, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let error = serve_with(
+        address,
+        version_router("malformed"),
+        Config::new().state_dir(dir.path()),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, RestartError::State(_)),
+        "expected State, got {error}"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(&discovery, b"{}").unwrap();
+        std::fs::set_permissions(&discovery, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let error = serve_with(
+            address,
+            version_router("insecure"),
+            Config::new().state_dir(dir.path()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, RestartError::State(_)),
+            "expected State, got {error}"
+        );
+    }
+}

@@ -125,10 +125,10 @@
 //! # Shutdown
 //!
 //! Once its listener is bound, [`serve`] runs until it is dropped; accept
-//! errors are retried rather than ending the server. There is no built-in
-//! graceful shutdown.
-//! To stop accepting connections, drop the future, for example by racing it
-//! against a signal with [`tokio::select!`](https://docs.rs/tokio/latest/tokio/macro.select.html):
+//! errors are retried rather than ending the server. Dropping [`serve`] only
+//! closes the listener; accepted connections keep running. To stop accepting
+//! connections that way, race it against a signal with
+//! [`tokio::select!`](https://docs.rs/tokio/latest/tokio/macro.select.html):
 //!
 //! ```no_run
 //! # use ruse::Router;
@@ -145,8 +145,9 @@
 //! accepted live in the server's connection tasks and keep running until they
 //! finish or the runtime shuts down.
 //!
-//! For a graceful drain, call [`serve_with_graceful_shutdown`] with a future
-//! that resolves when shutdown should begin. It stops accepting, lets
+//! For a graceful drain that waits for accepted connections, call
+//! [`serve_with_graceful_shutdown`] with a future that resolves when shutdown
+//! should begin. It stops accepting, lets
 //! in-progress requests finish, closes keep-alive connections after their
 //! current request, and waits for connections and upgraded `WebSocket`
 //! handlers to finish. Use [`serve_with_graceful_shutdown_options`] with

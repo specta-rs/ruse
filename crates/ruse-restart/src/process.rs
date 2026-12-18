@@ -97,7 +97,8 @@ where
         platform::cleanup_stale_control_files(&prepare_dir);
         Ok(())
     })
-    .await?;
+    .await
+    .map_err(as_state_error)?;
 
     let mut router = Some(router);
     let deadline = Instant::now() + STARTUP_RETRY_TIMEOUT;
@@ -146,26 +147,16 @@ async fn find_active(
     for &address in candidates {
         let path = state::state_path(state_dir, address);
         let read_path = path.clone();
-        let Some(state) = state_task(move || state::read_state(&read_path)).await? else {
+        let Some(state) = state_task(move || state::read_state(&read_path))
+            .await
+            .map_err(as_state_error)?
+        else {
             continue;
         };
         validate_state(&state, address, state_dir)?;
         if !state.accepted {
-            // An in-flight offer: wait for its owner to claim or restore, or
-            // clean it up if the offered control endpoint is gone.
-            if platform::connect(&state.control).await.is_err() {
-                let remove_path = path.clone();
-                let remove_state = state.clone();
-                let remove_dir = state_dir.to_path_buf();
-                let _ = state_task(move || {
-                    if state::remove_if_token(&remove_path, &remove_state.token) {
-                        let _ =
-                            platform::remove_control_endpoint(&remove_state.control, &remove_dir);
-                    }
-                    Ok(())
-                })
-                .await;
-            }
+            // Another handoff is in flight. Never delete its state or control
+            // socket from a probing process; retry until the owner finalizes.
             continue;
         }
         match platform::connect(&state.control).await {
@@ -176,23 +167,18 @@ async fn find_active(
                     stream,
                 }));
             }
-            Err(error) if is_stale_connection_error(&error) => {
-                let remove_path = path.clone();
-                let remove_state = state.clone();
-                let remove_dir = state_dir.to_path_buf();
-                state_task(move || {
-                    if state::remove_if_token(&remove_path, &remove_state.token) {
-                        let _ =
-                            platform::remove_control_endpoint(&remove_state.control, &remove_dir);
-                    }
-                    Ok(())
-                })
-                .await?;
-            }
+            Err(error) if is_stale_connection_error(&error) => {}
             Err(error) => return Err(RestartError::Io(error)),
         }
     }
     Ok(None)
+}
+
+fn as_state_error(error: RestartError) -> RestartError {
+    match error {
+        RestartError::Io(error) => RestartError::State(error.to_string()),
+        other => other,
+    }
 }
 
 fn validate_state(
@@ -219,6 +205,11 @@ fn validate_state(
     if !platform::validate_endpoint(&state.control, state_dir) {
         return Err(RestartError::State(
             "discovery file has an invalid control endpoint".into(),
+        ));
+    }
+    if state.epoch > u64::MAX - 4 {
+        return Err(RestartError::State(
+            "discovery file has an invalid epoch".into(),
         ));
     }
     Ok(())
@@ -326,7 +317,8 @@ async fn start_fresh(
         state::prepare_state_dir(write_path.parent().unwrap_or_else(|| Path::new(".")))?;
         state::write_state(&write_path, &write_state)
     })
-    .await?;
+    .await
+    .map_err(as_state_error)?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let listener = to_tokio_listener(listener)?;
     let server = ruse_hyper::serve_with_graceful_shutdown_options(
@@ -362,12 +354,16 @@ async fn take_over(
         ControlListener::bind(&state_dir, &new_token).await?;
     let old_state = active.state.clone();
     let state_path = active.path.clone();
+    let offered_epoch = old_state
+        .epoch
+        .checked_add(1)
+        .ok_or_else(|| RestartError::State("discovery file epoch cannot be advanced".into()))?;
     let new_offered = StateFile {
         protocol: PROTOCOL_VERSION,
         public: old_state.public,
         control: control_endpoint.clone(),
         token: new_token.clone(),
-        epoch: old_state.epoch + 1,
+        epoch: offered_epoch,
         accepted: false,
     };
 
@@ -428,62 +424,65 @@ async fn take_over(
     let claim_token = new_token.clone();
     let claim =
         state_task(move || state::claim_state(&claim_path, &claim_token, claim_epoch)).await?;
-    let committed = match claim {
-        state::ClaimResult::Claimed | state::ClaimResult::AlreadyAccepted => true,
+    let active_state = match claim {
+        state::ClaimResult::Claimed | state::ClaimResult::AlreadyAccepted => Some(StateFile {
+            epoch: claim_epoch,
+            accepted: true,
+            ..new_offered.clone()
+        }),
         state::ClaimResult::Aborted => {
-            if precommit.is_some() {
-                false
-            } else {
-                let read_path = state_path.clone();
-                let current = state_task(move || state::read_state(&read_path)).await?;
-                match current {
-                    Some(current)
-                        if current.token == old_state.token
-                            && current.epoch == old_state.epoch
-                            && current.accepted =>
-                    {
-                        match platform::connect(&old_state.control).await {
-                            Ok(stream) => {
-                                drop(stream);
-                                false
-                            }
-                            Err(error) if is_stale_connection_error(&error) => {
-                                let takeover_state = StateFile {
-                                    accepted: true,
-                                    epoch: new_offered.epoch,
-                                    ..new_offered.clone()
-                                };
-                                let path = state_path.clone();
-                                let old_token = old_state.token.clone();
-                                let old_epoch = old_state.epoch;
-                                state_task(move || {
-                                    state::takeover_if_old(
-                                        &path,
-                                        &old_token,
-                                        old_epoch,
-                                        &takeover_state,
-                                    )
-                                })
-                                .await?
-                            }
-                            Err(_) => false,
+            let read_path = state_path.clone();
+            let current = state_task(move || state::read_state(&read_path))
+                .await
+                .map_err(as_state_error)?;
+            match current {
+                Some(current)
+                    if current.accepted
+                        && current.token == old_state.token
+                        && current.epoch >= old_state.epoch =>
+                {
+                    match platform::connect(&old_state.control).await {
+                        Ok(stream) => {
+                            drop(stream);
+                            None
                         }
+                        Err(error) if is_stale_connection_error(&error) => {
+                            let Some(next_epoch) = current.epoch.checked_add(1) else {
+                                return Err(RestartError::State(
+                                    "discovery file epoch cannot be advanced".into(),
+                                ));
+                            };
+                            let takeover_state = StateFile {
+                                accepted: true,
+                                epoch: next_epoch,
+                                ..new_offered.clone()
+                            };
+                            let path = state_path.clone();
+                            let old_token = current.token.clone();
+                            let old_epoch = current.epoch;
+                            let state_for_write = takeover_state.clone();
+                            let ok = state_task(move || {
+                                state::takeover_if_old(
+                                    &path,
+                                    &old_token,
+                                    old_epoch,
+                                    &state_for_write,
+                                )
+                            })
+                            .await?;
+                            ok.then_some(takeover_state)
+                        }
+                        Err(_) => None,
                     }
-                    _ => false,
                 }
+                _ => None,
             }
         }
     };
-    if !committed {
+    let Some(active_state) = active_state else {
         return Err(RestartError::Protocol(
             "the handoff was aborted or replaced by another process".into(),
         ));
-    }
-
-    let active_state = StateFile {
-        epoch: claim_epoch,
-        accepted: true,
-        ..new_offered
     };
     if precommit.is_some() {
         let _ = write_message(reader.get_mut(), &NewMessage::Committed).await;
@@ -529,10 +528,9 @@ where
         shutdown: shutdown_tx.clone(),
         handoff: Mutex::new(HandoffState::Idle),
         handoff_delay: config.handoff_delay,
-        handlers: AtomicUsize::new(0),
+        handlers: Mutex::new(HandlerRegistry::default()),
+        preauth: AtomicUsize::new(0),
         next_handler: AtomicU64::new(1),
-        streams: Mutex::new(HashMap::new()),
-        threads: Mutex::new(Vec::new()),
         state_dir,
     });
     let mut control_task = TaskGuard(Some(tokio::spawn(control_accept_loop(
@@ -544,12 +542,8 @@ where
     let _ = shutdown_tx.send_replace(true);
     take_public_listener(&shared);
     stop_handlers(Arc::clone(&shared)).await;
-    if let Some(mut handle) = control_task.take()
-        && tokio::time::timeout(Duration::from_secs(1), &mut handle)
-            .await
-            .is_err()
-    {
-        handle.abort();
+    if let Some(handle) = control_task.take() {
+        let _ = handle.await;
     }
     cleanup_owner(owner).await;
     result?;
@@ -572,20 +566,12 @@ impl Drop for TaskGuard {
     }
 }
 
-struct HandlerGuard {
-    shared: Arc<ControlShared>,
-    id: u64,
-}
-
-impl Drop for HandlerGuard {
-    fn drop(&mut self) {
-        self.shared.handlers.fetch_sub(1, Ordering::SeqCst);
-        self.shared
-            .streams
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.id);
-    }
+#[derive(Default)]
+struct HandlerRegistry {
+    closed: bool,
+    count: usize,
+    streams: HashMap<u64, StdControlStream>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -602,10 +588,9 @@ struct ControlShared {
     shutdown: watch::Sender<bool>,
     handoff: Mutex<HandoffState>,
     handoff_delay: Duration,
-    handlers: AtomicUsize,
+    handlers: Mutex<HandlerRegistry>,
+    preauth: AtomicUsize,
     next_handler: AtomicU64,
-    streams: Mutex<HashMap<u64, StdControlStream>>,
-    threads: Mutex<Vec<JoinHandle<()>>>,
     state_dir: PathBuf,
 }
 
@@ -622,24 +607,21 @@ fn take_public_listener(shared: &ControlShared) {
 
 async fn stop_handlers(shared: Arc<ControlShared>) {
     let _ = tokio::task::spawn_blocking(move || {
-        let streams: Vec<StdControlStream> = {
-            let mut streams = shared
-                .streams
+        let (streams, threads) = {
+            let mut registry = shared
+                .handlers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            streams.drain().map(|(_, stream)| stream).collect()
+            registry.closed = true;
+            let streams: Vec<StdControlStream> =
+                registry.streams.drain().map(|(_, stream)| stream).collect();
+            let threads = std::mem::take(&mut registry.threads);
+            (streams, threads)
         };
         for stream in &streams {
             platform::shutdown_stream(stream);
         }
         drop(streams);
-        let threads: Vec<JoinHandle<()>> = {
-            let mut threads = shared
-                .threads
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *threads)
-        };
         for handle in threads {
             let _ = handle.join();
         }
@@ -667,45 +649,20 @@ async fn control_accept_loop(shared: Arc<ControlShared>, listener: ControlListen
                         break;
                     }
                     if shared
-                        .handlers
+                        .preauth
                         .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                            (count < MAX_HANDOFF_HANDLERS).then_some(count + 1)
+                            (count < 128).then_some(count + 1)
                         })
                         .is_err()
                     {
                         drop(stream);
                         continue;
                     }
-                    let id = shared.next_handler.fetch_add(1, Ordering::SeqCst);
-                    let guard = HandlerGuard {
-                        shared: Arc::clone(&shared),
-                        id,
-                    };
-                    let thread_shared = Arc::clone(&shared);
-                    let spawned = std::thread::Builder::new()
-                        .name("ruse-restart-handoff".into())
-                        .spawn(move || {
-                            let _guard = guard;
-                            let Ok(mut stream) = platform::into_std(stream) else {
-                                return;
-                            };
-                            if let Ok(clone) = platform::try_clone_stream(&stream) {
-                                thread_shared
-                                    .streams
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .insert(id, clone);
-                            }
-                            handle_handoff(&thread_shared, &mut stream);
-                        });
-                    if let Ok(handle) = spawned {
-                        let mut threads = shared
-                            .threads
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        threads.retain(|thread| !thread.is_finished());
-                        threads.push(handle);
-                    }
+                    let shared = Arc::clone(&shared);
+                    tokio::spawn(async move {
+                        preauth_handoff(Arc::clone(&shared), stream).await;
+                        shared.preauth.fetch_sub(1, Ordering::SeqCst);
+                    });
                 }
                 Err(error) if is_connection_error(&error) => {}
                 Err(_) => sleep(Duration::from_millis(100)).await,
@@ -734,12 +691,14 @@ impl HandoffAbort {
     }
 }
 
-fn handle_handoff(shared: &Arc<ControlShared>, stream: &mut StdControlStream) {
-    if platform::set_stream_timeouts(stream, platform::CONTROL_TIMEOUT).is_err() {
-        return;
-    }
-    let hello_deadline = StdInstant::now() + platform::CONTROL_TIMEOUT;
-    let Ok(Some(hello)) = read_message_blocking_until::<_, Hello>(stream, hello_deadline) else {
+async fn preauth_handoff(shared: Arc<ControlShared>, stream: ControlStream) {
+    let mut reader = BufReader::new(stream);
+    let Ok(Ok(Some(hello))) = tokio::time::timeout(
+        platform::CONTROL_TIMEOUT,
+        read_message::<_, Hello>(&mut reader),
+    )
+    .await
+    else {
         return;
     };
     let current = shared
@@ -758,24 +717,82 @@ fn handle_handoff(shared: &Arc<ControlShared>, stream: &mut StdControlStream) {
         return;
     }
     if *shared.shutdown.borrow() {
-        reject_handoff(stream, "the active process is shutting down");
+        return;
+    }
+    let Ok(stream) = platform::into_std(reader.into_inner()) else {
+        return;
+    };
+    let clone = platform::try_clone_stream(&stream).ok();
+    let id = shared.next_handler.fetch_add(1, Ordering::SeqCst);
+    let thread_shared = Arc::clone(&shared);
+    let mut registry = shared
+        .handlers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if registry.closed || *shared.shutdown.borrow() || registry.count >= MAX_HANDOFF_HANDLERS {
+        return;
+    }
+    registry.count += 1;
+    if let Some(clone) = clone {
+        registry.streams.insert(id, clone);
+    }
+    let spawned = std::thread::Builder::new()
+        .name("ruse-restart-handoff".into())
+        .spawn(move || {
+            handle_handoff(&thread_shared, stream, &hello);
+            let mut registry = thread_shared
+                .handlers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            registry.count = registry.count.saturating_sub(1);
+            registry.streams.remove(&id);
+        });
+    if let Ok(handle) = spawned {
+        registry.threads.retain(|thread| !thread.is_finished());
+        registry.threads.push(handle);
+    } else {
+        registry.count = registry.count.saturating_sub(1);
+        registry.streams.remove(&id);
+    }
+}
+
+fn handle_handoff(shared: &Arc<ControlShared>, mut stream: StdControlStream, hello: &Hello) {
+    if platform::set_stream_timeouts(&stream, platform::CONTROL_TIMEOUT).is_err() {
+        return;
+    }
+    if *shared.shutdown.borrow() {
+        reject_handoff(&mut stream, "the active process is shutting down");
         return;
     }
 
     let mut state = match shared.handoff.try_lock() {
         Ok(guard) => guard,
         Err(TryLockError::WouldBlock) => {
-            reject_handoff(stream, "another handoff is already in progress");
+            reject_handoff(&mut stream, "another handoff is already in progress");
             return;
         }
         Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
     };
     if *state != HandoffState::Idle || *shared.shutdown.borrow() {
-        reject_handoff(stream, "another handoff is already in progress");
+        reject_handoff(&mut stream, "another handoff is already in progress");
+        return;
+    }
+    let current = shared
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if hello.protocol != PROTOCOL_VERSION
+        || hello.token != current.token
+        || hello.epoch != current.epoch
+        || !current.accepted
+    {
+        *state = HandoffState::Idle;
+        reject_handoff(&mut stream, "the handoff is stale");
         return;
     }
     *state = HandoffState::InProgress;
-    let outcome = perform_handoff(shared, stream, &current, &hello);
+    let outcome = perform_handoff(shared, &mut stream, &current, hello);
     match outcome {
         Ok(()) => {
             *state = HandoffState::Committed;
@@ -805,14 +822,11 @@ fn resolve_offer_finalize(
         offered.epoch,
         old_restored,
     ) {
-        Ok(state::OfferCheck::NewAccepted) => Ok(()),
+        Ok(state::OfferCheck::NewAccepted | state::OfferCheck::Superseded) => Ok(()),
         Ok(state::OfferCheck::RestoredOld) => Err(HandoffAbort {
             restored: Some(old_restored.clone()),
         }),
-        Ok(state::OfferCheck::OldStillOwner | state::OfferCheck::OtherOwner) => {
-            Err(HandoffAbort::none())
-        }
-        Err(_) => Err(HandoffAbort::none()),
+        Ok(state::OfferCheck::OldStillOwner) | Err(_) => Err(HandoffAbort::none()),
     }
 }
 
@@ -857,16 +871,22 @@ fn perform_handoff(
         return Err(HandoffAbort::none());
     }
 
+    let Some(offered_epoch) = current.epoch.checked_add(1) else {
+        return Err(HandoffAbort::none());
+    };
+    let Some(restored_epoch) = current.epoch.checked_add(2) else {
+        return Err(HandoffAbort::none());
+    };
     let offered = StateFile {
         protocol: PROTOCOL_VERSION,
         public: current.public,
         control: hello.new_control.clone(),
         token: hello.new_token.clone(),
-        epoch: current.epoch + 1,
+        epoch: offered_epoch,
         accepted: false,
     };
     let old_restored = StateFile {
-        epoch: current.epoch + 2,
+        epoch: restored_epoch,
         accepted: true,
         ..current.clone()
     };

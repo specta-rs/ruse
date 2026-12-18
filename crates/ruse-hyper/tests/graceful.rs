@@ -502,3 +502,130 @@ async fn wait_upgrade_drain_keeps_websocket_until_client_closes() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn drain_does_not_corrupt_a_delayed_websocket_handshake() {
+    let started = Arc::new(AtomicBool::new(false));
+    let (release_tx, release) = watch::channel(false);
+    let handler = {
+        let (started, release) = (Arc::clone(&started), release.clone());
+        move |_request: Request<Input>| {
+            let (started, release) = (Arc::clone(&started), release.clone());
+            async move {
+                started.store(true, Ordering::SeqCst);
+                let mut release = release;
+                if !*release.borrow() {
+                    let _ = release.changed().await;
+                }
+                Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {
+                    while let Some(Ok(message)) = socket.recv().await {
+                        if socket.send(WsOut { text: message.text }).await.is_err() {
+                            break;
+                        }
+                    }
+                })))
+            }
+        }
+    };
+    let router = Router::new().with(WsApi::get("ws-delayed", "/ws-delayed").handle(handler));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (shutdown, signal) = oneshot::channel::<()>();
+    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
+        listener,
+        router,
+        async {
+            let _ = signal.await;
+        },
+        DrainOptions::new().upgrades(UpgradeDrain::Timeout(Duration::from_secs(2))),
+    ));
+
+    let request = format!("ws://{address}/ws-delayed")
+        .into_client_request()
+        .unwrap();
+    let connecting = tokio::spawn(async move { tokio_tungstenite::connect_async(request).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !started.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("websocket handler started");
+
+    shutdown.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    release_tx.send_replace(true);
+    let (mut socket, response) = tokio::time::timeout(Duration::from_secs(2), connecting)
+        .await
+        .expect("handshake completes")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), hyper::StatusCode::SWITCHING_PROTOCOLS);
+    socket
+        .send(Message::text(r#"{"text":"hello"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        Message::text(r#"{"text":"hello"}"#)
+    );
+    socket.close(None).await.unwrap();
+    drop(socket);
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("server finishes")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_graceful_server_before_shutdown_closes_connections() {
+    let started = Arc::new(AtomicBool::new(false));
+    let (_release_tx, release) = watch::channel(false);
+    let slow = {
+        let (started, release) = (Arc::clone(&started), release.clone());
+        move |_request: Request<Input>| {
+            let (started, release) = (Arc::clone(&started), release.clone());
+            async move {
+                started.store(true, Ordering::SeqCst);
+                let mut release = release;
+                if !*release.borrow() {
+                    let _ = release.changed().await;
+                }
+                Ok(Responses::new(Value {
+                    value: "slow".into(),
+                }))
+            }
+        }
+    };
+    let router = Router::new()
+        .with(Endpoint::<Input, (response::Ok<Value>,)>::get("slow", "/slow").handle(slow));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown(
+        listener,
+        router,
+        std::future::pending::<()>(),
+    ));
+
+    let mut connection = TcpStream::connect(address).await.unwrap();
+    connection
+        .write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !started.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("slow request started");
+
+    server.abort();
+    let _ = server.await;
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(2), connection.read(&mut byte))
+        .await
+        .expect("cancelled server closes connections before shutdown");
+    assert!(matches!(read, Ok(0) | Err(_)), "got {read:?}");
+}
