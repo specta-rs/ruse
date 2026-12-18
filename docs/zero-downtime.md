@@ -62,14 +62,18 @@ ruse_restart::serve_with("0.0.0.0:3000", router, config).await.unwrap();
 
 - `state_dir`: directory shared by old and new builds for discovery files and
   the Unix control socket. Defaults to `ruse-restart` in `XDG_RUNTIME_DIR`
-  (when set) or the system temp directory. On Unix it is created/verified as
-  owner-only (0700), and discovery files are owner-only (0600). Keep the path
-  short on Unix because Unix socket paths have a small length limit.
+  (when set), `ruse-restart` under `LOCALAPPDATA` on Windows, or a per-user
+  `ruse-restart-<uid>` path under the system temp directory on Unix. On Unix
+  it is created/verified as owner-only (0700), and discovery files are
+  owner-only (0600). On Windows a custom directory must have an owner-only
+  ACL. Keep the path short on Unix because Unix socket paths have a small
+  length limit.
 - `handoff_delay`: how long a new process must stay connected after reporting
   ready before the old one commits and starts draining (default 2 seconds).
 - `drain_timeout`: hard timeout for non-WebSocket connections after drain
   starts (default 30 seconds). Also the default WebSocket timeout when no
-  WebSocket policy is configured.
+  WebSocket policy is configured. Old and new builds should share the same
+  config so the handoff wait matches the old process's handoff delay.
 - `websocket_drain`: WebSocket behavior when their process is replaced.
 
 ## WebSocket drain policy

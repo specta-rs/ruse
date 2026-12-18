@@ -60,8 +60,8 @@ struct Version {
 
 type VersionApi = Endpoint<Input, (response::Ok<Version>,)>;
 
-fn version_router(version: &'static str) -> Router {
-    let version = version.to_owned();
+fn version_router(version: impl Into<String>) -> Router {
+    let version = version.into();
     Router::new().with(VersionApi::get("version", "/version").handle(
         move |_request: Request<Input>| {
             let version = version.clone();
@@ -134,6 +134,20 @@ async fn connect_ws(
         .into_client_request()
         .unwrap();
     tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
+async fn assert_ws_close(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+) {
+    let message = timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("websocket close frame")
+        .expect("websocket still open")
+        .expect("valid websocket frame");
+    assert!(
+        matches!(message, Message::Close(_)),
+        "expected close frame, got {message:?}"
+    );
 }
 
 async fn connect<A: ToSocketAddrs>(address: A) -> BufReader<TcpStream> {
@@ -478,6 +492,7 @@ async fn websocket_drain_immediate_holds_through_handoff_then_closes() {
         .expect("old process exits after immediate websocket drain")
         .unwrap()
         .unwrap();
+    assert_ws_close(&mut old_socket).await;
     drop(old_socket);
     let response = get(address, "/version").await.unwrap();
     assert!(response.contains(r#"{"version":"new"}"#), "{response}");
@@ -530,6 +545,7 @@ async fn websocket_drain_timeout_holds_socket_then_closes_it() {
         .expect("old process exits after websocket timeout")
         .unwrap()
         .unwrap();
+    assert_ws_close(&mut old_socket).await;
     drop(old_socket);
 
     new_worker.abort();
@@ -643,13 +659,7 @@ async fn default_websocket_drain_keeps_socket_then_closes_at_drain_timeout() {
         .expect("old process exits at the drain timeout")
         .unwrap()
         .unwrap();
-    let read = timeout(Duration::from_secs(5), old_socket.next())
-        .await
-        .expect("old websocket closes at the drain timeout");
-    match read {
-        None | Some(Err(_) | Ok(Message::Close(_))) => {}
-        Some(Ok(other)) => panic!("expected close, got {other:?}"),
-    }
+    assert_ws_close(&mut old_socket).await;
 
     new_worker.abort();
     let _ = new_worker.await;
@@ -673,4 +683,176 @@ async fn reports_invalid_routers() {
         }));
     let error = serve_with(address, invalid, config).await.unwrap_err();
     assert!(matches!(error, RestartError::Validation(_)), "{error}");
+}
+
+#[tokio::test]
+async fn concurrent_replacements_are_rejected_without_duplicating_workers() {
+    let dir = TestDir::new();
+    let config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(800))
+        .drain_timeout(Duration::from_secs(2));
+    let address = free_address();
+
+    let mut old_worker = tokio::spawn(serve_with(address, version_router("old"), config.clone()));
+    wait_version(address, "old").await;
+
+    let mut first = tokio::spawn(serve_with(address, version_router("first"), config.clone()));
+    let mut second = tokio::spawn(serve_with(address, version_router("second"), config));
+
+    let (winner, loser_result, winner_handle) = tokio::select! {
+        result = &mut first => ("second", result, &mut second),
+        result = &mut second => ("first", result, &mut first),
+    };
+    assert!(
+        loser_result.unwrap().is_err(),
+        "the losing replacement must be rejected"
+    );
+    wait_version(address, winner).await;
+
+    timeout(Duration::from_secs(5), &mut old_worker)
+        .await
+        .expect("old process exits after committed replacement")
+        .unwrap()
+        .unwrap();
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains(winner), "{response}");
+
+    winner_handle.abort();
+    let _ = winner_handle.await;
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_discovery_and_control_socket_are_recovered() {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    let dir = TestDir::new();
+    let address = free_address();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (discovery, bytes, socket_path) = runtime.block_on(async {
+        let task = tokio::spawn(serve_with(
+            address,
+            version_router("old"),
+            Config::new().state_dir(dir.path()),
+        ));
+        wait_version(address, "old").await;
+        let discovery = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+            .expect("discovery file was written")
+            .path();
+        let bytes = fs::read(&discovery).unwrap();
+        let socket_path = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "sock"))
+            .map(|entry| entry.path());
+        task.abort();
+        let _ = task.await;
+        (discovery, bytes, socket_path)
+    });
+    drop(runtime);
+
+    // Recreate a stale discovery file and control socket left by a crash.
+    fs::write(&discovery, &bytes).unwrap();
+    fs::set_permissions(&discovery, fs::Permissions::from_mode(0o600)).unwrap();
+    if let Some(path) = socket_path {
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        drop(listener);
+    }
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let task = tokio::spawn(serve_with(
+            address,
+            version_router("new"),
+            Config::new().state_dir(dir.path()),
+        ));
+        wait_version(address, "new").await;
+        let response = get(address, "/version").await.unwrap();
+        assert!(response.contains(r#"{"version":"new"}"#), "{response}");
+        task.abort();
+        let _ = task.await;
+    });
+    drop(runtime);
+}
+
+#[test]
+fn child_process_helper() {
+    let Ok(address) = std::env::var("RUSE_RESTART_CHILD_ADDRESS") else {
+        return;
+    };
+    let version = std::env::var("RUSE_RESTART_CHILD_VERSION").unwrap();
+    let state_dir = PathBuf::from(std::env::var("RUSE_RESTART_CHILD_STATE_DIR").unwrap());
+    let handoff_ms: u64 = std::env::var("RUSE_RESTART_CHILD_HANDOFF_MS")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let drain_ms: u64 = std::env::var("RUSE_RESTART_CHILD_DRAIN_MS")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let config = Config::new()
+        .state_dir(state_dir)
+        .handoff_delay(Duration::from_millis(handoff_ms))
+        .drain_timeout(Duration::from_millis(drain_ms));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(serve_with(
+            address.parse::<SocketAddr>().unwrap(),
+            version_router(version),
+            config,
+        ))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn handoff_works_across_real_child_processes() {
+    let dir = TestDir::new();
+    let address = free_address();
+    let exe = std::env::current_exe().unwrap();
+
+    let spawn_child = |version: &str| {
+        std::process::Command::new(&exe)
+            .args(["--exact", "child_process_helper", "--nocapture"])
+            .env("RUSE_RESTART_CHILD_ADDRESS", address.to_string())
+            .env("RUSE_RESTART_CHILD_VERSION", version)
+            .env("RUSE_RESTART_CHILD_STATE_DIR", dir.path())
+            .env("RUSE_RESTART_CHILD_HANDOFF_MS", "30")
+            .env("RUSE_RESTART_CHILD_DRAIN_MS", "2000")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+
+    let mut old = spawn_child("old");
+    wait_version(address, "old").await;
+    let mut new = spawn_child("new");
+    wait_version(address, "new").await;
+    let old_status = timeout(
+        Duration::from_secs(10),
+        tokio::task::spawn_blocking(move || old.wait()),
+    )
+    .await
+    .expect("old child exits")
+    .unwrap()
+    .unwrap();
+    assert!(old_status.success(), "{old_status:?}");
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains(r#"{"version":"new"}"#), "{response}");
+
+    let _ = new.kill();
+    let _ = new.wait();
 }

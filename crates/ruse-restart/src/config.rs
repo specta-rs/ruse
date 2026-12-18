@@ -42,10 +42,11 @@ impl Config {
     /// Creates the default configuration.
     ///
     /// The state directory defaults to `ruse-restart` inside the platform's
-    /// runtime/temporary directory (`XDG_RUNTIME_DIR` when set, otherwise the
-    /// system temp directory). The drain timeout defaults to 30 seconds, the
-    /// handoff delay to 2 seconds, and `WebSocket`s follow the drain timeout
-    /// unless [`Config::websocket_drain`] is set.
+    /// runtime/temporary directory (`XDG_RUNTIME_DIR` when set, otherwise a
+    /// per-user directory under the system temp directory; on Windows
+    /// `LOCALAPPDATA` is preferred). The drain timeout defaults to 30 seconds,
+    /// the handoff delay to 2 seconds, and `WebSocket`s follow the drain
+    /// timeout unless [`Config::websocket_drain`] is set.
     pub fn new() -> Self {
         Self {
             state_dir: None,
@@ -60,7 +61,10 @@ impl Config {
     ///
     /// Old and new builds must use the same directory. Override it when the
     /// default temporary directory is not shared or is too long for a Unix
-    /// socket path.
+    /// socket path. The directory must be private to the current user: on Unix
+    /// permissions are enforced (0700 for the directory, 0600 for files) and
+    /// on Windows the default is under `LOCALAPPDATA`, so a custom path must
+    /// have an owner-only ACL.
     #[must_use]
     pub fn state_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.state_dir = Some(path.into());
@@ -108,10 +112,21 @@ impl Config {
 }
 
 fn default_state_dir() -> PathBuf {
+    #[cfg(unix)]
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
         && !runtime.is_empty()
     {
         return PathBuf::from(runtime).join("ruse-restart");
     }
-    std::env::temp_dir().join("ruse-restart")
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA")
+        && !local.is_empty()
+    {
+        return PathBuf::from(local).join("ruse-restart");
+    }
+    #[cfg(unix)]
+    let suffix = format!("ruse-restart-{}", rustix::process::geteuid().as_raw());
+    #[cfg(not(unix))]
+    let suffix = "ruse-restart".to_owned();
+    std::env::temp_dir().join(suffix)
 }

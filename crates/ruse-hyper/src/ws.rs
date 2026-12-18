@@ -6,12 +6,14 @@
 //! socket handler on it through `tokio-tungstenite`.
 
 use std::{
+    future::Future,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
+    time::Duration,
 };
 
-use crate::serve::Tasks;
+use crate::serve::{Tasks, UpgradeClose};
 
 use futures_core::Stream;
 use futures_sink::Sink;
@@ -60,34 +62,78 @@ pub(crate) fn finish(
     if let Ok(accept) = HeaderValue::from_str(&accept) {
         response.headers_mut().insert(SEC_WEBSOCKET_ACCEPT, accept);
     }
-    let run = async move {
-        let Ok(upgraded) = upgrade.await else {
-            return;
-        };
-        let socket =
-            WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
-        on_upgrade.run(Transport(socket)).await;
-    };
     if let Some(tasks) = tasks {
+        let close_signal = tasks.upgraded_close_signal();
+        let transport_close = Arc::clone(&close_signal);
+        let run = async move {
+            let Ok(upgraded) = upgrade.await else {
+                return;
+            };
+            let socket =
+                WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
+            on_upgrade
+                .run(Transport::new(socket, Some(transport_close)))
+                .await;
+        };
         let mut close = tasks.upgraded_close();
         tasks.spawn(async move {
+            tokio::pin!(run);
             if *close.borrow() {
+                let _ = tokio::time::timeout(CLOSE_GRACE, &mut run).await;
                 return;
             }
             tokio::select! {
-                () = run => {}
-                () = async {
-                    let _ = close.changed().await;
-                } => {}
+                () = &mut run => {}
+                changed = close.changed() => {
+                    if changed.is_ok() && *close.borrow() {
+                        let _ = tokio::time::timeout(CLOSE_GRACE, &mut run).await;
+                    } else {
+                        run.await;
+                    }
+                }
             }
         });
     } else {
-        tokio::spawn(run);
+        tokio::spawn(async move {
+            let Ok(upgraded) = upgrade.await else {
+                return;
+            };
+            let socket =
+                WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
+            on_upgrade.run(Transport::new(socket, None)).await;
+        });
     }
 }
 
+/// How long a draining WebSocket handler has to flush a close frame before it
+/// is dropped.
+const CLOSE_GRACE: Duration = Duration::from_millis(250);
+
 /// A `tokio-tungstenite` socket speaking Ruse's [`Message`]s.
-struct Transport(WebSocketStream<TokioIo<Upgraded>>);
+struct Transport {
+    inner: WebSocketStream<TokioIo<Upgraded>>,
+    close: Option<Arc<UpgradeClose>>,
+    close_wait: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    closing: bool,
+}
+
+impl Transport {
+    fn new(inner: WebSocketStream<TokioIo<Upgraded>>, close: Option<Arc<UpgradeClose>>) -> Self {
+        Self {
+            inner,
+            close,
+            close_wait: None,
+            closing: false,
+        }
+    }
+
+    fn poll_closing(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Message, SocketError>>> {
+        match Pin::new(&mut self.inner).poll_close(cx) {
+            Poll::Ready(_) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
 
 fn error(error: tungstenite::Error) -> SocketError {
     SocketError::new(error)
@@ -126,9 +172,29 @@ impl Stream for Transport {
     type Item = Result<Message, SocketError>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let socket = &mut self.get_mut().0;
+        let this = self.get_mut();
+        if let Some(close) = this.close.clone() {
+            if this.closing {
+                return this.poll_closing(cx);
+            }
+            if close.is_closed() {
+                this.closing = true;
+                return this.poll_closing(cx);
+            }
+            if this.close_wait.is_none() {
+                let mut wait = close.notified();
+                let _ = wait.as_mut().poll(cx);
+                this.close_wait = Some(wait);
+            } else if let Some(wait) = &mut this.close_wait {
+                let _ = wait.as_mut().poll(cx);
+            }
+            if close.is_closed() {
+                this.closing = true;
+                return this.poll_closing(cx);
+            }
+        }
         loop {
-            return match std::task::ready!(Pin::new(&mut *socket).poll_next(cx)) {
+            return match std::task::ready!(Pin::new(&mut this.inner).poll_next(cx)) {
                 Some(Ok(message)) => match into_ruse(message) {
                     Some(message) => Poll::Ready(Some(Ok(message))),
                     None => continue,
@@ -144,25 +210,25 @@ impl Sink<Message> for Transport {
     type Error = SocketError;
 
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), SocketError>> {
-        Pin::new(&mut self.get_mut().0)
+        Pin::new(&mut self.get_mut().inner)
             .poll_ready(cx)
             .map_err(error)
     }
 
     fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), SocketError> {
-        Pin::new(&mut self.get_mut().0)
+        Pin::new(&mut self.get_mut().inner)
             .start_send(from_ruse(message))
             .map_err(error)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), SocketError>> {
-        Pin::new(&mut self.get_mut().0)
+        Pin::new(&mut self.get_mut().inner)
             .poll_flush(cx)
             .map_err(error)
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), SocketError>> {
-        Pin::new(&mut self.get_mut().0)
+        Pin::new(&mut self.get_mut().inner)
             .poll_close(cx)
             .map_err(error)
     }

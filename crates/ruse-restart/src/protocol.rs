@@ -1,4 +1,7 @@
-use std::io::{self, Read, Write};
+use std::{
+    io::{self, Read, Write},
+    time::Instant,
+};
 
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -23,6 +26,7 @@ pub(crate) struct Hello {
 pub(crate) enum OldMessage {
     Listener { info: Option<String> },
     Commit,
+    Final,
     Rejected { reason: String },
 }
 
@@ -104,7 +108,30 @@ where
     writer.flush()
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn read_message_blocking<R, T>(reader: &mut R) -> io::Result<Option<T>>
+where
+    R: Read,
+    T: DeserializeOwned,
+{
+    read_message_blocking_inner(reader, None)
+}
+
+pub(crate) fn read_message_blocking_until<R, T>(
+    reader: &mut R,
+    deadline: Instant,
+) -> io::Result<Option<T>>
+where
+    R: Read,
+    T: DeserializeOwned,
+{
+    read_message_blocking_inner(reader, Some(deadline))
+}
+
+fn read_message_blocking_inner<R, T>(
+    reader: &mut R,
+    deadline: Option<Instant>,
+) -> io::Result<Option<T>>
 where
     R: Read,
     T: DeserializeOwned,
@@ -112,6 +139,12 @@ where
     let mut bytes = Vec::new();
     let mut byte = [0u8; 1];
     loop {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "control handshake timed out",
+            ));
+        }
         match reader.read(&mut byte) {
             Ok(0) => {
                 if bytes.is_empty() {

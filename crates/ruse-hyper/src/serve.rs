@@ -8,7 +8,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::Poll,
 };
@@ -30,6 +30,7 @@ use ruse::{
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{
+        Notify,
         mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
         watch,
     },
@@ -307,6 +308,10 @@ where
     let (hard_drain_tx, hard_drain_rx) = watch::channel(false);
     let tasks = Tasks::new();
     let mut shards = ShardPool::new(drain_rx, hard_drain_rx, Some(Arc::clone(&tasks)));
+    let _cancel_guard = GracefulCancelGuard {
+        hard_drain_tx: hard_drain_tx.clone(),
+        tasks: Arc::clone(&tasks),
+    };
     tokio::pin!(shutdown);
     loop {
         let accepted = tokio::select! {
@@ -337,34 +342,50 @@ where
         UpgradeDrain::Timeout(timeout) => {
             let deadline = tokio::time::Instant::now() + timeout;
             let tasks = Arc::clone(&tasks);
-            Some(tokio::spawn(async move {
+            Some(AbortOnDrop(tokio::spawn(async move {
                 tokio::time::sleep_until(deadline).await;
                 tasks.close_upgraded();
-            }))
+            })))
         }
         UpgradeDrain::Wait | UpgradeDrain::Immediate => None,
     };
     let connection_timeout_task = options.connection_timeout.map(|timeout| {
         let deadline = tokio::time::Instant::now() + timeout;
         let hard_drain_tx = hard_drain_tx.clone();
-        tokio::spawn(async move {
+        AbortOnDrop(tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
             let _ = hard_drain_tx.send_replace(true);
-        })
+        }))
     });
     let _ = drain_tx.send(true);
     for join in shards.shutdown() {
         let _ = join.await;
     }
-    if let Some(task) = connection_timeout_task {
-        task.abort();
-    }
+    drop(connection_timeout_task);
     tasks.wait_zero().await;
-    if let Some(task) = upgrade_timeout_task {
-        task.abort();
-    }
+    drop(upgrade_timeout_task);
     drop(hard_drain_tx);
     Ok(())
+}
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct GracefulCancelGuard {
+    hard_drain_tx: watch::Sender<bool>,
+    tasks: Arc<Tasks>,
+}
+
+impl Drop for GracefulCancelGuard {
+    fn drop(&mut self) {
+        let _ = self.hard_drain_tx.send_replace(true);
+        self.tasks.close_upgraded();
+    }
 }
 
 /// Connections driven together by one shard task.
@@ -563,6 +584,7 @@ fn is_connection_error(error: &io::Error) -> bool {
 pub(crate) struct Tasks {
     count: watch::Sender<usize>,
     upgraded_close: watch::Sender<bool>,
+    close_signal: Arc<UpgradeClose>,
 }
 
 impl Tasks {
@@ -572,9 +594,14 @@ impl Tasks {
         Arc::new(Self {
             count,
             upgraded_close,
+            close_signal: Arc::new(UpgradeClose {
+                closed: AtomicBool::new(false),
+                notify: Arc::new(Notify::new()),
+            }),
         })
     }
 
+    #[cfg(feature = "websocket")]
     pub(crate) fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
         self.count.send_modify(|count| *count += 1);
         let sender = self.count.clone();
@@ -590,17 +617,48 @@ impl Tasks {
         });
     }
 
+    #[cfg(feature = "websocket")]
     pub(crate) fn upgraded_close(&self) -> watch::Receiver<bool> {
         self.upgraded_close.subscribe()
     }
 
+    #[cfg(feature = "websocket")]
+    pub(crate) fn upgraded_close_signal(&self) -> Arc<UpgradeClose> {
+        Arc::clone(&self.close_signal)
+    }
+
     pub(crate) fn close_upgraded(&self) {
         let _ = self.upgraded_close.send_replace(true);
+        self.close_signal.close();
     }
 
     async fn wait_zero(&self) {
         let mut receiver = self.count.subscribe();
         let _ = receiver.wait_for(|&count| count == 0).await;
+    }
+}
+
+/// A pollable close signal shared with upgraded connections.
+pub(crate) struct UpgradeClose {
+    closed: AtomicBool,
+    notify: Arc<Notify>,
+}
+
+impl UpgradeClose {
+    pub(crate) fn close(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.notify.notify_waiters();
+        }
+    }
+
+    #[cfg(feature = "websocket")]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    #[cfg(feature = "websocket")]
+    pub(crate) fn notified(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(self.notify.clone().notified_owned())
     }
 }
 
@@ -630,9 +688,26 @@ async fn serve_connection(
             if *service_drain.borrow()
                 && response.status() != hyper::StatusCode::SWITCHING_PROTOCOLS
             {
-                response
-                    .headers_mut()
-                    .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
+                let connection = hyper::header::CONNECTION;
+                let existing = response
+                    .headers()
+                    .get(&connection)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+                let value = match existing {
+                    Some(existing)
+                        if existing
+                            .split(',')
+                            .any(|token| token.trim().eq_ignore_ascii_case("close")) =>
+                    {
+                        existing
+                    }
+                    Some(existing) => format!("{existing}, close"),
+                    None => "close".to_owned(),
+                };
+                if let Ok(value) = HeaderValue::from_str(&value) {
+                    response.headers_mut().insert(connection, value);
+                }
             }
             Ok::<_, std::convert::Infallible>(response)
         }

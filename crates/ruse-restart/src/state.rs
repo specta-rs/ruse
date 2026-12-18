@@ -8,6 +8,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::platform;
+
 /// How a process's control listener can be reached.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -146,6 +148,7 @@ pub(crate) fn write_state_file(path: &Path, state: &StateFile) -> io::Result<()>
         )
     })?;
     prepare_state_dir(state_dir)?;
+    let _lock = platform::lock_state_file(&state_dir.join(".lock"))?;
     let bytes = serde_json::to_vec(state).map_err(io::Error::other)?;
 
     let mut suffix = [0u8; 8];
@@ -167,16 +170,7 @@ pub(crate) fn write_state_file(path: &Path, state: &StateFile) -> io::Result<()>
         let mut file = options.open(&temp)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
-        if let Err(error) = fs::rename(&temp, path) {
-            // Windows does not replace an existing file with rename.
-            if path.exists() {
-                let _ = fs::remove_file(path);
-                fs::rename(&temp, path)?;
-            } else {
-                return Err(error);
-            }
-        }
-        Ok(())
+        platform::replace_file(&temp, path)
     })();
     if write_result.is_err() {
         let _ = fs::remove_file(&temp);
@@ -184,7 +178,7 @@ pub(crate) fn write_state_file(path: &Path, state: &StateFile) -> io::Result<()>
     write_result
 }
 
-pub(crate) fn read_state(path: &Path) -> io::Result<Option<StateFile>> {
+fn read_state_unlocked(path: &Path) -> io::Result<Option<StateFile>> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -223,10 +217,24 @@ pub(crate) fn read_state(path: &Path) -> io::Result<Option<StateFile>> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-pub(crate) fn remove_if_token(path: &Path, token: &str) {
-    if let Ok(Some(state)) = read_state(path)
+pub(crate) fn read_state(path: &Path) -> io::Result<Option<StateFile>> {
+    read_state_unlocked(path)
+}
+
+/// Removes the discovery file if it still belongs to `token`.
+///
+/// Returns true when the file was removed.
+pub(crate) fn remove_if_token(path: &Path, token: &str) -> bool {
+    let Some(state_dir) = path.parent() else {
+        return false;
+    };
+    let Ok(_lock) = platform::lock_state_file(&state_dir.join(".lock")) else {
+        return false;
+    };
+    if let Ok(Some(state)) = read_state_unlocked(path)
         && state.token == token
     {
-        let _ = fs::remove_file(path);
+        return fs::remove_file(path).is_ok();
     }
+    false
 }

@@ -14,22 +14,27 @@ pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(unix)]
 mod imp {
     use std::{
-        fs,
+        fs::{self, File, OpenOptions},
         io::{self, IoSlice, IoSliceMut, Read},
         mem::MaybeUninit,
-        net::TcpListener,
+        net::{SocketAddr, TcpListener},
         os::unix::{
-            fs::PermissionsExt as _,
+            fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
             io::{AsFd as _, AsRawFd as _},
         },
         path::{Path, PathBuf},
         time::{Duration, Instant},
     };
 
-    use rustix::net::{
-        RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
-        SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
+    use rustix::{
+        fs::FlockOperation,
+        io::{FdFlags, fcntl_setfd},
+        net::{
+            RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+            SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
+        },
     };
+    use socket2::{Domain, Protocol, Socket, Type};
     use tokio::net::{UnixListener as TokioUnixListener, UnixStream as TokioUnixStream};
 
     use super::CONNECT_TIMEOUT;
@@ -55,7 +60,10 @@ mod imp {
             let suffix = &token[..token.len().min(16)];
             let path = state_dir.join(format!("s-{suffix}.sock"));
             let listener = TokioUnixListener::bind(&path)?;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600)) {
+                let _ = fs::remove_file(&path);
+                return Err(error);
+            }
             Ok((
                 Self {
                     inner: listener,
@@ -150,15 +158,13 @@ mod imp {
         let mut first = true;
         while offset < bytes.len() {
             let remaining = &bytes[offset..];
-            let written = if first {
-                first = false;
+            let result = if first {
                 sendmsg(
                     stream.as_fd(),
                     &[IoSlice::new(remaining)],
                     &mut control,
                     SendFlags::empty(),
                 )
-                .map_err(io::Error::from)?
             } else {
                 let mut empty = SendAncillaryBuffer::default();
                 sendmsg(
@@ -167,8 +173,17 @@ mod imp {
                     &mut empty,
                     SendFlags::empty(),
                 )
-                .map_err(io::Error::from)?
             };
+            let written = match result {
+                Ok(written) => written,
+                Err(error) if io::Error::from(error).kind() == io::ErrorKind::Interrupted => {
+                    continue;
+                }
+                Err(error) => return Err(io::Error::from(error)),
+            };
+            if first {
+                first = false;
+            }
             if written == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }
@@ -185,13 +200,17 @@ mod imp {
             let mut io_slices = [IoSliceMut::new(&mut buffer)];
             let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
             let mut control = RecvAncillaryBuffer::new(&mut space);
-            let message = recvmsg(
-                stream.as_fd(),
-                &mut io_slices,
-                &mut control,
-                RecvFlags::empty(),
-            )
-            .map_err(io::Error::from)?;
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let flags = RecvFlags::CMSG_CLOEXEC;
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let flags = RecvFlags::empty();
+            let message = match recvmsg(stream.as_fd(), &mut io_slices, &mut control, flags) {
+                Ok(message) => message,
+                Err(error) if io::Error::from(error).kind() == io::ErrorKind::Interrupted => {
+                    continue;
+                }
+                Err(error) => return Err(io::Error::from(error)),
+            };
             if message.bytes == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -240,6 +259,7 @@ mod imp {
                 "listener handoff did not include a descriptor",
             )
         })?;
+        fcntl_setfd(&fd, FdFlags::CLOEXEC).map_err(io::Error::from)?;
         Ok(TcpListener::from(fd))
     }
 
@@ -257,6 +277,96 @@ mod imp {
                 })
     }
 
+    pub(crate) fn bind_public_listener(address: SocketAddr) -> io::Result<TcpListener> {
+        let socket = Socket::new(
+            Domain::for_address(address),
+            Type::STREAM,
+            Some(Protocol::TCP),
+        )?;
+        socket.set_reuse_address(true)?;
+        let address: socket2::SockAddr = address.into();
+        socket.bind(&address)?;
+        socket.listen(1024)?;
+        Ok(socket.into())
+    }
+
+    pub(crate) fn remove_control_endpoint(
+        endpoint: &ControlEndpoint,
+        state_dir: &Path,
+    ) -> io::Result<()> {
+        if let ControlEndpoint::Unix { path } = endpoint
+            && validate_endpoint(endpoint, state_dir)
+        {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cleanup_stale_control_files(state_dir: &Path) {
+        let uid = rustix::process::geteuid().as_raw();
+        let Ok(entries) = fs::read_dir(state_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.uid() != uid {
+                continue;
+            }
+            if name.starts_with("s-")
+                && Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("sock"))
+            {
+                if metadata.file_type().is_socket()
+                    && std::os::unix::net::UnixStream::connect(&path).is_err()
+                {
+                    let _ = fs::remove_file(&path);
+                }
+            } else if name.starts_with(".tmp-")
+                && metadata
+                    .modified()
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age > Duration::from_secs(3600))
+            {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
+    pub(crate) struct StateLock {
+        file: File,
+    }
+
+    impl Drop for StateLock {
+        fn drop(&mut self) {
+            let _ = rustix::fs::flock(&self.file, FlockOperation::Unlock);
+        }
+    }
+
+    pub(crate) fn lock_state_file(path: &Path) -> io::Result<StateLock> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true);
+        options.mode(0o600);
+        let file = options.open(path)?;
+        rustix::fs::flock(&file, FlockOperation::LockExclusive).map_err(io::Error::from)?;
+        Ok(StateLock { file })
+    }
+
+    pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
     // Keep the raw-fd import exercised for platforms where AsFd and AsRawFd
     // differ; the transport uses `as_fd` for ancillary data.
     #[allow(dead_code)]
@@ -270,19 +380,32 @@ mod imp {
     #![allow(unsafe_code)]
 
     use std::{
+        fs::{File, OpenOptions},
         io,
-        mem::{MaybeUninit, size_of},
-        net::{Ipv4Addr, TcpListener},
-        os::windows::io::{AsRawSocket as _, FromRawSocket as _, OwnedSocket, RawSocket},
+        mem::{MaybeUninit, size_of, zeroed},
+        net::{Ipv4Addr, SocketAddr, TcpListener},
+        os::windows::{
+            ffi::OsStrExt as _,
+            io::{AsRawHandle as _, AsRawSocket as _, FromRawSocket as _, OwnedSocket, RawSocket},
+        },
         path::Path,
         ptr,
         time::Duration,
     };
 
+    use socket2::{Domain, Protocol, Socket, Type};
     use tokio::net::TcpListener as TokioTcpListener;
-    use windows_sys::Win32::Networking::WinSock::{
-        INVALID_SOCKET, SOCKET, WSA_FLAG_OVERLAPPED, WSADuplicateSocketW, WSAPROTOCOL_INFOW,
-        WSASocketW,
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        Networking::WinSock::{
+            INVALID_SOCKET, SO_EXCLUSIVEADDRUSE, SOCKET, SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT,
+            WSA_FLAG_OVERLAPPED, WSADuplicateSocketW, WSAPROTOCOL_INFOW, WSASocketW, setsockopt,
+        },
+        Storage::FileSystem::{
+            LOCKFILE_EXCLUSIVE_LOCK, LockFileEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+            MoveFileExW, UnlockFileEx,
+        },
+        System::IO::OVERLAPPED,
     };
 
     use super::CONNECT_TIMEOUT;
@@ -305,8 +428,10 @@ mod imp {
             _state_dir: &Path,
             _token: &str,
         ) -> io::Result<(Self, ControlEndpoint)> {
-            let inner = TokioTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-            let address = inner.local_addr()?;
+            let listener = bind_public_listener(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+            let address = listener.local_addr()?;
+            listener.set_nonblocking(true)?;
+            let inner = TokioTcpListener::from_std(listener)?;
             Ok((Self { inner }, ControlEndpoint::Tcp { address }))
         }
 
@@ -406,7 +531,7 @@ mod imp {
                 info.iProtocol,
                 &info,
                 0,
-                WSA_FLAG_OVERLAPPED,
+                WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT,
             )
         };
         if socket == INVALID_SOCKET {
@@ -449,6 +574,98 @@ mod imp {
     pub(crate) fn validate_endpoint(endpoint: &ControlEndpoint, _state_dir: &Path) -> bool {
         let ControlEndpoint::Tcp { address } = endpoint;
         address.ip().is_loopback() && address.port() != 0
+    }
+
+    pub(crate) fn bind_public_listener(address: SocketAddr) -> io::Result<TcpListener> {
+        let socket = Socket::new(
+            Domain::for_address(address),
+            Type::STREAM,
+            Some(Protocol::TCP),
+        )?;
+        let exclusive: i32 = 1;
+        let result = unsafe {
+            setsockopt(
+                socket.as_raw_socket() as SOCKET,
+                SOL_SOCKET,
+                SO_EXCLUSIVEADDRUSE,
+                ptr::from_ref(&exclusive).cast(),
+                size_of::<i32>() as i32,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let address: socket2::SockAddr = address.into();
+        socket.bind(&address)?;
+        socket.listen(1024)?;
+        Ok(socket.into())
+    }
+
+    pub(crate) fn remove_control_endpoint(
+        _endpoint: &ControlEndpoint,
+        _state_dir: &Path,
+    ) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub(crate) fn cleanup_stale_control_files(_state_dir: &Path) {}
+
+    pub(crate) struct StateLock {
+        file: File,
+        overlapped: OVERLAPPED,
+    }
+
+    impl Drop for StateLock {
+        fn drop(&mut self) {
+            unsafe {
+                UnlockFileEx(
+                    self.file.as_raw_handle() as HANDLE,
+                    0,
+                    1,
+                    0,
+                    &mut self.overlapped,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn lock_state_file(path: &Path) -> io::Result<StateLock> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(path)?;
+        let mut overlapped: OVERLAPPED = unsafe { zeroed() };
+        let result = unsafe {
+            LockFileEx(
+                file.as_raw_handle() as HANDLE,
+                LOCKFILE_EXCLUSIVE_LOCK,
+                0,
+                1,
+                0,
+                &mut overlapped,
+            )
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(StateLock { file, overlapped })
+    }
+
+    pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+        let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+        let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+        let result = unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
