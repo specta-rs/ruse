@@ -150,11 +150,13 @@ async fn run_upgrade(
 struct Driver {
     writer: JoinHandle<()>,
     reader: JoinHandle<()>,
+    cancel: watch::Sender<bool>,
     grace: Duration,
 }
 
 impl Driver {
     async fn cancel(mut self) {
+        let _ = self.cancel.send_replace(true);
         self.writer.abort();
         self.reader.abort();
         let _ = (&mut self.writer).await;
@@ -162,6 +164,7 @@ impl Driver {
     }
 
     async fn shutdown(mut self) {
+        let _ = self.cancel.send_replace(true);
         if tokio::time::timeout(self.grace, &mut self.writer)
             .await
             .is_err()
@@ -189,6 +192,7 @@ enum Outgoing {
 async fn write_loop(
     mut writer: SocketWriter,
     mut outgoing: CommandReceiver<Outgoing>,
+    mut flush_signal: watch::Receiver<u64>,
     close: Option<watch::Receiver<bool>>,
     cancel: watch::Receiver<bool>,
     cancel_tx: watch::Sender<bool>,
@@ -197,11 +201,20 @@ async fn write_loop(
     let mut close_future = Box::pin(wait_flag(close));
     let mut cancel_future = Box::pin(wait_flag(Some(cancel)));
     let mut handler_closed = false;
-    loop {
+    'outer: loop {
         tokio::select! {
             biased;
             () = &mut close_future => break,
             () = &mut cancel_future => break,
+            changed = flush_signal.changed() => {
+                if changed.is_ok() {
+                    let result = tokio::time::timeout(WRITE_TIMEOUT, writer.flush()).await;
+                    if !matches!(result, Ok(Ok(()))) {
+                        let _ = cancel_tx.send_replace(true);
+                        return;
+                    }
+                }
+            }
             command = outgoing.next() => match command {
                 Some(Outgoing::Message(message)) => {
                     if matches!(message, tungstenite::Message::Close(_)) {
@@ -209,13 +222,9 @@ async fn write_loop(
                     }
                     let result = tokio::select! {
                         biased;
-                        () = &mut close_future => {
-                            let _ = cancel_tx.send_replace(true);
-                            return;
-                        }
                         () = &mut cancel_future => {
                             let _ = cancel_tx.send_replace(true);
-                            return;
+                            break 'outer;
                         }
                         result = tokio::time::timeout(WRITE_TIMEOUT, writer.send(message)) => result,
                     };
@@ -227,13 +236,9 @@ async fn write_loop(
                 Some(Outgoing::Flush(ack)) => {
                     let result = tokio::select! {
                         biased;
-                        () = &mut close_future => {
-                            let _ = cancel_tx.send_replace(true);
-                            return;
-                        }
                         () = &mut cancel_future => {
                             let _ = cancel_tx.send_replace(true);
-                            return;
+                            break 'outer;
                         }
                         result = tokio::time::timeout(WRITE_TIMEOUT, writer.flush()) => result,
                     };
@@ -282,18 +287,32 @@ async fn drain_and_close(
         }
     }
     if handler_closed {
-        writer.flush().await.map_err(error)
-    } else {
-        writer
-            .send(tungstenite::Message::Close(None))
-            .await
-            .map_err(error)
+        return writer.flush().await.map_err(error);
     }
+    match writer.send(tungstenite::Message::Close(None)).await {
+        Ok(()) => Ok(()),
+        Err(failure) if is_closed_write_error(&failure) => match writer.flush().await {
+            Ok(()) => Ok(()),
+            Err(failure) if is_closed_write_error(&failure) => Ok(()),
+            Err(failure) => Err(error(failure)),
+        },
+        Err(failure) => Err(error(failure)),
+    }
+}
+
+fn is_closed_write_error(failure: &tungstenite::Error) -> bool {
+    matches!(
+        failure,
+        tungstenite::Error::ConnectionClosed
+            | tungstenite::Error::AlreadyClosed
+            | tungstenite::Error::Protocol(tungstenite::error::ProtocolError::SendAfterClosing)
+    )
 }
 
 async fn read_loop(
     mut reader: SocketReader,
     incoming: mpsc::Sender<Result<Message, SocketError>>,
+    flush_tx: watch::Sender<u64>,
     close: Option<watch::Receiver<bool>>,
     cancel: watch::Receiver<bool>,
     cancel_tx: watch::Sender<bool>,
@@ -312,6 +331,16 @@ async fn read_loop(
             },
             message = reader.next(), if permit.is_some() => match message {
                 Some(Ok(message)) => {
+                    if matches!(
+                        message,
+                        tungstenite::Message::Ping(_)
+                            | tungstenite::Message::Pong(_)
+                            | tungstenite::Message::Close(_)
+                    ) {
+                        flush_tx.send_modify(|generation| {
+                            *generation = generation.wrapping_add(1);
+                        });
+                    }
                     if let Some(message) = into_ruse(message)
                         && let Some(permit) = permit.take()
                     {
@@ -350,10 +379,12 @@ impl Transport {
         let (outgoing_tx, outgoing_rx) = command_channel(OUTGOING_BUFFER);
         let (incoming_tx, incoming_rx) = mpsc::channel(INCOMING_BUFFER);
         let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (flush_tx, flush_rx) = watch::channel(0u64);
         let (writer, reader) = socket.split();
         let writer_task = tokio::spawn(write_loop(
             writer,
             outgoing_rx,
+            flush_rx,
             close.clone(),
             cancel_rx.clone(),
             cancel_tx.clone(),
@@ -362,6 +393,7 @@ impl Transport {
         let reader_task = tokio::spawn(read_loop(
             reader,
             incoming_tx,
+            flush_tx,
             close,
             cancel_rx,
             cancel_tx.clone(),
@@ -373,11 +405,12 @@ impl Transport {
                 flush_ack: None,
                 close_queued: false,
                 close_flushed: false,
-                cancel: Some(cancel_tx),
+                cancel: Some(cancel_tx.clone()),
             },
             Driver {
                 writer: writer_task,
                 reader: reader_task,
+                cancel: cancel_tx,
                 grace,
             },
         )

@@ -309,6 +309,21 @@ mod imp {
         }
     }
 
+    pub(crate) fn control_is_definitely_dead(endpoint: &ControlEndpoint) -> bool {
+        let ControlEndpoint::Unix { path } = endpoint;
+        matches!(
+            std::os::unix::net::UnixStream::connect(path),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                )
+        )
+    }
+
     pub(crate) fn try_clone_stream(stream: &StdControlStream) -> io::Result<StdControlStream> {
         stream.try_clone()
     }
@@ -331,7 +346,7 @@ mod imp {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn cleanup_stale_control_files(state_dir: &Path) {
+    pub(crate) fn cleanup_stale_control_files(state_dir: &Path, candidates: &[SocketAddr]) {
         use std::collections::HashSet;
 
         let uid = rustix::process::geteuid().as_raw();
@@ -339,6 +354,26 @@ mod imp {
             return;
         };
         let entries: Vec<_> = entries.flatten().collect();
+        for entry in &entries {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let Ok(state) = serde_json::from_slice::<crate::state::StateFile>(&bytes) else {
+                continue;
+            };
+            if candidates.contains(&state.public) || !control_is_definitely_dead(&state.control) {
+                continue;
+            }
+            if crate::state::remove_stale_if_matches(&path, &state.token, state.epoch)
+                .unwrap_or(false)
+            {
+                remove_stale_endpoint(&state.control, state_dir, &state.token);
+            }
+        }
         let mut referenced = HashSet::new();
         for entry in &entries {
             if entry.path().extension().is_none_or(|ext| ext != "json") {
@@ -674,6 +709,22 @@ mod imp {
         std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT).is_ok()
     }
 
+    pub(crate) fn control_is_definitely_dead(endpoint: &ControlEndpoint) -> bool {
+        let ControlEndpoint::Tcp { address } = endpoint;
+        match std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT) {
+            Ok(_) => false,
+            Err(error) => {
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                ) || matches!(error.raw_os_error(), Some(10061 | 10054 | 10053))
+            }
+        }
+    }
+
     fn token_user_sid(token: HANDLE) -> io::Result<Vec<u8>> {
         let mut needed = 0u32;
         unsafe {
@@ -897,7 +948,24 @@ mod imp {
         Ok(socket.into())
     }
 
-    pub(crate) fn cleanup_stale_control_files(_state_dir: &Path) {}
+    pub(crate) fn cleanup_stale_control_files(state_dir: &Path, candidates: &[SocketAddr]) {
+        let Ok(entries) = std::fs::read_dir(state_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Ok(Some(state)) = crate::state::read_state(&path) else {
+                continue;
+            };
+            if candidates.contains(&state.public) || !control_is_definitely_dead(&state.control) {
+                continue;
+            }
+            let _ = crate::state::remove_stale_if_matches(&path, &state.token, state.epoch);
+        }
+    }
 
     pub(crate) fn remove_stale_endpoint(
         _endpoint: &ControlEndpoint,

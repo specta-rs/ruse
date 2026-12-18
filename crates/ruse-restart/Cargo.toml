@@ -16,7 +16,7 @@ ruse-hyper.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 socket2.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

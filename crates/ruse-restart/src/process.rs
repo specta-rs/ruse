@@ -92,9 +92,10 @@ where
     }
     let state_dir = config.state_dir_path();
     let prepare_dir = state_dir.clone();
+    let cleanup_candidates = candidates.clone();
     state_task(move || {
         state::prepare_state_dir(&prepare_dir)?;
-        platform::cleanup_stale_control_files(&prepare_dir);
+        platform::cleanup_stale_control_files(&prepare_dir, &cleanup_candidates);
         Ok(())
     })
     .await
@@ -482,16 +483,44 @@ async fn take_over(
         Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
             return Err(RestartError::Protocol(error.to_string()));
         }
-        Err(error) => {
-            // The old process may have died before handing over the listener.
-            // If the public address is free, start fresh rather than failing.
-            if let Ok(listener) = platform::bind_public_listener(old_state.public) {
-                let clone = listener.try_clone()?;
-                let public = listener.local_addr()?;
-                drop(control_listener);
-                return start_fresh(listener, clone, public, router, config, state_dir).await;
+        Err(_) => {
+            // The old process may have died before handing over the listener,
+            // or another replacement may now own it. Re-enter discovery and
+            // bind fresh only if the public address is still free.
+            drop(control_listener);
+            let deadline = Instant::now() + STARTUP_RETRY_TIMEOUT;
+            loop {
+                match find_active(&state_dir, &[old_state.public]).await? {
+                    Discovery::Active(active) => {
+                        return Box::pin(take_over(active, router, config, state_dir)).await;
+                    }
+                    Discovery::Pending => {
+                        if Instant::now() >= deadline {
+                            return Err(RestartError::Protocol(
+                                "another handoff is still in progress".into(),
+                            ));
+                        }
+                        sleep(Duration::from_millis(25)).await;
+                    }
+                    Discovery::None { stale } => {
+                        match bind_public_with_stale(&stale, &[old_state.public]) {
+                            Ok((listener, clone, public)) => {
+                                return Box::pin(start_fresh(
+                                    listener, clone, public, router, config, state_dir,
+                                ))
+                                .await;
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                                if Instant::now() >= deadline {
+                                    return Err(RestartError::Io(error));
+                                }
+                                sleep(Duration::from_millis(25)).await;
+                            }
+                            Err(error) => return Err(RestartError::Io(error)),
+                        }
+                    }
+                }
             }
-            return Err(RestartError::Io(error));
         }
     };
 
@@ -533,8 +562,9 @@ async fn take_over(
     let claim_epoch = precommit.unwrap_or(new_offered.epoch);
     let claim_path = state_path.clone();
     let claim_token = new_token.clone();
-    let claim =
-        state_task(move || state::claim_state(&claim_path, &claim_token, claim_epoch)).await?;
+    let claim = state_task(move || state::claim_state(&claim_path, &claim_token, claim_epoch))
+        .await
+        .map_err(as_state_error)?;
     let active_state = match claim {
         state::ClaimResult::Claimed | state::ClaimResult::AlreadyAccepted => Some(StateFile {
             epoch: claim_epoch,
@@ -580,7 +610,8 @@ async fn take_over(
                                     &state_for_write,
                                 )
                             })
-                            .await?;
+                            .await
+                            .map_err(as_state_error)?;
                             ok.then_some(takeover_state)
                         }
                         Err(_) => None,
@@ -823,9 +854,7 @@ fn reject_handoff(stream: &mut StdControlStream, reason: &str) {
 }
 
 struct PendingRepair {
-    expected_token: String,
-    expected_epoch: u64,
-    expected_accepted: Option<bool>,
+    offered: StateFile,
     old: StateFile,
 }
 
@@ -849,18 +878,13 @@ impl HandoffAbort {
         }
     }
 
-    fn restored_with_repair(
-        restored: StateFile,
-        expected_token: &str,
-        expected_epoch: u64,
-    ) -> Self {
+    fn restored_with_repair(restored: StateFile, offered: &StateFile) -> Self {
+        let old = restored.clone();
         Self {
-            restored: Some(restored.clone()),
+            restored: Some(restored),
             repair: Some(Box::new(PendingRepair {
-                expected_token: expected_token.to_owned(),
-                expected_epoch,
-                expected_accepted: None,
-                old: restored,
+                offered: offered.clone(),
+                old,
             })),
         }
     }
@@ -996,6 +1020,13 @@ fn handle_handoff(
             let _ = shared.shutdown.send_replace(true);
         }
         Err(abort) => {
+            if let Some(repair) = abort.repair {
+                let thread_shared = Arc::clone(shared);
+                let _ = std::thread::Builder::new()
+                    .name("ruse-restart-state-repair".into())
+                    .spawn(move || repair_state(&thread_shared, &repair));
+                return;
+            }
             *state = HandoffState::Idle;
             if let Some(restored) = abort.restored {
                 *shared
@@ -1003,37 +1034,44 @@ fn handle_handoff(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
             }
-            if let Some(repair) = abort.repair {
-                let path = shared.state_path.clone();
-                let state_shared = Arc::clone(shared);
-                let _ = std::thread::Builder::new()
-                    .name("ruse-restart-state-repair".into())
-                    .spawn(move || {
-                        for attempt in 0..240 {
-                            match state::restore_old_fenced(
-                                &path,
-                                &repair.expected_token,
-                                repair.expected_epoch,
-                                repair.expected_accepted,
-                                &repair.old,
-                            ) {
-                                Ok(Some(restored)) => {
-                                    *state_shared
-                                        .state
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                                        restored;
-                                    break;
-                                }
-                                Err(_) if attempt < 239 => {
-                                    std::thread::sleep(Duration::from_millis(250));
-                                }
-                                Ok(None) | Err(_) => break,
-                            }
-                        }
-                    });
-            }
         }
+    }
+}
+
+fn repair_state(shared: &Arc<ControlShared>, repair: &PendingRepair) {
+    for _ in 0..12 {
+        if *shared.shutdown.borrow() {
+            return;
+        }
+        match resolve_offer_finalize(shared, &repair.offered, &repair.old) {
+            Ok(()) => {
+                let mut state = shared
+                    .handoff
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *state = HandoffState::Committed;
+                drop(state);
+                take_public_listener(shared);
+                let _ = shared.shutdown.send_replace(true);
+                return;
+            }
+            Err(abort) if abort.repair.is_none() => {
+                let mut state = shared
+                    .handoff
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(restored) = abort.restored {
+                    *shared
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
+                }
+                *state = HandoffState::Idle;
+                return;
+            }
+            Err(_) => {}
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -1081,8 +1119,7 @@ fn resolve_offer_finalize(
                     Err(_) => {
                         return Err(HandoffAbort::restored_with_repair(
                             old_restored.clone(),
-                            &current.token,
-                            current.epoch,
+                            offered,
                         ));
                     }
                 }
@@ -1115,8 +1152,7 @@ fn resolve_offer_finalize(
                     Err(_) => {
                         return Err(HandoffAbort::restored_with_repair(
                             old_restored.clone(),
-                            &current.token,
-                            current.epoch,
+                            offered,
                         ));
                     }
                 }
@@ -1134,8 +1170,7 @@ fn resolve_offer_finalize(
             Err(_) => {
                 return Err(HandoffAbort::restored_with_repair(
                     old_restored.clone(),
-                    &offered.token,
-                    offered.epoch,
+                    offered,
                 ));
             }
         }
@@ -1143,8 +1178,7 @@ fn resolve_offer_finalize(
     }
     Err(HandoffAbort::restored_with_repair(
         old_restored.clone(),
-        &offered.token,
-        offered.epoch,
+        offered,
     ))
 }
 
@@ -1247,8 +1281,7 @@ fn perform_handoff(
                 Err(_) => {
                     return Err(HandoffAbort::restored_with_repair(
                         old_restored.clone(),
-                        &offered.token,
-                        offered.epoch,
+                        &offered,
                     ));
                 }
             };
@@ -1272,8 +1305,7 @@ fn perform_handoff(
                         Err(_) => {
                             return Err(HandoffAbort::restored_with_repair(
                                 old_restored.clone(),
-                                &offered.token,
-                                offered.epoch,
+                                &offered,
                             ));
                         }
                     }

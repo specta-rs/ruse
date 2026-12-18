@@ -1082,3 +1082,153 @@ async fn dropping_socket_interrupts_a_blocked_write() {
     server.abort();
     let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
 }
+
+#[tokio::test]
+async fn peer_initiated_close_is_echoed_on_handler_return() {
+    let router = ws_router();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+    let mut socket = ws_echo(address).await;
+    socket.send(Message::Close(None)).await.unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("server close reply")
+        .expect("server should still be open while replying");
+    assert!(
+        matches!(message, Ok(Message::Close(_))),
+        "expected echoed close frame, got {message:?}"
+    );
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}
+
+#[tokio::test]
+async fn push_only_handler_answers_ping_with_pong() {
+    let idle = WsApi::get("idle", "/idle").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|socket| async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(socket);
+        })))
+    });
+    let router = Router::new().with(idle);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+    let request = format!("ws://{address}/idle")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::Ping(vec![1, 2, 3].into()))
+        .await
+        .unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("pong reply")
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(message, Message::Pong(_)),
+        "expected pong, got {message:?}"
+    );
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}
+
+#[tokio::test]
+async fn drain_during_continuous_send_still_sends_close_frame() {
+    let spam = WsApi::get("spam", "/spam").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {
+            loop {
+                if socket
+                    .send(WsOut {
+                        text: "tick".into(),
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })))
+    });
+    let router = Router::new().with(spam);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (shutdown, signal) = oneshot::channel::<()>();
+    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
+        listener,
+        router,
+        async {
+            let _ = signal.await;
+        },
+        DrainOptions::new()
+            .upgrades(UpgradeDrain::Immediate)
+            .upgrade_close_grace(Duration::from_millis(500)),
+    ));
+    let request = format!("ws://{address}/spam")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("first frame")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Message::Text(_)));
+    shutdown.send(()).unwrap();
+    let mut saw_close = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, socket.next()).await {
+            Ok(Some(Ok(Message::Close(_)))) => {
+                saw_close = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(_)) | None) | Err(_) => break,
+        }
+    }
+    assert!(
+        saw_close,
+        "expected a close frame while draining a busy sender"
+    );
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("server finishes")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn handler_return_with_retained_split_half_sends_close_frame() {
+    let split = WsApi::get("split-return", "/split-return").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|socket| async move {
+            let (sender, receiver) = socket.split();
+            tokio::spawn(async move {
+                let _keep = (sender, receiver);
+                std::future::pending::<()>().await;
+            });
+        })))
+    });
+    let router = Router::new().with(split);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+    let request = format!("ws://{address}/split-return")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("close frame after handler return with retained split half")
+        .expect("socket still open")
+        .expect("valid frame");
+    assert!(
+        matches!(message, Message::Close(_)),
+        "expected close frame, got {message:?}"
+    );
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}
