@@ -7,8 +7,11 @@
 
 use std::{
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
+
+use crate::serve::Tasks;
 
 use futures_core::Stream;
 use futures_sink::Sink;
@@ -40,7 +43,11 @@ pub(crate) fn prepare<B>(request: &mut Request<B>) -> Option<Pending> {
 }
 
 /// Completes the handshake if the router answered with an upgrade.
-pub(crate) fn finish(response: &mut Response<ruse::Body>, pending: Option<Pending>) {
+pub(crate) fn finish(
+    response: &mut Response<ruse::Body>,
+    pending: Option<Pending>,
+    tasks: Option<Arc<Tasks>>,
+) {
     let Some(on_upgrade) = response.extensions_mut().remove::<OnUpgrade>() else {
         return;
     };
@@ -53,14 +60,19 @@ pub(crate) fn finish(response: &mut Response<ruse::Body>, pending: Option<Pendin
     if let Ok(accept) = HeaderValue::from_str(&accept) {
         response.headers_mut().insert(SEC_WEBSOCKET_ACCEPT, accept);
     }
-    tokio::spawn(async move {
+    let run = async move {
         let Ok(upgraded) = upgrade.await else {
             return;
         };
         let socket =
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
         on_upgrade.run(Transport(socket)).await;
-    });
+    };
+    if let Some(tasks) = tasks {
+        tasks.spawn(run);
+    } else {
+        tokio::spawn(run);
+    }
 }
 
 /// A `tokio-tungstenite` socket speaking Ruse's [`Message`]s.

@@ -144,6 +144,12 @@
 //! Dropping the future closes the listener. Connections that were already
 //! accepted live in the server's connection tasks and keep running until they
 //! finish or the runtime shuts down.
+//!
+//! For a graceful drain, call [`serve_with_graceful_shutdown`] with a future
+//! that resolves when shutdown should begin. It stops accepting, lets
+//! in-progress requests finish, closes keep-alive connections after their
+//! current request, and waits for connections and upgraded `WebSocket`
+//! handlers to finish.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -153,4 +159,4 @@ mod serve;
 mod ws;
 
 pub use into_listener::IntoListener;
-pub use serve::{ServeError, serve};
+pub use serve::{ServeError, serve, serve_with_graceful_shutdown};

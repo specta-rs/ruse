@@ -9,9 +9,24 @@ ruse_hyper::serve(tokio::net::TcpListener::bind(addr).await?, router).await?; //
 
 `serve` validates the router first (`ServeError::Validation`), then serves
 HTTP/1.1 with streaming bodies and WebSocket upgrades, and runs until an I/O
-error (`ServeError::Io`). There is no graceful shutdown: drop the future
-(for example in `tokio::select!`) to stop. Build the router however you like, including `async` setup, before
-calling it. Docs: <https://docs.rs/ruse-hyper>, <https://hyper.rs>.
+error (`ServeError::Io`). To stop accepting and drain connections, use
+`ruse_hyper::serve_with_graceful_shutdown(listener, router, shutdown_future)`;
+dropping the plain `serve` future only closes the listener, while connections
+already accepted keep running. Build the router however you like, including
+`async` setup, before calling either. Docs: <https://docs.rs/ruse-hyper>,
+<https://hyper.rs>.
+
+For zero-downtime restarts between builds, use the optional `ruse-restart`
+crate: a `ruse-supervisor` process holds the public listener and forwards new
+connections to the newest registered worker while draining the previous one.
+In the app, call `ruse_restart::serve("0.0.0.0:3000", router).await?` instead of
+`ruse_hyper::serve`; start the supervisor once with
+`ruse-supervisor --listen 0.0.0.0:3000`, then launch new app builds to hand off.
+The old worker exits after its connections drain (default 30s timeout). This is
+cross-platform and raw-TCP, so streaming/SSE/WebSockets work as usual. See
+<https://github.com/specta-rs/ruse/blob/main/docs/zero-downtime.md> (SQLite can
+overlap old/new workers with WAL mode and a busy timeout; database locks are not
+handled by the supervisor).
 
 ## Cloudflare Workers (`ruse-workers`)
 
