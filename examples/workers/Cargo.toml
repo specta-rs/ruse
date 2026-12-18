@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 futures-util.workspace = true
-ruse.workspace = true
+ruse = { workspace = true, features = ["multipart"] }
 ruse-openapi = { workspace = true, features = ["scalar-cdn"] }
 ruse-workers.workspace = true
 serde = { workspace = true, features = ["derive"] }
