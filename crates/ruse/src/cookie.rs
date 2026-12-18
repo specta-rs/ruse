@@ -308,23 +308,29 @@ impl fmt::Display for Cookie {
     }
 }
 
+/// Parses one `name=value` pair, percent-decoding the value.
+///
+/// A value in double quotes is unquoted first. Shared by request `Cookie`
+/// headers and response `Set-Cookie` helpers.
+pub(crate) fn parse_pair(pair: &str) -> Option<(String, String)> {
+    let (key, value) = pair.split_once('=')?;
+    Some((
+        key.trim().to_owned(),
+        crate::codec::cookie_decode(unquote(value.trim())),
+    ))
+}
+
 /// The request's cookies, with their values percent-decoded.
 ///
 /// A request can carry several `Cookie` headers, and each one lists pairs
-/// separated by `;`. A value in double quotes is unquoted first.
+/// separated by `;`.
 pub(crate) fn values(headers: &HeaderMap) -> Vec<(String, String)> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
-        .filter_map(|pair| pair.split_once('='))
-        .map(|(key, value)| {
-            (
-                key.trim().to_owned(),
-                crate::codec::cookie_decode(unquote(value.trim())),
-            )
-        })
+        .filter_map(parse_pair)
         .collect()
 }
 
