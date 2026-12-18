@@ -152,8 +152,9 @@ async fn probe_control_async(
     endpoint: state::ControlEndpoint,
     token: String,
     epoch: u64,
+    pid: u32,
 ) -> Result<platform::Probe, RestartError> {
-    tokio::task::spawn_blocking(move || platform::probe_control(&endpoint, &token, epoch))
+    tokio::task::spawn_blocking(move || platform::probe_control(&endpoint, &token, epoch, pid))
         .await
         .map_err(|error| RestartError::Io(io::Error::other(error)))
 }
@@ -189,6 +190,7 @@ async fn remove_stale_state(
     Ok(removed)
 }
 
+#[allow(clippy::too_many_lines)]
 async fn find_active(
     state_dir: &Path,
     candidates: &[SocketAddr],
@@ -256,14 +258,25 @@ async fn find_active(
             stale_addresses.push(state.public);
             continue;
         }
-        match probe_control_async(state.control.clone(), state.token.clone(), state.epoch).await? {
+        match probe_control_async(
+            state.control.clone(),
+            state.token.clone(),
+            state.epoch,
+            state.pid,
+        )
+        .await?
+        {
             platform::Probe::Alive => match platform::connect(&state.control).await {
-                Ok(stream) => {
+                Ok(stream) if platform::connection_matches_pid(&stream, state.pid) => {
                     return Ok(Discovery::Active(ActiveProcess {
                         state,
                         path,
                         stream,
                     }));
+                }
+                Ok(_) => {
+                    let _ = remove_stale_state(state_dir, &path, &state).await;
+                    stale_addresses.push(state.public);
                 }
                 Err(error) if is_stale_connection_error(&error) => {
                     let _ = remove_stale_state(state_dir, &path, &state).await;
@@ -519,7 +532,11 @@ async fn take_over(
             accepted: false,
         };
 
-        let stream = platform::into_std(active.stream)?;
+        let stream = if platform::connection_matches_pid(&active.stream, old_state.pid) {
+            Some(platform::into_std(active.stream)?)
+        } else {
+            None
+        };
         let hello = Hello {
             protocol: PROTOCOL_VERSION,
             token: old_state.token.clone(),
@@ -532,17 +549,24 @@ async fn take_over(
         let remaining = retry_deadline.saturating_duration_since(Instant::now());
         let exchange_timeout =
             platform::CONTROL_TIMEOUT.min(remaining.max(Duration::from_millis(100)));
-        let exchange = tokio::task::spawn_blocking(
-            move || -> io::Result<(std::net::TcpListener, Duration, StdControlStream)> {
-                let mut stream = stream;
-                platform::set_stream_timeouts(&stream, exchange_timeout)?;
-                write_message_blocking(&mut stream, &hello)?;
-                let (listener, old_delay) = platform::recv_listener(&mut stream)?;
-                Ok((listener, old_delay, stream))
-            },
-        )
-        .await
-        .map_err(|error| RestartError::Io(io::Error::other(error)))?;
+        let exchange = match stream {
+            Some(stream) => tokio::task::spawn_blocking(
+                move || -> io::Result<(std::net::TcpListener, Duration, StdControlStream)> {
+                    let mut stream = stream;
+                    let deadline = StdInstant::now() + exchange_timeout;
+                    platform::set_stream_timeouts(&stream, exchange_timeout)?;
+                    write_message_blocking(&mut stream, &hello)?;
+                    let (listener, old_delay) = platform::recv_listener(&mut stream, deadline)?;
+                    Ok((listener, old_delay, stream))
+                },
+            )
+            .await
+            .map_err(|error| RestartError::Io(io::Error::other(error)))?,
+            None => Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "the control endpoint is not the recorded owner",
+            )),
+        };
         let (listener, old_handoff_delay, stream) = match exchange {
             Ok(exchange) => exchange,
             Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
@@ -565,6 +589,7 @@ async fn take_over(
                                     next.state.control.clone(),
                                     next.state.token.clone(),
                                     next.state.epoch,
+                                    next.state.pid,
                                 )
                                 .await?
                                 {
@@ -820,6 +845,7 @@ where
         state: Mutex::new(state),
         shutdown: shutdown_tx.clone(),
         handoff: Mutex::new(HandoffState::Idle),
+        handoff_generation: AtomicU64::new(0),
         handoff_delay: config.handoff_delay,
         handlers: Mutex::new(HandlerRegistry::default()),
         preauth_tasks: Mutex::new(HashMap::new()),
@@ -850,11 +876,18 @@ async fn ownership_monitor(shared: Arc<ControlShared>) {
         if *shared.shutdown.borrow() {
             return;
         }
-        let idle_before = match shared.handoff.try_lock() {
-            Ok(state) => *state == HandoffState::Idle,
-            Err(_) => continue,
+        let generation_before = shared.handoff_generation.load(Ordering::SeqCst);
+        let path = shared.state_path.clone();
+        let Ok(Ok(current)) = tokio::task::spawn_blocking(move || state::read_state(&path)).await
+        else {
+            continue;
         };
-        if !idle_before {
+        let Ok(handoff) = shared.handoff.try_lock() else {
+            continue;
+        };
+        if *handoff != HandoffState::Idle
+            || shared.handoff_generation.load(Ordering::SeqCst) != generation_before
+        {
             continue;
         }
         let expected = shared
@@ -862,18 +895,7 @@ async fn ownership_monitor(shared: Arc<ControlShared>) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let path = shared.state_path.clone();
-        let Ok(Ok(current)) = tokio::task::spawn_blocking(move || state::read_state(&path)).await
-        else {
-            continue;
-        };
-        let idle_after = match shared.handoff.try_lock() {
-            Ok(state) => *state == HandoffState::Idle,
-            Err(_) => continue,
-        };
-        if !idle_after {
-            continue;
-        }
+        drop(handoff);
         let owned = current.as_ref().is_some_and(|current| {
             current.token == expected.token && current.epoch == expected.epoch && current.accepted
         });
@@ -921,6 +943,7 @@ struct ControlShared {
     state: Mutex<StateFile>,
     shutdown: watch::Sender<bool>,
     handoff: Mutex<HandoffState>,
+    handoff_generation: AtomicU64,
     handoff_delay: Duration,
     handlers: Mutex<HandlerRegistry>,
     preauth_tasks: Mutex<HashMap<u64, tokio::task::JoinHandle<()>>>,
@@ -1208,10 +1231,12 @@ fn handle_handoff(
         return;
     }
     *state = HandoffState::InProgress;
+    shared.handoff_generation.fetch_add(1, Ordering::SeqCst);
     let outcome = perform_handoff(shared, &mut stream, &current, hello, peer_pid);
     match outcome {
         Ok(()) => {
             *state = HandoffState::Committed;
+            shared.handoff_generation.fetch_add(1, Ordering::SeqCst);
             take_public_listener(shared);
             let _ = shared.shutdown.send_replace(true);
         }
@@ -1237,13 +1262,14 @@ fn handle_handoff(
                     repair_state(shared, &fallback);
                 }
             } else {
-                *state = HandoffState::Idle;
                 if let Some(restored) = abort.restored {
                     *shared
                         .state
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
                 }
+                *state = HandoffState::Idle;
+                shared.handoff_generation.fetch_add(1, Ordering::SeqCst);
             }
         }
     }
@@ -1261,6 +1287,7 @@ fn repair_state(shared: &Arc<ControlShared>, repair: &PendingRepair) {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 *state = HandoffState::Committed;
+                shared.handoff_generation.fetch_add(1, Ordering::SeqCst);
                 drop(state);
                 take_public_listener(shared);
                 let _ = shared.shutdown.send_replace(true);
@@ -1278,6 +1305,7 @@ fn repair_state(shared: &Arc<ControlShared>, repair: &PendingRepair) {
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
                 }
                 *state = HandoffState::Idle;
+                shared.handoff_generation.fetch_add(1, Ordering::SeqCst);
                 return;
             }
             Err(_) => {}
@@ -1286,10 +1314,15 @@ fn repair_state(shared: &Arc<ControlShared>, repair: &PendingRepair) {
     }
 }
 
-fn probe_owner(endpoint: &state::ControlEndpoint, token: &str, epoch: u64) -> platform::Probe {
+fn probe_owner(
+    endpoint: &state::ControlEndpoint,
+    token: &str,
+    epoch: u64,
+    pid: u32,
+) -> platform::Probe {
     let mut result = platform::Probe::Unknown;
     for attempt in 0..3 {
-        result = platform::probe_control(endpoint, token, epoch);
+        result = platform::probe_control(endpoint, token, epoch, pid);
         if result != platform::Probe::Unknown {
             return result;
         }
@@ -1312,6 +1345,7 @@ fn resolve_offer_finalize(
 ) -> Result<(), HandoffAbort> {
     let mut io_retries = 0u32;
     let mut unaccepted_waits = 0u32;
+    let mut unknown_waits = 0u32;
     loop {
         if *shared.shutdown.borrow() {
             return Err(HandoffAbort::none());
@@ -1323,7 +1357,7 @@ fn resolve_offer_finalize(
             old_restored,
         ) {
             Ok(state::OfferCheck::NewAccepted(current)) => {
-                match probe_owner(&current.control, &current.token, current.epoch) {
+                match probe_owner(&current.control, &current.token, current.epoch, current.pid) {
                     platform::Probe::Alive => return Ok(()),
                     platform::Probe::Dead => match state::restore_old_fenced(
                         &shared.state_path,
@@ -1349,7 +1383,10 @@ fn resolve_offer_finalize(
                             ));
                         }
                     },
-                    platform::Probe::Unknown if platform::process_is_alive(current.pid) => {
+                    platform::Probe::Unknown
+                        if platform::process_is_alive(current.pid) && unknown_waits < 200 =>
+                    {
+                        unknown_waits += 1;
                         std::thread::sleep(Duration::from_millis(50));
                         continue;
                     }
@@ -1380,7 +1417,7 @@ fn resolve_offer_finalize(
                 }
             }
             Ok(state::OfferCheck::Superseded(current)) if current.accepted => {
-                match probe_owner(&current.control, &current.token, current.epoch) {
+                match probe_owner(&current.control, &current.token, current.epoch, current.pid) {
                     platform::Probe::Alive => return Ok(()),
                     platform::Probe::Dead => match state::restore_old_fenced(
                         &shared.state_path,
@@ -1406,7 +1443,10 @@ fn resolve_offer_finalize(
                             ));
                         }
                     },
-                    platform::Probe::Unknown if platform::process_is_alive(current.pid) => {
+                    platform::Probe::Unknown
+                        if platform::process_is_alive(current.pid) && unknown_waits < 200 =>
+                    {
+                        unknown_waits += 1;
                         std::thread::sleep(Duration::from_millis(50));
                         continue;
                     }

@@ -122,7 +122,7 @@ where
     writer.flush()
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) fn read_message_blocking<R, T>(reader: &mut R) -> io::Result<Option<T>>
 where
     R: Read,

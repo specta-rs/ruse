@@ -3,7 +3,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -1312,12 +1312,19 @@ async fn push_only_handler_answers_repeated_pings_behind_unread_data() {
 
 #[tokio::test]
 async fn reading_websocket_handler_survives_more_than_pending_byte_budget() {
-    let drain = WsApi::get("drain", "/drain").handle(|_| async {
-        Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {
-            while let Some(Ok(message)) = socket.recv().await {
-                let _ = message;
-            }
-        })))
+    let received = Arc::new(AtomicUsize::new(0));
+    let received_route = Arc::clone(&received);
+    let drain = WsApi::get("drain", "/drain").handle(move |_| {
+        let received = Arc::clone(&received_route);
+        async move {
+            Ok(Responses::new(Ws::on_upgrade(
+                move |mut socket| async move {
+                    while let Some(Ok(_message)) = socket.recv().await {
+                        received.fetch_add(1, Ordering::SeqCst);
+                    }
+                },
+            )))
+        }
     });
     let router = Router::new().with(drain);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1328,8 +1335,15 @@ async fn reading_websocket_handler_survives_more_than_pending_byte_budget() {
         .unwrap();
     let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
     let payload = format!(r#"{{"text":"{}"}}"#, "x".repeat(1024 * 1024));
-    for _ in 0..5 {
+    for index in 1..=5 {
         socket.send(Message::text(payload.clone())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while received.load(Ordering::SeqCst) < index {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("server should drain each large message");
     }
     socket.send(Message::Ping(vec![9].into())).await.unwrap();
     let mut pong = false;
@@ -1346,7 +1360,6 @@ async fn reading_websocket_handler_survives_more_than_pending_byte_budget() {
     server.abort();
     let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
 }
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn peer_close_is_echoed_while_handler_keeps_sending() {
     let spam = WsApi::get("spam-close", "/spam-close").handle(|_| async {
@@ -1394,4 +1407,88 @@ async fn peer_close_is_echoed_while_handler_keeps_sending() {
     assert!(saw_close, "expected close echo while handler keeps sending");
     server.abort();
     let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}
+
+#[tokio::test]
+async fn slow_reader_receives_buffered_frames_then_peer_close() {
+    let received = Arc::new(AtomicUsize::new(0));
+    let finished = Arc::new(AtomicBool::new(false));
+    let received_route = Arc::clone(&received);
+    let finished_route = Arc::clone(&finished);
+    let slow = WsApi::get("slow-read", "/slow-read").handle(move |_| {
+        let received = Arc::clone(&received_route);
+        let finished = Arc::clone(&finished_route);
+        async move {
+            Ok(Responses::new(Ws::on_upgrade(
+                move |mut socket| async move {
+                    while let Some(Ok(_message)) = socket.recv().await {
+                        received.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    finished.store(true, Ordering::SeqCst);
+                },
+            )))
+        }
+    });
+    let router = Router::new().with(slow);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+    let request = format!("ws://{address}/slow-read")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    for text in ["one", "two", "three"] {
+        socket
+            .send(Message::text(format!(r#"{{"text":"{text}"}}"#)))
+            .await
+            .unwrap();
+    }
+    socket.send(Message::Close(None)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !finished.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("slow reader should receive all buffered frames before close");
+    assert_eq!(received.load(Ordering::SeqCst), 3);
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}
+
+#[tokio::test]
+async fn wait_drain_finishes_after_client_closes_with_sleeping_handler() {
+    let idle = WsApi::get("wait-sleep", "/wait-sleep").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|socket| async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(socket);
+        })))
+    });
+    let router = Router::new().with(idle);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (shutdown, signal) = oneshot::channel::<()>();
+    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
+        listener,
+        router,
+        async {
+            let _ = signal.await;
+        },
+        DrainOptions::new()
+            .upgrades(UpgradeDrain::Wait)
+            .upgrade_close_grace(Duration::from_millis(100)),
+    ));
+    let request = format!("ws://{address}/wait-sleep")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    shutdown.send(()).unwrap();
+    socket.send(Message::Close(None)).await.unwrap();
+    drop(socket);
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("Wait drain should finish once the client connection closes")
+        .unwrap()
+        .unwrap();
 }

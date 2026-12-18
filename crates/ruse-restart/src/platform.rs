@@ -47,7 +47,7 @@ mod imp {
     use super::{CONNECT_TIMEOUT, Probe};
     use crate::{
         protocol::{
-            Hello, OldMessage, PROTOCOL_VERSION, encode_message, read_message_blocking,
+            Hello, OldMessage, PROTOCOL_VERSION, encode_message, read_message_blocking_until,
             write_message_blocking,
         },
         state::ControlEndpoint,
@@ -224,10 +224,19 @@ mod imp {
 
     pub(crate) fn recv_listener(
         stream: &mut StdControlStream,
+        deadline: Instant,
     ) -> io::Result<(TcpListener, Duration)> {
         let mut data = Vec::new();
         let mut received = None;
         loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "listener handoff timed out",
+                ));
+            }
+            stream.set_read_timeout(Some(deadline.saturating_duration_since(now)))?;
             let mut buffer = [0u8; 512];
             let mut io_slices = [IoSliceMut::new(&mut buffer)];
             let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -312,7 +321,12 @@ mod imp {
                 })
     }
 
-    pub(crate) fn probe_control(endpoint: &ControlEndpoint, token: &str, epoch: u64) -> Probe {
+    pub(crate) fn probe_control(
+        endpoint: &ControlEndpoint,
+        token: &str,
+        epoch: u64,
+        _expected_pid: u32,
+    ) -> Probe {
         let ControlEndpoint::Unix { path } = endpoint;
         let Ok(socket) = Socket::new(Domain::UNIX, Type::STREAM, None) else {
             return Probe::Unknown;
@@ -358,13 +372,18 @@ mod imp {
         if write_message_blocking(&mut stream, &hello).is_err() {
             return Probe::Unknown;
         }
-        match read_message_blocking::<_, OldMessage>(&mut stream) {
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        match read_message_blocking_until::<_, OldMessage>(&mut stream, deadline) {
             Ok(Some(OldMessage::Alive {
                 token: actual_token,
                 epoch: actual_epoch,
             })) if actual_token == token && actual_epoch == epoch => Probe::Alive,
             _ => Probe::Unknown,
         }
+    }
+
+    pub(crate) fn connection_matches_pid(_stream: &ControlStream, _pid: u32) -> bool {
+        true
     }
 
     pub(crate) fn process_is_alive(pid: u32) -> bool {
@@ -425,7 +444,8 @@ mod imp {
                 continue;
             };
             if candidates.contains(&state.public)
-                || probe_control(&state.control, &state.token, state.epoch) != Probe::Dead
+                || probe_control(&state.control, &state.token, state.epoch, state.pid)
+                    != Probe::Dead
             {
                 continue;
             }
@@ -561,7 +581,7 @@ mod imp {
         },
         path::Path,
         ptr,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use socket2::{Domain, Protocol, Socket, Type};
@@ -601,8 +621,8 @@ mod imp {
     use super::{CONNECT_TIMEOUT, Probe};
     use crate::{
         protocol::{
-            Hello, OldMessage, PROTOCOL_VERSION, hex_decode, hex_encode, read_message_blocking,
-            write_message_blocking,
+            Hello, OldMessage, PROTOCOL_VERSION, hex_decode, hex_encode,
+            read_message_blocking_until, write_message_blocking,
         },
         state::ControlEndpoint,
     };
@@ -753,8 +773,9 @@ mod imp {
 
     pub(crate) fn recv_listener(
         stream: &mut StdControlStream,
+        deadline: Instant,
     ) -> io::Result<(TcpListener, Duration)> {
-        match read_message_blocking::<_, OldMessage>(stream)? {
+        match read_message_blocking_until::<_, OldMessage>(stream, deadline)? {
             Some(OldMessage::Listener {
                 info: Some(info),
                 handoff_delay_ms,
@@ -780,7 +801,12 @@ mod imp {
         address.ip().is_loopback() && address.port() != 0
     }
 
-    pub(crate) fn probe_control(endpoint: &ControlEndpoint, token: &str, epoch: u64) -> Probe {
+    pub(crate) fn probe_control(
+        endpoint: &ControlEndpoint,
+        token: &str,
+        epoch: u64,
+        expected_pid: u32,
+    ) -> Probe {
         let ControlEndpoint::Tcp { address } = endpoint;
         let mut stream = match std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT) {
             Ok(stream) => stream,
@@ -804,6 +830,9 @@ mod imp {
         {
             return Probe::Unknown;
         }
+        if !stream_matches_pid(&stream, expected_pid) {
+            return Probe::Unknown;
+        }
         let hello = Hello {
             protocol: PROTOCOL_VERSION,
             token: token.to_owned(),
@@ -816,13 +845,62 @@ mod imp {
         if write_message_blocking(&mut stream, &hello).is_err() {
             return Probe::Unknown;
         }
-        match read_message_blocking::<_, OldMessage>(&mut stream) {
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        match read_message_blocking_until::<_, OldMessage>(&mut stream, deadline) {
             Ok(Some(OldMessage::Alive {
                 token: actual_token,
                 epoch: actual_epoch,
             })) if actual_token == token && actual_epoch == epoch => Probe::Alive,
             _ => Probe::Unknown,
         }
+    }
+
+    fn stream_matches_pid(stream: &std::net::TcpStream, expected_pid: u32) -> bool {
+        let (Ok(local), Ok(peer)) = (stream.local_addr(), stream.peer_addr()) else {
+            return false;
+        };
+        let (SocketAddr::V4(local), SocketAddr::V4(peer)) = (local, peer) else {
+            return false;
+        };
+        let Some(server_pid) = tcp_owner_pid(
+            peer.ip().octets(),
+            peer.port(),
+            local.ip().octets(),
+            local.port(),
+        ) else {
+            return false;
+        };
+        if server_pid != expected_pid {
+            return false;
+        }
+        let Ok(current) = current_user_sid() else {
+            return false;
+        };
+        process_user_sid(server_pid).is_ok_and(|sid| sid == current)
+    }
+
+    pub(crate) fn connection_matches_pid(stream: &ControlStream, pid: u32) -> bool {
+        let (Ok(local), Ok(peer)) = (stream.local_addr(), stream.peer_addr()) else {
+            return false;
+        };
+        let (SocketAddr::V4(local), SocketAddr::V4(peer)) = (local, peer) else {
+            return false;
+        };
+        let Some(server_pid) = tcp_owner_pid(
+            peer.ip().octets(),
+            peer.port(),
+            local.ip().octets(),
+            local.port(),
+        ) else {
+            return false;
+        };
+        if server_pid != pid {
+            return false;
+        }
+        let Ok(current) = current_user_sid() else {
+            return false;
+        };
+        process_user_sid(server_pid).is_ok_and(|sid| sid == current)
     }
 
     pub(crate) fn process_is_alive(pid: u32) -> bool {
@@ -879,7 +957,7 @@ mod imp {
         if needed == 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut buffer = vec![0u8; needed as usize];
+        let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
         let ok = unsafe {
             GetTokenInformation(
                 token,
@@ -1077,7 +1155,8 @@ mod imp {
                 continue;
             };
             if candidates.contains(&state.public)
-                || probe_control(&state.control, &state.token, state.epoch) != Probe::Dead
+                || probe_control(&state.control, &state.token, state.epoch, state.pid)
+                    != Probe::Dead
             {
                 continue;
             }
