@@ -5,6 +5,7 @@ use serde::Serialize;
 use crate::{
     Reply,
     annotation::{Annotation, Annotations},
+    body::Body,
     decode_error::DecodeErrorResponse,
     handler::{
         DecodePlan, ErasedEndpoint, ErasedHandler, HandlerAdapter, NegotiationNeeds, Request,
@@ -21,7 +22,7 @@ use crate::{
     payload::{Payload, PayloadOptions},
     prefix,
     status::HttpStatus,
-    union::ResponseSet,
+    union::{Errors, ResponseSet, Responses},
 };
 
 /// A typed endpoint definition.
@@ -838,6 +839,129 @@ where
             has_payload,
             &[],
         )
+    }
+
+    /// Attaches a raw handler to an endpoint.
+    ///
+    /// This is the escape hatch for responses that bypass the endpoint's
+    /// declared encoding entirely, such as a proxy response, a redirect or a
+    /// protocol endpoint that writes its own HTTP response. The handler still
+    /// receives the endpoint's typed request parts and middleware-provided
+    /// values, and the endpoint still validates its input and appears in
+    /// validation and `OpenAPI` exactly as its declarations describe.
+    ///
+    /// The handler returns an `http::Response<Body>` directly instead of
+    /// wrapping it in `Ok(Responses::raw(..))` or `Err(Errors::raw(..))`.
+    /// Because the response is raw, its status, headers and body are sent as
+    /// returned and are not checked against the endpoint's declared response
+    /// types.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Body, Endpoint, Input, Router};
+    ///
+    /// const HEALTH: Endpoint<Input, ruse::response::Ok<Body>> =
+    ///     Endpoint::get("health", "/health");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(HEALTH.handle_raw(|_req| async {
+    ///     http::Response::builder()
+    ///         .status(200)
+    ///         .header("content-type", "text/plain")
+    ///         .body(Body::from("ok"))
+    ///         .unwrap()
+    /// }));
+    /// let response = router.handle(http::Request::get("/health").body(Body::empty()).unwrap()).await;
+    /// assert_eq!(response.status(), 200);
+    /// assert_eq!(response.into_body().collect().await.unwrap(), "ok");
+    /// # }
+    /// ```
+    #[allow(clippy::type_complexity)]
+    pub fn handle_raw<F, Fut, HIn, HP, HOut, HErr, Idx>(self, handler: F) -> G::Handled
+    where
+        G::Own: NoOwnMiddleware,
+        G::Policy: Admits<G::Own>,
+        G::Middleware: crate::middleware::ValidStack<Nil, Idx>,
+        In: Specifies<HIn>,
+        G::Provides: Specifies<HP>,
+        Out: Specifies<HOut>,
+        G::WithErrors<Err>: Specifies<HErr>,
+        HIn: InputType + 'static,
+        HP: TakeValues,
+        HOut: ResponseSet + 'static,
+        HErr: ResponseSet + 'static,
+        F: Fn(Request<HIn, HP>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = http::Response<Body>> + Send + 'static,
+    {
+        self.handle(move |req| {
+            let response = handler(req);
+            async move { Ok::<Responses<HOut>, Errors<HErr>>(Responses::raw(response.await)) }
+        })
+    }
+
+    /// Attaches a raw handler to an endpoint with middleware of its own.
+    ///
+    /// Combines [`handle_raw`](Self::handle_raw) with
+    /// [`handle_with`](Self::handle_with): `layers` supplies one layer for
+    /// each middleware in the endpoint's [`With`], in any order, and the
+    /// handler receives the typed request and provided values and returns an
+    /// `http::Response<Body>` directly.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Body, Endpoint, Input, Provide, Router, State, With, response};
+    ///
+    /// #[derive(Clone)]
+    /// struct Greeting(&'static str);
+    ///
+    /// const HELLO: Endpoint<Input, response::Ok<Body>, (), With<(), (Provide<Greeting>,)>> =
+    ///     Endpoint::get("hello", "/hello");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(HELLO.handle_raw_with(
+    ///     (State(Greeting("hello")),),
+    ///     |req| async move {
+    ///         let greeting: &Greeting = req.provided.get();
+    ///         http::Response::builder()
+    ///             .status(200)
+    ///             .body(Body::from(greeting.0))
+    ///             .unwrap()
+    ///     },
+    /// ));
+    /// let response = router.handle(http::Request::get("/hello").body(Body::empty()).unwrap()).await;
+    /// assert_eq!(response.into_body().collect().await.unwrap(), "hello");
+    /// # }
+    /// ```
+    #[allow(clippy::type_complexity)]
+    pub fn handle_raw_with<L, LI, F, Fut, HIn, HP, HOut, HErr, Idx>(
+        self,
+        layers: L,
+        handler: F,
+    ) -> G::Handled
+    where
+        L: TypeList<List: Layers>,
+        G::Own: Exactly<<L::List as Layers>::Middleware, LI>,
+        G::Policy: Admits<G::Own>,
+        G::Middleware: crate::middleware::ValidStack<Nil, Idx>,
+        In: Specifies<HIn>,
+        G::Provides: Specifies<HP>,
+        Out: Specifies<HOut>,
+        G::WithErrors<Err>: Specifies<HErr>,
+        HIn: InputType + 'static,
+        HP: TakeValues,
+        HOut: ResponseSet + 'static,
+        HErr: ResponseSet + 'static,
+        F: Fn(Request<HIn, HP>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = http::Response<Body>> + Send + 'static,
+    {
+        self.handle_with(layers, move |req| {
+            let response = handler(req);
+            async move { Ok::<Responses<HOut>, Errors<HErr>>(Responses::raw(response.await)) }
+        })
     }
 
     /// Attaches a handler to an endpoint with middleware of its own.
