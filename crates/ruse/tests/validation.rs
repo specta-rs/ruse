@@ -328,6 +328,25 @@ fn a_valid_router_passes() {
 }
 
 #[test]
+fn builder_methods_invalidate_cached_validation() {
+    let router = Router::new().with(Endpoint::<Input>::get("first", "/x").handle(unit));
+    router.validate().unwrap();
+    let router = router.with(Endpoint::<Input>::get("second", "/x").handle(unit));
+    assert_eq!(
+        router.validate().unwrap_err().kind(),
+        ValidationErrorKind::DuplicateRoute
+    );
+
+    let router = Router::new();
+    router.validate().unwrap();
+    let router = router.nest("bad/", Router::new());
+    assert_eq!(
+        router.validate().unwrap_err().kind(),
+        ValidationErrorKind::InvalidPrefix
+    );
+}
+
+#[test]
 fn a_query_with_a_renamed_enum_is_valid() {
     let router = Router::new().with(
         Endpoint::<Input<(), EnumQuery>>::get("listByMode", "/devices").handle(enum_query_handler),

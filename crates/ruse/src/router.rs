@@ -160,6 +160,7 @@ pub struct Router {
     invalid_prefixes: Vec<&'static str>,
     layers: Vec<Arc<dyn ServerLayer>>,
     routes: OnceLock<RouteTable>,
+    validation: OnceLock<Result<(), ValidationError>>,
 }
 
 impl Default for Router {
@@ -172,6 +173,7 @@ impl Default for Router {
             invalid_prefixes: Vec::new(),
             layers: Vec::new(),
             routes: OnceLock::new(),
+            validation: OnceLock::new(),
         }
     }
 }
@@ -209,6 +211,7 @@ impl Router {
         self.wrap_endpoint(&mut endpoint);
         self.endpoints.push(endpoint);
         self.routes = OnceLock::new();
+        self.validation = OnceLock::new();
         self
     }
 
@@ -269,6 +272,7 @@ impl Router {
             self.endpoints.push(endpoint);
         }
         self.routes = OnceLock::new();
+        self.validation = OnceLock::new();
         self
     }
 
@@ -429,6 +433,7 @@ impl Router {
             prefix: String::new(),
             handler: Arc::new(FallbackHandler { handler }),
         });
+        self.validation = OnceLock::new();
         self
     }
 
@@ -529,6 +534,7 @@ impl Router {
             endpoint.push_layer(Arc::clone(&layer));
         }
         self.layers.push(layer);
+        self.validation = OnceLock::new();
         self
     }
 
@@ -599,6 +605,7 @@ impl Router {
         Self {
             decode_error: Some(DecodeErrorResponse::new::<T>()),
             routes: OnceLock::new(),
+            validation: OnceLock::new(),
             ..self
         }
     }
@@ -658,17 +665,21 @@ impl Router {
     /// assert_eq!(error.kind(), ValidationErrorKind::DuplicateIdentifier);
     /// ```
     pub fn validate(&self) -> Result<(), ValidationError> {
-        let fallbacks = self
-            .fallbacks
-            .iter()
-            .map(|fallback| fallback.prefix.as_str())
-            .collect::<Vec<_>>();
-        validate::validate(
-            &self.endpoints,
-            self.decode_error,
-            &fallbacks,
-            &self.invalid_prefixes,
-        )
+        self.validation
+            .get_or_init(|| {
+                let fallbacks = self
+                    .fallbacks
+                    .iter()
+                    .map(|fallback| fallback.prefix.as_str())
+                    .collect::<Vec<_>>();
+                validate::validate(
+                    &self.endpoints,
+                    self.decode_error,
+                    &fallbacks,
+                    &self.invalid_prefixes,
+                )
+            })
+            .clone()
     }
 
     /// Routes a request and returns its response.
@@ -909,6 +920,7 @@ impl Router {
             invalid_prefixes,
             layers: _,
             routes: _,
+            validation: _,
         } = other;
         let scope = Arc::new(EndpointScope {
             annotations,
@@ -930,6 +942,7 @@ impl Router {
         }
         self.invalid_prefixes.extend(invalid_prefixes);
         self.routes = OnceLock::new();
+        self.validation = OnceLock::new();
         self
     }
 
@@ -952,6 +965,7 @@ impl fmt::Debug for Router {
             .field("invalid_prefixes", &self.invalid_prefixes)
             .field("layers", &self.layers.len())
             .field("routes", &self.routes.get().is_some())
+            .field("validation", &self.validation.get().is_some())
             .finish()
     }
 }
