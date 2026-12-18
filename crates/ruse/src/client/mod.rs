@@ -99,6 +99,7 @@ use crate::{
 
 mod args;
 mod call;
+pub use call::CallFuture;
 #[doc(hidden)]
 pub mod decode;
 mod error;

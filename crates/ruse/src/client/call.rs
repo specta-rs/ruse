@@ -16,6 +16,18 @@ use crate::{
 
 use std::{future::Future, pin::Pin};
 
+/// The boxed future [`Endpoint::call`] returns. Like
+/// [`TransportFuture`](super::TransportFuture), it's `Send` on native
+/// targets and not on `wasm32`, where browser futures aren't `Send`.
+#[cfg(not(target_arch = "wasm32"))]
+pub type CallFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The boxed future [`Endpoint::call`] returns. Like
+/// [`TransportFuture`](super::TransportFuture), it's `Send` on native
+/// targets and not on `wasm32`, where browser futures aren't `Send`.
+#[cfg(target_arch = "wasm32")]
+pub type CallFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
 impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
 where
     In: crate::client::ClientInput,
@@ -127,13 +139,7 @@ where
         &'a self,
         client: &'a Client<T, A>,
         args: Args<In>,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>>
-                + Send
-                + 'a,
-        >,
-    >
+    ) -> CallFuture<'a, Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>>
     where
         A: Authenticated<SecuredOf<G>, Idx>,
         Out: ResponseSet + DecodeResponses + DecodeBodyless + Send + Sync,
