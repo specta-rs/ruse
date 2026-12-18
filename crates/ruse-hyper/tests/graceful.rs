@@ -1136,7 +1136,7 @@ async fn push_only_handler_answers_ping_with_pong() {
     let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drain_during_continuous_send_still_sends_close_frame() {
     let spam = WsApi::get("spam", "/spam").handle(|_| async {
         Ok(Responses::new(Ws::on_upgrade(|mut socket| async move {

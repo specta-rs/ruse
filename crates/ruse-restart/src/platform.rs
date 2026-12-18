@@ -300,7 +300,7 @@ mod imp {
                 })
     }
 
-    pub(crate) fn probe_control(endpoint: &ControlEndpoint) -> bool {
+    pub(crate) fn probe_control(endpoint: &ControlEndpoint, _token: &str, _epoch: u64) -> bool {
         let ControlEndpoint::Unix { path } = endpoint;
         match std::os::unix::net::UnixStream::connect(path) {
             Err(error)
@@ -549,7 +549,8 @@ mod imp {
     use super::CONNECT_TIMEOUT;
     use crate::{
         protocol::{
-            OldMessage, hex_decode, hex_encode, read_message_blocking, write_message_blocking,
+            Hello, OldMessage, PROTOCOL_VERSION, hex_decode, hex_encode, read_message_blocking,
+            write_message_blocking,
         },
         state::ControlEndpoint,
     };
@@ -725,9 +726,35 @@ mod imp {
         address.ip().is_loopback() && address.port() != 0
     }
 
-    pub(crate) fn probe_control(endpoint: &ControlEndpoint) -> bool {
+    pub(crate) fn probe_control(endpoint: &ControlEndpoint, token: &str, epoch: u64) -> bool {
         let ControlEndpoint::Tcp { address } = endpoint;
-        std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT).is_ok()
+        let Ok(mut stream) = std::net::TcpStream::connect_timeout(address, CONNECT_TIMEOUT) else {
+            return false;
+        };
+        if stream.set_read_timeout(Some(CONNECT_TIMEOUT)).is_err()
+            || stream.set_write_timeout(Some(CONNECT_TIMEOUT)).is_err()
+        {
+            return false;
+        }
+        let hello = Hello {
+            protocol: PROTOCOL_VERSION,
+            token: token.to_owned(),
+            epoch,
+            pid: std::process::id(),
+            new_control: endpoint.clone(),
+            new_token: "0".repeat(64),
+            probe: true,
+        };
+        if write_message_blocking(&mut stream, &hello).is_err() {
+            return false;
+        }
+        matches!(
+            read_message_blocking::<_, OldMessage>(&mut stream),
+            Ok(Some(OldMessage::Alive {
+                token: actual_token,
+                epoch: actual_epoch,
+            })) if actual_token == token && actual_epoch == epoch
+        )
     }
 
     pub(crate) fn control_is_definitely_dead(endpoint: &ControlEndpoint) -> bool {

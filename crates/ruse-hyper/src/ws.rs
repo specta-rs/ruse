@@ -7,6 +7,7 @@
 //! handshake during drain.
 
 use std::{
+    collections::VecDeque,
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -45,6 +46,8 @@ const OUTGOING_BUFFER: usize = 16;
 const INCOMING_BUFFER: usize = 1;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_CLOSE_GRACE: Duration = Duration::from_millis(250);
+const MAX_PENDING_BYTES: usize = 4 * 1024 * 1024;
+const CONTROL_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
 
 type Socket = WebSocketStream<TokioIo<Upgraded>>;
 type SocketWriter = SplitSink<Socket, tungstenite::Message>;
@@ -193,7 +196,7 @@ enum Outgoing {
 async fn write_loop(
     mut writer: SocketWriter,
     mut outgoing: CommandReceiver<Outgoing>,
-    mut flush_signal: watch::Receiver<u64>,
+    mut control_rx: mpsc::Receiver<oneshot::Sender<()>>,
     peer_close: watch::Receiver<bool>,
     close: Option<watch::Receiver<bool>>,
     cancel: watch::Receiver<bool>,
@@ -208,19 +211,18 @@ async fn write_loop(
         tokio::select! {
             biased;
             () = &mut close_future => break,
-            () = &mut cancel_future => break,
             () = &mut peer_close_future => {
                 let _ = tokio::time::timeout(WRITE_TIMEOUT, writer.flush()).await;
                 let _ = cancel_tx.send_replace(true);
                 return;
             }
-            changed = flush_signal.changed() => {
-                if changed.is_ok() {
-                    let result = tokio::time::timeout(WRITE_TIMEOUT, writer.flush()).await;
-                    if !matches!(result, Ok(Ok(()))) {
-                        let _ = cancel_tx.send_replace(true);
-                        return;
-                    }
+            () = &mut cancel_future => break,
+            Some(ack) = control_rx.recv() => {
+                let result = tokio::time::timeout(CONTROL_FLUSH_TIMEOUT, writer.flush()).await;
+                let _ = ack.send(());
+                if !matches!(result, Ok(Ok(()))) {
+                    let _ = cancel_tx.send_replace(true);
+                    return;
                 }
             }
             command = outgoing.next() => match command {
@@ -275,13 +277,22 @@ async fn drain_and_close(
     mut outgoing: CommandReceiver<Outgoing>,
     mut handler_closed: bool,
 ) -> Result<(), SocketError> {
+    outgoing.close();
+    let mut peer_closed = false;
     loop {
         match outgoing.try_recv() {
             Ok(Outgoing::Message(message)) => {
                 if matches!(message, tungstenite::Message::Close(_)) {
                     handler_closed = true;
                 }
-                writer.send(message).await.map_err(error)?;
+                match writer.send(message).await {
+                    Ok(()) => {}
+                    Err(failure) if is_closed_write_error(&failure) => {
+                        peer_closed = true;
+                        break;
+                    }
+                    Err(failure) => return Err(error(failure)),
+                }
             }
             Ok(Outgoing::Flush(ack)) => {
                 let result = writer.flush().await.map_err(error);
@@ -294,7 +305,7 @@ async fn drain_and_close(
             Err(TryRecvError::Empty | TryRecvError::Closed) => break,
         }
     }
-    if handler_closed {
+    if peer_closed || handler_closed {
         return writer.flush().await.map_err(error);
     }
     match writer.send(tungstenite::Message::Close(None)).await {
@@ -317,10 +328,20 @@ fn is_closed_write_error(failure: &tungstenite::Error) -> bool {
     )
 }
 
+fn message_len(message: &Message) -> usize {
+    match message {
+        Message::Text(text) => text.len(),
+        Message::Binary(bytes) | Message::Ping(bytes) | Message::Pong(bytes) => bytes.len(),
+        Message::Close(frame) => frame
+            .as_ref()
+            .map_or(0, |frame| frame.reason.len().saturating_add(2)),
+    }
+}
+
 async fn read_loop(
     mut reader: SocketReader,
     incoming: mpsc::Sender<Result<Message, SocketError>>,
-    flush_tx: watch::Sender<u64>,
+    control_tx: mpsc::Sender<oneshot::Sender<()>>,
     peer_close_tx: watch::Sender<bool>,
     close: Option<watch::Receiver<bool>>,
     cancel: watch::Receiver<bool>,
@@ -328,35 +349,45 @@ async fn read_loop(
 ) {
     let mut close_future = Box::pin(wait_flag(close));
     let mut cancel_future = Box::pin(wait_flag(Some(cancel)));
-    let mut pending_data: Option<Message> = None;
+    let mut pending: VecDeque<Message> = VecDeque::new();
+    let mut pending_bytes = 0usize;
     loop {
         tokio::select! {
             biased;
             () = &mut close_future => break,
             () = &mut cancel_future => break,
-            result = incoming.clone().reserve_owned(), if pending_data.is_some() => match result {
+            result = incoming.clone().reserve_owned(), if !pending.is_empty() => match result {
                 Ok(owned) => {
-                    if let Some(message) = pending_data.take() {
+                    if let Some(message) = pending.pop_front() {
+                        pending_bytes = pending_bytes.saturating_sub(message_len(&message));
                         owned.send(Ok(message));
                     }
                 }
                 Err(_) => break,
             },
-            message = reader.next(), if pending_data.is_none() => match message {
+            message = reader.next() => match message {
                 Some(Ok(message)) => {
                     match message {
                         tungstenite::Message::Ping(_) | tungstenite::Message::Pong(_) => {
-                            flush_tx.send_modify(|generation| {
-                                *generation = generation.wrapping_add(1);
-                            });
+                            if matches!(message, tungstenite::Message::Ping(_)) {
+                                let (ack_tx, ack_rx) = oneshot::channel();
+                                if control_tx.try_send(ack_tx).is_ok() {
+                                    let received = tokio::select! {
+                                        biased;
+                                        () = &mut close_future => break,
+                                        () = &mut cancel_future => break,
+                                        result = ack_rx => result.is_ok(),
+                                    };
+                                    if !received {
+                                        break;
+                                    }
+                                }
+                            }
                             if let Some(message) = into_ruse(message) {
                                 let _ = incoming.try_send(Ok(message));
                             }
                         }
                         tungstenite::Message::Close(_) => {
-                            flush_tx.send_modify(|generation| {
-                                *generation = generation.wrapping_add(1);
-                            });
                             let _ = peer_close_tx.send_replace(true);
                             if let Some(message) = into_ruse(message) {
                                 let _ = incoming.try_send(Ok(message));
@@ -365,11 +396,16 @@ async fn read_loop(
                         }
                         message => {
                             if let Some(message) = into_ruse(message) {
+                                pending_bytes = pending_bytes.saturating_add(message_len(&message));
+                                if pending_bytes > MAX_PENDING_BYTES {
+                                    let _ = cancel_tx.send_replace(true);
+                                    break;
+                                }
                                 match incoming.try_send(Ok(message)) {
                                     Ok(()) => {}
                                     Err(mpsc::error::TrySendError::Full(message)) => {
                                         if let Ok(message) = message {
-                                            pending_data = Some(message);
+                                            pending.push_back(message);
                                         }
                                     }
                                     Err(mpsc::error::TrySendError::Closed(_)) => break,
@@ -408,13 +444,13 @@ impl Transport {
         let (outgoing_tx, outgoing_rx) = command_channel(OUTGOING_BUFFER);
         let (incoming_tx, incoming_rx) = mpsc::channel(INCOMING_BUFFER);
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        let (flush_tx, flush_rx) = watch::channel(0u64);
         let (peer_close_tx, peer_close_rx) = watch::channel(false);
+        let (control_tx, control_rx) = mpsc::channel(1);
         let (writer, reader) = socket.split();
         let writer_task = tokio::spawn(write_loop(
             writer,
             outgoing_rx,
-            flush_rx,
+            control_rx,
             peer_close_rx,
             close.clone(),
             cancel_rx.clone(),
@@ -424,7 +460,7 @@ impl Transport {
         let reader_task = tokio::spawn(read_loop(
             reader,
             incoming_tx,
-            flush_tx,
+            control_tx,
             peer_close_tx,
             close,
             cancel_rx,

@@ -323,12 +323,6 @@ pub(crate) fn restore_old_fenced(
         )
     })?;
     let epoch = old_template.epoch.max(next_epoch);
-    if epoch > u64::MAX - 4 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "discovery file epoch cannot be advanced",
-        ));
-    }
     let restored = StateFile {
         epoch,
         accepted: true,

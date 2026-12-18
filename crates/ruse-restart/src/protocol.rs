@@ -21,6 +21,7 @@ pub(crate) struct Hello {
     pub(crate) pid: u32,
     pub(crate) new_control: crate::state::ControlEndpoint,
     pub(crate) new_token: String,
+    pub(crate) probe: bool,
 }
 
 /// Messages from the active process to a replacement.
@@ -36,6 +37,10 @@ pub(crate) enum OldMessage {
     },
     Rejected {
         reason: String,
+    },
+    Alive {
+        token: String,
+        epoch: u64,
     },
 }
 

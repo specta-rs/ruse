@@ -77,8 +77,10 @@ ruse_restart::serve_with("0.0.0.0:3000", router, config).await.unwrap();
   new one takes over ownership.
 - `drain_timeout`: hard timeout for non-WebSocket connections after drain
   starts (default 30 seconds). Also the default WebSocket timeout when no
-  WebSocket policy is configured. Old and new builds should share the same
-  config so the handoff wait matches the old process's handoff delay.
+  WebSocket policy is configured. The active old process reports its own
+  `handoff_delay` in the listener handshake, so old and new builds may use
+  different handoff delays; each process's delay governs when it later acts
+  as the old process.
 - `websocket_drain`: WebSocket behavior when their process is replaced.
 - `websocket_close_grace`: how long a draining WebSocket handler may take to
   flush a close frame and finish after its drain timeout before it is

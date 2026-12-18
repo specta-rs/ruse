@@ -175,7 +175,28 @@ async fn find_active(
         else {
             continue;
         };
-        validate_state(&state, address, state_dir)?;
+        if let Err(error) = validate_state(&state, address, state_dir) {
+            if platform::validate_endpoint(&state.control, state_dir)
+                && matches!(
+                    platform::connect(&state.control).await,
+                    Err(ref connect_error) if is_stale_connection_error(connect_error)
+                )
+            {
+                let cleanup_path = path.clone();
+                let cleanup_token = state.token.clone();
+                let cleanup_epoch = state.epoch;
+                let _ = state_task(move || {
+                    state::remove_stale_if_matches(&cleanup_path, &cleanup_token, cleanup_epoch)
+                })
+                .await;
+                platform::remove_stale_endpoint(&state.control, state_dir, &state.token);
+                if state.public == address {
+                    stale_addresses.push(address);
+                }
+                continue;
+            }
+            return Err(error);
+        }
         if !state.accepted {
             match platform::connect(&state.control).await {
                 Ok(stream) => {
@@ -200,9 +221,8 @@ async fn find_active(
                     }
                     continue;
                 }
-                Err(_) => {
-                    pending = true;
-                    continue;
+                Err(error) => {
+                    return Err(as_state_error(RestartError::Io(error)));
                 }
             }
         }
@@ -275,11 +295,6 @@ fn validate_state(
     if !platform::validate_endpoint(&state.control, state_dir) {
         return Err(RestartError::State(
             "discovery file has an invalid control endpoint".into(),
-        ));
-    }
-    if state.epoch > u64::MAX - 4 {
-        return Err(RestartError::State(
-            "discovery file has an invalid epoch".into(),
         ));
     }
     Ok(())
@@ -467,6 +482,7 @@ async fn take_over(
             pid: std::process::id(),
             new_control: control_endpoint,
             new_token: new_token.clone(),
+            probe: false,
         };
         let exchange = tokio::task::spawn_blocking(
             move || -> io::Result<(std::net::TcpListener, Duration, StdControlStream)> {
@@ -568,7 +584,8 @@ async fn take_over(
                     Ok(Some(OldMessage::Rejected { reason })) => {
                         return Err(RestartError::Protocol(reason));
                     }
-                    Ok(Some(OldMessage::Listener { .. }) | None) | Err(_) => None,
+                    Ok(Some(OldMessage::Listener { .. } | OldMessage::Alive { .. }) | None)
+                    | Err(_) => None,
                 },
             }
         } else {
@@ -908,6 +925,7 @@ impl HandoffAbort {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn preauth_handoff(shared: Arc<ControlShared>, stream: ControlStream, peer_pid: u32) {
     let mut reader = BufReader::new(stream);
     let Ok(Ok(Some(hello))) = tokio::time::timeout(
@@ -923,6 +941,25 @@ async fn preauth_handoff(shared: Arc<ControlShared>, stream: ControlStream, peer
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
+    if hello.probe {
+        if hello.protocol == PROTOCOL_VERSION
+            && hello.pid != 0
+            && platform::validate_peer_pid(peer_pid, hello.pid)
+            && hello.token == current.token
+            && hello.epoch == current.epoch
+            && current.accepted
+        {
+            let _ = write_message(
+                reader.get_mut(),
+                &OldMessage::Alive {
+                    token: current.token.clone(),
+                    epoch: current.epoch,
+                },
+            )
+            .await;
+        }
+        return;
+    }
     if hello.protocol != PROTOCOL_VERSION
         || hello.pid == 0
         || !platform::validate_peer_pid(peer_pid, hello.pid)
@@ -1043,7 +1080,10 @@ fn handle_handoff(
         }
         Err(abort) => {
             if let Some(repair) = abort.repair {
-                let fallback = abort.restored;
+                let fallback = PendingRepair {
+                    offered: repair.offered.clone(),
+                    old: repair.old.clone(),
+                };
                 let thread_shared = Arc::clone(shared);
                 let spawned = std::thread::Builder::new()
                     .name("ruse-restart-state-repair".into())
@@ -1056,13 +1096,8 @@ fn handle_handoff(
                     registry.threads.retain(|thread| !thread.is_finished());
                     registry.threads.push(handle);
                 } else {
-                    *state = HandoffState::Idle;
-                    if let Some(restored) = fallback {
-                        *shared
-                            .state
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
-                    }
+                    drop(state);
+                    repair_state(shared, &fallback);
                 }
             } else {
                 *state = HandoffState::Idle;
@@ -1078,7 +1113,7 @@ fn handle_handoff(
 }
 
 fn repair_state(shared: &Arc<ControlShared>, repair: &PendingRepair) {
-    for _ in 0..12 {
+    loop {
         if *shared.shutdown.borrow() {
             return;
         }
@@ -1112,20 +1147,11 @@ fn repair_state(shared: &Arc<ControlShared>, repair: &PendingRepair) {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    let mut state = shared
-        .handoff
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *shared
-        .state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = repair.old.clone();
-    *state = HandoffState::Idle;
 }
 
-fn probe_owner(endpoint: &state::ControlEndpoint) -> bool {
+fn probe_owner(endpoint: &state::ControlEndpoint, token: &str, epoch: u64) -> bool {
     for attempt in 0..2 {
-        if platform::probe_control(endpoint) {
+        if platform::probe_control(endpoint, token, epoch) {
             return true;
         }
         if attempt == 0 {
@@ -1148,7 +1174,8 @@ fn resolve_offer_finalize(
             old_restored,
         ) {
             Ok(state::OfferCheck::NewAccepted(current)) => {
-                if current.accepted && probe_owner(&current.control) {
+                if current.accepted && probe_owner(&current.control, &current.token, current.epoch)
+                {
                     return Ok(());
                 }
                 match state::restore_old_fenced(
@@ -1173,7 +1200,8 @@ fn resolve_offer_finalize(
                 }
             }
             Ok(state::OfferCheck::Superseded(current)) => {
-                if current.accepted && probe_owner(&current.control) {
+                if current.accepted && probe_owner(&current.control, &current.token, current.epoch)
+                {
                     return Ok(());
                 }
                 // An unaccepted superseding offer may belong to a successor
@@ -1335,7 +1363,7 @@ fn perform_handoff(
                     ));
                 }
             };
-            if offered_accepted && probe_owner(&hello.new_control) {
+            if offered_accepted && probe_owner(&hello.new_control, &offered.token, offered.epoch) {
                 return Ok(());
             }
             if offered_accepted {
