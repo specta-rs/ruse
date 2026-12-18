@@ -15,9 +15,10 @@ use crate::{Body, Router, codec::form_encode};
 ///
 /// Construct one with [`TestRequest::new`] or a method constructor such as
 /// [`TestRequest::get`], set headers and a body, then call
-/// [`send`](Self::send) to receive a [`TestResponse`]. It sends an
-/// `http::Request` through [`Router::handle`], so the router runs its matching,
-/// decoding, middleware and encoding exactly as it does for a served request.
+/// [`send`](Self::send) to receive a [`TestResponse`]. It validates the router
+/// and sends an `http::Request` through [`Router::handle`], so the router runs
+/// its matching, decoding, middleware and encoding exactly as it does for a
+/// served request.
 ///
 /// Use [`test::client`](crate::test::client) to call a declared
 /// [`Endpoint`](crate::Endpoint) with typed arguments and responses. Use this
@@ -163,11 +164,18 @@ impl<'a> TestRequest<'a> {
         self
     }
 
-    /// Sends the request through [`Router::handle`] and buffers the response
-    /// body.
+    /// Validates the router, sends the request through [`Router::handle`] and
+    /// buffers the whole response body.
     ///
-    /// Panics when the router returns a body that fails to read, which an
-    /// in-memory router doesn't do.
+    /// The body is read to completion with no size limit, so this is for
+    /// finite responses. For a streamed response (`Body`, `Sse`, a
+    /// `WebSocket` upgrade) call [`Router::handle`] directly instead.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the router is invalid, matching [`test::client`](crate::test::client),
+    /// when the request can't be built, or when the response body fails to
+    /// read. The body failure names the request method, path and status.
     pub async fn send(self) -> TestResponse {
         let Self {
             router,
@@ -176,6 +184,9 @@ impl<'a> TestRequest<'a> {
             headers,
             body,
         } = self;
+        if let Err(error) = router.validate() {
+            panic!("the router is invalid: {error}");
+        }
         let mut request = http::Request::builder()
             .method(method.clone())
             .uri(path.as_str())
@@ -185,7 +196,12 @@ impl<'a> TestRequest<'a> {
 
         let response = router.handle(request).await;
         let (parts, body) = response.into_parts();
-        let body = body.collect().await.expect("read response body");
+        let body = body.collect().await.unwrap_or_else(|error| {
+            panic!(
+                "{} {} returned {} but its body failed to read: {error}",
+                method, path, parts.status
+            )
+        });
 
         TestResponse {
             method,
@@ -211,8 +227,8 @@ impl fmt::Debug for TestRequest<'_> {
 /// A response collected by a [`TestRequest`].
 ///
 /// The status, headers and buffered body are available as fields, and the
-/// assertion and decoding helpers include the request and body in their
-/// failure messages.
+/// assertion and decoding helpers include the request, status and body in
+/// their failure messages.
 #[derive(Debug)]
 pub struct TestResponse {
     method: Method,
@@ -259,9 +275,10 @@ impl TestResponse {
     pub fn json<T: DeserializeOwned>(&self) -> T {
         serde_json::from_slice(&self.body).unwrap_or_else(|error| {
             panic!(
-                "{} {} returned invalid JSON ({error}): {}",
+                "{} {} returned {} with a body that isn't valid JSON for the requested type ({error}): {}",
                 self.method,
                 self.path,
+                self.status,
                 self.text()
             )
         })
@@ -279,22 +296,30 @@ impl TestResponse {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
-    /// Every `Set-Cookie` header as `name=value`, without attributes.
-    pub fn cookies(&self) -> Vec<String> {
+    /// Every `Set-Cookie` header as a cookie name and value, without
+    /// attributes.
+    ///
+    /// Values are unquoted and percent-decoded like
+    /// [`Request::cookie`](crate::Request::cookie).
+    pub fn cookies(&self) -> Vec<(String, String)> {
+        self.cookie_pairs().collect()
+    }
+
+    /// The percent-decoded value of the cookie `name` set by this response.
+    ///
+    /// Matches what [`Request::cookie`](crate::Request::cookie) reads if the
+    /// cookie is sent back.
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.cookie_pairs()
+            .find_map(|(key, value)| (key == name).then_some(value))
+    }
+
+    fn cookie_pairs(&self) -> impl Iterator<Item = (String, String)> + '_ {
         self.headers
             .get_all(SET_COOKIE)
             .iter()
             .filter_map(|value| value.to_str().ok())
             .filter_map(|value| value.split(';').next())
-            .map(|pair| pair.trim().to_owned())
-            .collect()
-    }
-
-    /// The value of the cookie `name` set by this response.
-    pub fn cookie(&self, name: &str) -> Option<String> {
-        self.cookies().into_iter().find_map(|pair| {
-            let (key, value) = pair.split_once('=')?;
-            (key == name).then(|| value.to_owned())
-        })
+            .filter_map(crate::cookie::parse_pair)
     }
 }
