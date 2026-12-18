@@ -63,8 +63,9 @@ ruse_restart::serve_with("0.0.0.0:3000", router, config).await.unwrap();
 
 - `state_dir`: directory shared by old and new builds for discovery files and
   the Unix control socket. Defaults to `ruse-restart` in `XDG_RUNTIME_DIR`,
-  `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix and under
-  `LOCALAPPDATA` on Windows. On Unix
+  `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix, under
+  `LOCALAPPDATA` on Windows, or a per-user fallback in the system temporary
+  directory. On Unix
   it is created/verified as owner-only (0700), and discovery files are
   owner-only (0600). On Windows the state directory receives a protected
   owner-only DACL and discovery files are validated before use. Keep the path

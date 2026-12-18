@@ -42,7 +42,7 @@ use tokio_tungstenite::{
 };
 
 const OUTGOING_BUFFER: usize = 16;
-const INCOMING_BUFFER: usize = 16;
+const INCOMING_BUFFER: usize = 1;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_CLOSE_GRACE: Duration = Duration::from_millis(250);
 
@@ -207,16 +207,37 @@ async fn write_loop(
                     if matches!(message, tungstenite::Message::Close(_)) {
                         handler_closed = true;
                     }
-                    if !matches!(
-                        tokio::time::timeout(WRITE_TIMEOUT, writer.send(message)).await,
-                        Ok(Ok(()))
-                    ) {
+                    let result = tokio::select! {
+                        biased;
+                        () = &mut close_future => {
+                            let _ = cancel_tx.send_replace(true);
+                            return;
+                        }
+                        () = &mut cancel_future => {
+                            let _ = cancel_tx.send_replace(true);
+                            return;
+                        }
+                        result = tokio::time::timeout(WRITE_TIMEOUT, writer.send(message)) => result,
+                    };
+                    if !matches!(result, Ok(Ok(()))) {
                         let _ = cancel_tx.send_replace(true);
                         return;
                     }
                 }
                 Some(Outgoing::Flush(ack)) => {
-                    let result = match tokio::time::timeout(WRITE_TIMEOUT, writer.flush()).await {
+                    let result = tokio::select! {
+                        biased;
+                        () = &mut close_future => {
+                            let _ = cancel_tx.send_replace(true);
+                            return;
+                        }
+                        () = &mut cancel_future => {
+                            let _ = cancel_tx.send_replace(true);
+                            return;
+                        }
+                        result = tokio::time::timeout(WRITE_TIMEOUT, writer.flush()) => result,
+                    };
+                    let result = match result {
                         Ok(Ok(())) => Ok(()),
                         Ok(Err(failure)) => Err(error(failure)),
                         Err(_) => Err(SocketError::new("websocket write timed out")),
@@ -279,35 +300,31 @@ async fn read_loop(
 ) {
     let mut close_future = Box::pin(wait_flag(close));
     let mut cancel_future = Box::pin(wait_flag(Some(cancel)));
-    let mut pending = None;
-    let mut done = false;
+    let mut permit: Option<mpsc::OwnedPermit<Result<Message, SocketError>>> = None;
     loop {
         tokio::select! {
             biased;
             () = &mut close_future => break,
             () = &mut cancel_future => break,
-            message = reader.next(), if pending.is_none() && !done => match message {
+            result = incoming.clone().reserve_owned(), if permit.is_none() => match result {
+                Ok(owned) => permit = Some(owned),
+                Err(_) => break,
+            },
+            message = reader.next(), if permit.is_some() => match message {
                 Some(Ok(message)) => {
-                    if let Some(message) = into_ruse(message) {
-                        pending = Some(Ok(message));
+                    if let Some(message) = into_ruse(message)
+                        && let Some(permit) = permit.take()
+                    {
+                        permit.send(Ok(message));
                     }
                 }
                 Some(Err(failure)) => {
-                    pending = Some(Err(error(failure)));
-                    done = true;
+                    if let Some(permit) = permit.take() {
+                        permit.send(Err(error(failure)));
+                    }
+                    break;
                 }
                 None => break,
-            },
-            permit = incoming.reserve(), if pending.is_some() => match permit {
-                Ok(permit) => {
-                    if let Some(item) = pending.take() {
-                        permit.send(item);
-                    }
-                    if done {
-                        break;
-                    }
-                }
-                Err(_) => break,
             },
         }
     }

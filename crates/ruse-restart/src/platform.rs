@@ -114,6 +114,10 @@ mod imp {
         stream.set_write_timeout(Some(timeout))
     }
 
+    pub(crate) fn state_dir_user_suffix() -> String {
+        rustix::process::geteuid().as_raw().to_string()
+    }
+
     #[allow(clippy::unnecessary_wraps)]
     pub(crate) fn authenticated_peer_pid(_stream: &ControlStream) -> Option<u32> {
         Some(0)
@@ -347,54 +351,6 @@ mod imp {
                 && token.len() >= 16
             {
                 referenced.insert(token[..16].to_owned());
-            }
-        }
-        // Remove discovery records whose control endpoint is dead, along with
-        // the socket they referenced. Removal is serialized with state writes
-        // and re-checked against the exact stale record so a concurrent fresh
-        // write can never be unlinked.
-        for entry in &entries {
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
-            let Ok(metadata) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if !metadata.file_type().is_file() || metadata.uid() != uid {
-                continue;
-            }
-            let Ok(bytes) = fs::read(&path) else {
-                continue;
-            };
-            let Ok(state) = serde_json::from_slice::<crate::state::StateFile>(&bytes) else {
-                continue;
-            };
-            let ControlEndpoint::Unix { path: socket } = &state.control;
-            let Some(suffix) = state.token.get(..16) else {
-                continue;
-            };
-            if !suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-                || socket != &state_dir.join(format!("s-{suffix}.sock"))
-            {
-                continue;
-            }
-            let dead = matches!(
-                std::os::unix::net::UnixStream::connect(socket),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound
-                            | io::ErrorKind::ConnectionRefused
-                            | io::ErrorKind::ConnectionReset
-                            | io::ErrorKind::ConnectionAborted
-                    )
-            );
-            if dead
-                && crate::state::remove_stale_if_matches(&path, &state.token, state.epoch)
-                    .unwrap_or(false)
-            {
-                let _ = fs::remove_file(socket);
             }
         }
         for entry in entries {
@@ -880,6 +836,12 @@ mod imp {
         None
     }
 
+    pub(crate) fn state_dir_user_suffix() -> String {
+        current_user_sid()
+            .map(|sid| crate::state::hex_encode(&sid))
+            .unwrap_or_else(|_| "unknown".to_owned())
+    }
+
     pub(crate) fn authenticated_peer_pid(stream: &ControlStream) -> Option<u32> {
         let (Ok(local), Ok(peer)) = (stream.local_addr(), stream.peer_addr()) else {
             return None;
@@ -935,24 +897,7 @@ mod imp {
         Ok(socket.into())
     }
 
-    pub(crate) fn cleanup_stale_control_files(state_dir: &Path) {
-        let Ok(entries) = std::fs::read_dir(state_dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
-            let Ok(Some(state)) = crate::state::read_state(&path) else {
-                continue;
-            };
-            if !validate_endpoint(&state.control, state_dir) || probe_control(&state.control) {
-                continue;
-            }
-            let _ = crate::state::remove_stale_if_matches(&path, &state.token, state.epoch);
-        }
-    }
+    pub(crate) fn cleanup_stale_control_files(_state_dir: &Path) {}
 
     pub(crate) fn remove_stale_endpoint(
         _endpoint: &ControlEndpoint,

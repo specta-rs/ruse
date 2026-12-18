@@ -1016,3 +1016,69 @@ async fn client_eof_unblocks_a_sink_only_handler() {
     server.abort();
     let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
 }
+
+#[tokio::test]
+async fn dropping_socket_interrupts_a_blocked_write() {
+    let blocked = Arc::new(AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let blocked_route = Arc::clone(&blocked);
+    let dropped_route = Arc::clone(&dropped);
+    let stalling = WsApi::get("stalling", "/stalling").handle(move |_| {
+        let blocked = Arc::clone(&blocked_route);
+        let dropped = Arc::clone(&dropped_route);
+        async move {
+            Ok(Responses::new(Ws::on_upgrade(
+                move |mut socket| async move {
+                    loop {
+                        let payload = ruse::ws::Message::Text("x".repeat(128 * 1024));
+                        if tokio::time::timeout(
+                            Duration::from_millis(100),
+                            socket.send_message(payload),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            blocked.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                    drop(socket);
+                    dropped.store(true, Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                },
+            )))
+        }
+    });
+    let router = Router::new().with(stalling);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+
+    let request = format!("ws://{address}/stalling")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !dropped.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("handler should cancel a blocked send and drop the socket");
+    assert!(blocked.load(Ordering::SeqCst));
+    let started = tokio::time::Instant::now();
+    let terminal = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(_)) = socket.next().await {}
+    })
+    .await;
+    assert!(
+        terminal.is_ok(),
+        "dropping the socket should close the connection promptly"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "connection lingered after socket drop"
+    );
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}

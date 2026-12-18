@@ -43,10 +43,12 @@ impl Config {
     /// Creates the default configuration.
     ///
     /// The state directory defaults to `ruse-restart` inside
-    /// `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix
-    /// and under `LOCALAPPDATA` on Windows. The drain timeout defaults to 30
-    /// seconds, the handoff delay to 2 seconds, and `WebSocket`s follow the
-    /// drain timeout unless [`Config::websocket_drain`] is set.
+    /// `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix,
+    /// under `LOCALAPPDATA` on Windows, and falls back to a per-user
+    /// `ruse-restart-<id>` directory under the system temporary directory.
+    /// The drain timeout defaults to 30 seconds, the handoff delay to 2
+    /// seconds, and `WebSocket`s follow the drain timeout unless
+    /// [`Config::websocket_drain`] is set.
     pub fn new() -> Self {
         Self {
             state_dir: None,
@@ -146,9 +148,6 @@ fn default_state_dir() -> PathBuf {
     {
         return PathBuf::from(local).join("ruse-restart");
     }
-    #[cfg(unix)]
-    let suffix = format!("ruse-restart-{}", rustix::process::geteuid().as_raw());
-    #[cfg(not(unix))]
-    let suffix = "ruse-restart".to_owned();
+    let suffix = format!("ruse-restart-{}", crate::platform::state_dir_user_suffix());
     std::env::temp_dir().join(suffix)
 }

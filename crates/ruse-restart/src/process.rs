@@ -199,7 +199,10 @@ async fn find_active(
                     }
                     continue;
                 }
-                Err(error) => return Err(RestartError::Io(error)),
+                Err(_) => {
+                    pending = true;
+                    continue;
+                }
             }
         }
         match platform::connect(&state.control).await {
@@ -211,6 +214,14 @@ async fn find_active(
                 }));
             }
             Err(error) if is_stale_connection_error(&error) => {
+                let cleanup_path = path.clone();
+                let cleanup_token = state.token.clone();
+                let cleanup_epoch = state.epoch;
+                let _ = state_task(move || {
+                    state::remove_stale_if_matches(&cleanup_path, &cleanup_token, cleanup_epoch)
+                })
+                .await;
+                platform::remove_stale_endpoint(&state.control, state_dir, &state.token);
                 stale_addresses.push(state.public);
             }
             Err(error) => return Err(RestartError::Io(error)),
@@ -227,7 +238,14 @@ async fn find_active(
 
 fn as_state_error(error: RestartError) -> RestartError {
     match error {
-        RestartError::Io(error) => RestartError::State(error.to_string()),
+        RestartError::Io(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidData
+            ) =>
+        {
+            RestartError::State(error.to_string())
+        }
         other => other,
     }
 }
@@ -807,6 +825,7 @@ fn reject_handoff(stream: &mut StdControlStream, reason: &str) {
 struct PendingRepair {
     expected_token: String,
     expected_epoch: u64,
+    expected_accepted: Option<bool>,
     old: StateFile,
 }
 
@@ -840,6 +859,7 @@ impl HandoffAbort {
             repair: Some(Box::new(PendingRepair {
                 expected_token: expected_token.to_owned(),
                 expected_epoch,
+                expected_accepted: None,
                 old: restored,
             })),
         }
@@ -871,9 +891,23 @@ async fn preauth_handoff(shared: Arc<ControlShared>, stream: ControlStream, peer
         || hello.new_token == current.token
         || !platform::validate_endpoint(&hello.new_control, &shared.state_dir)
     {
+        let _ = write_message(
+            reader.get_mut(),
+            &OldMessage::Rejected {
+                reason: "the handoff is stale".into(),
+            },
+        )
+        .await;
         return;
     }
     if *shared.shutdown.borrow() {
+        let _ = write_message(
+            reader.get_mut(),
+            &OldMessage::Rejected {
+                reason: "the active process is shutting down".into(),
+            },
+        )
+        .await;
         return;
     }
     let Ok(stream) = platform::into_std(reader.into_inner()) else {
@@ -980,6 +1014,7 @@ fn handle_handoff(
                                 &path,
                                 &repair.expected_token,
                                 repair.expected_epoch,
+                                repair.expected_accepted,
                                 &repair.old,
                             ) {
                                 Ok(Some(restored)) => {
@@ -1019,21 +1054,14 @@ fn resolve_offer_finalize(
     offered: &StateFile,
     old_restored: &StateFile,
 ) -> Result<(), HandoffAbort> {
-    for attempt in 0..20 {
+    for attempt in 0..160 {
         match state::finalize_offer(
             &shared.state_path,
             &offered.token,
             offered.epoch,
             old_restored,
         ) {
-            // A newer epoch can only exist after the offered owner accepted
-            // and advanced the state, so the old owner must retire.
-            Ok(state::OfferCheck::Superseded(current)) if current.epoch > offered.epoch => {
-                return Ok(());
-            }
-            Ok(
-                state::OfferCheck::NewAccepted(current) | state::OfferCheck::Superseded(current),
-            ) => {
+            Ok(state::OfferCheck::NewAccepted(current)) => {
                 if current.accepted && probe_owner(&current.control) {
                     return Ok(());
                 }
@@ -1041,11 +1069,49 @@ fn resolve_offer_finalize(
                     &shared.state_path,
                     &current.token,
                     current.epoch,
+                    Some(current.accepted),
                     old_restored,
                 ) {
                     Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
                     Ok(None) => {}
-                    Err(_) if attempt < 19 => std::thread::sleep(Duration::from_millis(50)),
+                    Err(_) if attempt < 159 => {
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                    Err(_) => {
+                        return Err(HandoffAbort::restored_with_repair(
+                            old_restored.clone(),
+                            &current.token,
+                            current.epoch,
+                        ));
+                    }
+                }
+            }
+            Ok(state::OfferCheck::Superseded(current)) => {
+                if current.accepted && probe_owner(&current.control) {
+                    return Ok(());
+                }
+                // An unaccepted superseding offer may belong to a successor
+                // that is still handing off. Wait for it to be claimed or
+                // restored before fencing it, so a failed chain cannot leave
+                // the service with no owner.
+                if !current.accepted && attempt < 100 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                match state::restore_old_fenced(
+                    &shared.state_path,
+                    &current.token,
+                    current.epoch,
+                    Some(current.accepted),
+                    old_restored,
+                ) {
+                    Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),
+                    Ok(None) => {}
+                    Err(_) if attempt < 159 => {
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
                     Err(_) => {
                         return Err(HandoffAbort::restored_with_repair(
                             old_restored.clone(),
@@ -1061,7 +1127,10 @@ fn resolve_offer_finalize(
             ) => {
                 return Err(HandoffAbort::restored(restored));
             }
-            Err(_) if attempt < 19 => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) if attempt < 159 => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
             Err(_) => {
                 return Err(HandoffAbort::restored_with_repair(
                     old_restored.clone(),
@@ -1192,6 +1261,7 @@ fn perform_handoff(
                         &shared.state_path,
                         &offered.token,
                         offered.epoch,
+                        Some(true),
                         &old_restored,
                     ) {
                         Ok(Some(restored)) => return Err(HandoffAbort::restored(restored)),

@@ -302,6 +302,7 @@ pub(crate) fn restore_old_fenced(
     path: &Path,
     expected_token: &str,
     expected_epoch: u64,
+    expected_accepted: Option<bool>,
     old_template: &StateFile,
 ) -> io::Result<Option<StateFile>> {
     let lock_path = state_lock_path(path)?;
@@ -309,7 +310,10 @@ pub(crate) fn restore_old_fenced(
     let Some(current) = read_state_unlocked(path)? else {
         return Ok(None);
     };
-    if current.token != expected_token || current.epoch != expected_epoch {
+    if current.token != expected_token
+        || current.epoch != expected_epoch
+        || expected_accepted.is_some_and(|accepted| current.accepted != accepted)
+    {
         return Ok(None);
     }
     let next_epoch = current.epoch.checked_add(1).ok_or_else(|| {
@@ -482,17 +486,28 @@ mod tests {
             matches!(check, OfferCheck::Superseded(current) if !current.accepted && current.epoch > offered.epoch)
         );
 
-        let restored =
-            restore_old_fenced(&path, &superseding.token, superseding.epoch, &old_restored)
-                .unwrap()
-                .expect("the old owner is restored above the superseding epoch");
+        let restored = restore_old_fenced(
+            &path,
+            &superseding.token,
+            superseding.epoch,
+            Some(false),
+            &old_restored,
+        )
+        .unwrap()
+        .expect("the old owner is restored above the superseding epoch");
         assert_eq!(restored.epoch, 4);
         assert_eq!(restored.token, old.token);
         assert_eq!(read_state(&path).unwrap().unwrap(), restored);
         assert!(
-            restore_old_fenced(&path, &superseding.token, superseding.epoch, &old_restored)
-                .unwrap()
-                .is_none()
+            restore_old_fenced(
+                &path,
+                &superseding.token,
+                superseding.epoch,
+                Some(false),
+                &old_restored,
+            )
+            .unwrap()
+            .is_none()
         );
 
         let accepted = StateFile {
@@ -502,9 +517,15 @@ mod tests {
         write_state(&path, &accepted).unwrap();
         let check = finalize_offer(&path, &offered.token, offered.epoch, &old_restored).unwrap();
         assert!(matches!(check, OfferCheck::Superseded(current) if current.accepted));
-        let restored = restore_old_fenced(&path, &accepted.token, accepted.epoch, &old_restored)
-            .unwrap()
-            .expect("an unreachable accepted owner can still be fenced by the old owner");
+        let restored = restore_old_fenced(
+            &path,
+            &accepted.token,
+            accepted.epoch,
+            Some(true),
+            &old_restored,
+        )
+        .unwrap()
+        .expect("an unreachable accepted owner can still be fenced by the old owner");
         assert_eq!(restored.epoch, 4);
         let _ = fs::remove_dir_all(&dir);
     }
