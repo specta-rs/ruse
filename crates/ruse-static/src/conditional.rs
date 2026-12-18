@@ -51,7 +51,7 @@
 
 use std::{fmt::Write, io::Read};
 
-use http::{HeaderMap, header::IF_NONE_MATCH};
+use http::{HeaderMap, HeaderValue, header::IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use specta::Type;
@@ -196,6 +196,17 @@ pub(crate) fn etag_reader(reader: &mut impl Read) -> std::io::Result<(String, u6
         }
     }
     Ok((format!("\"{}\"", hex(&hasher.finalize())), total))
+}
+
+/// Whether any `If-None-Match` header matches `etag`.
+pub(crate) fn etag_matches_headers(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    let Ok(etag) = etag.to_str() else {
+        return false;
+    };
+    headers
+        .get_all(IF_NONE_MATCH)
+        .iter()
+        .any(|value| value.to_str().is_ok_and(|value| etag_matches(value, etag)))
 }
 
 /// Whether an `If-None-Match` value matches the current strong `ETag`.

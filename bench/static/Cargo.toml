@@ -1,0 +1,17 @@
+[package]
+name = "static-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+http = "1"
+ruse = { path = "../../crates/ruse" }
+ruse-hyper = { path = "../../crates/ruse-hyper" }
+ruse-static = { path = "../../crates/ruse-static" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[profile.release]
+debug = 1
