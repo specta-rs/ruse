@@ -17,7 +17,12 @@ mod tuples;
 
 pub use merge::Merge;
 
-use std::{any::Any, fmt, future::Future, marker::PhantomData};
+use std::{
+    any::{Any, TypeId},
+    fmt,
+    future::Future,
+    marker::PhantomData,
+};
 
 use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
 use serde::Serialize;
@@ -88,7 +93,16 @@ use crate::{
     label = "not declared",
     note = "a response declared with headers takes `WithHeaders(body, headers)`"
 )]
-pub trait Contains<T, I> {}
+pub trait Contains<T, I> {
+    #[doc(hidden)]
+    fn store(value: T) -> <Self as ResponseStorage>::Storage
+    where
+        T: Send + 'static,
+        Self: ResponseStorage,
+    {
+        <Self as ResponseStorage>::from_boxed(Box::new(value))
+    }
+}
 
 /// The index of position `N` in a tuple of declarations. See [`Contains`].
 #[derive(Debug)]
@@ -118,7 +132,7 @@ impl<I> fmt::Debug for Right<I> {
 /// declaration's annotations. Implemented by the generated tuple file. Users
 /// never implement it by hand.
 #[doc(hidden)]
-pub trait ResponseSet: Copy + 'static {
+pub trait ResponseSet: Copy + 'static + ResponseStorage {
     /// The tuple with no annotations on any declaration.
     const EMPTY: Self;
 
@@ -142,6 +156,44 @@ pub trait ResponseSet: Copy + 'static {
     /// Joins left before this set, skipping an empty set on either side.
     #[doc(hidden)]
     fn joined_with<Left: ResponseSet>(self, left: Left) -> Self::Joined<Left>;
+}
+
+impl ResponseStorage for () {
+    type Storage = Option<Box<HttpResponse<Body>>>;
+
+    fn raw(response: HttpResponse<Body>) -> Self::Storage {
+        Some(Box::new(response))
+    }
+
+    fn from_boxed(_: Box<dyn Any + Send>) -> Self::Storage {
+        None
+    }
+
+    fn encode(
+        storage: Self::Storage,
+        _: &[ResponseMeta],
+        _: Option<&crate::handler::Negotiation>,
+        fallback: StatusCode,
+    ) -> HttpResponse<Body> {
+        match storage {
+            Some(raw) => *raw,
+            None => crate::handler::status_response(fallback),
+        }
+    }
+
+    fn get<T: 'static, I>(_: &Self::Storage) -> Option<&T>
+    where
+        Self: Contains<T, I>,
+    {
+        unreachable!("the empty response set has no values")
+    }
+
+    fn take<T: 'static, I>(_: Self::Storage) -> Result<T, Self::Storage>
+    where
+        Self: Contains<T, I>,
+    {
+        unreachable!("the empty response set has no values")
+    }
 }
 
 impl ResponseSet for () {
@@ -168,6 +220,74 @@ impl ResponseSet for () {
 // `response::Ok<User>` works where `(response::Ok<User>,)` does. A
 // `Response` is never a tuple, so these don't overlap the tuple impls.
 
+impl<S, B, H> ResponseStorage for Response<S, B, H>
+where
+    Self: Declare,
+{
+    type Storage = SingleResponse<<Self as Declare>::Handed>;
+
+    fn raw(response: HttpResponse<Body>) -> Self::Storage {
+        SingleResponse::Raw(Box::new(response))
+    }
+
+    fn from_boxed(value: Box<dyn Any + Send>) -> Self::Storage {
+        let value = value
+            .downcast::<<Self as Declare>::Handed>()
+            .unwrap_or_else(|_| panic!("the decoded value matches the single declaration"));
+        SingleResponse::Value(Some(*value))
+    }
+
+    fn encode(
+        storage: Self::Storage,
+        metas: &[ResponseMeta],
+        negotiation: Option<&crate::handler::Negotiation>,
+        fallback: StatusCode,
+    ) -> HttpResponse<Body> {
+        match storage {
+            SingleResponse::Raw(raw) => *raw,
+            SingleResponse::Value(mut slot) => match metas.first() {
+                Some(meta) => crate::handler::encode_meta(
+                    meta,
+                    crate::response::ResponseInput::Inline(&mut slot),
+                    negotiation,
+                ),
+                None => crate::handler::status_response(fallback),
+            },
+        }
+    }
+
+    fn get<T: 'static, I>(storage: &Self::Storage) -> Option<&T>
+    where
+        Self: Contains<T, I>,
+    {
+        match storage {
+            SingleResponse::Value(Some(value)) => (value as &dyn Any).downcast_ref::<T>(),
+            SingleResponse::Value(None) | SingleResponse::Raw(_) => None,
+        }
+    }
+
+    fn take<T: 'static, I>(storage: Self::Storage) -> Result<T, Self::Storage>
+    where
+        Self: Contains<T, I>,
+    {
+        match storage {
+            SingleResponse::Value(Some(value)) => {
+                let boxed: Box<dyn Any + Send> = Box::new(value);
+                match boxed.downcast::<T>() {
+                    Ok(value) => Ok(*value),
+                    Err(boxed) => {
+                        let value = boxed
+                            .downcast::<<Self as Declare>::Handed>()
+                            .unwrap_or_else(|_| panic!("the stored value matches the declaration"));
+                        Err(SingleResponse::Value(Some(*value)))
+                    }
+                }
+            }
+            other => Err(other),
+        }
+    }
+}
+
 impl<S, B, H> ResponseSet for Response<S, B, H>
 where
     Self: Declare,
@@ -191,17 +311,307 @@ where
     }
 }
 
-#[diagnostic::do_not_recommend]
-impl<S, B> Contains<B, At<0>> for Response<S, B> {}
+macro_rules! tuple_response_storage {
+    ($(($($name:ident),+)),+ $(,)?) => {
+        $(
+            impl<$($name: Declare),+> ResponseStorage for ($($name,)+) {
+                type Storage = ErasedResponse;
+
+                fn raw(response: HttpResponse<Body>) -> Self::Storage {
+                    ErasedResponse::raw(response)
+                }
+
+                fn from_boxed(value: Box<dyn Any + Send>) -> Self::Storage {
+                    ErasedResponse::from_boxed(value)
+                }
+
+                fn encode(
+                    storage: Self::Storage,
+                    metas: &[ResponseMeta],
+                    negotiation: Option<&crate::handler::Negotiation>,
+                    fallback: StatusCode,
+                ) -> HttpResponse<Body> {
+                    ErasedResponse::encode(storage, metas, negotiation, fallback)
+                }
+
+                fn get<T: 'static, I>(storage: &Self::Storage) -> Option<&T>
+                where
+                    Self: Contains<T, I>,
+                {
+                    ErasedResponse::get(storage)
+                }
+
+                fn take<T: 'static, I>(storage: Self::Storage) -> Result<T, Self::Storage>
+                where
+                    Self: Contains<T, I>,
+                {
+                    ErasedResponse::take(storage)
+                }
+            }
+
+        )+
+    };
+}
+
+tuple_response_storage!(
+    (A0),
+    (A0, A1, A2),
+    (A0, A1, A2, A3),
+    (A0, A1, A2, A3, A4),
+    (A0, A1, A2, A3, A4, A5),
+    (A0, A1, A2, A3, A4, A5, A6),
+    (A0, A1, A2, A3, A4, A5, A6, A7),
+    (A0, A1, A2, A3, A4, A5, A6, A7, A8),
+    (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9),
+    (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10),
+    (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11),
+    (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12),
+    (A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13),
+    (
+        A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14
+    ),
+    (
+        A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15
+    )
+);
+
+impl<A: ResponseSet, B: ResponseSet> ResponseStorage for Merge<A, B> {
+    type Storage = ErasedResponse;
+
+    fn raw(response: HttpResponse<Body>) -> Self::Storage {
+        ErasedResponse::raw(response)
+    }
+
+    fn from_boxed(value: Box<dyn Any + Send>) -> Self::Storage {
+        ErasedResponse::from_boxed(value)
+    }
+
+    fn encode(
+        storage: Self::Storage,
+        metas: &[ResponseMeta],
+        negotiation: Option<&crate::handler::Negotiation>,
+        fallback: StatusCode,
+    ) -> HttpResponse<Body> {
+        ErasedResponse::encode(storage, metas, negotiation, fallback)
+    }
+
+    fn get<T: 'static, I>(storage: &Self::Storage) -> Option<&T>
+    where
+        Self: Contains<T, I>,
+    {
+        ErasedResponse::get(storage)
+    }
+
+    fn take<T: 'static, I>(storage: Self::Storage) -> Result<T, Self::Storage>
+    where
+        Self: Contains<T, I>,
+    {
+        ErasedResponse::take(storage)
+    }
+}
+
+/// A two-declaration response union stored inline.
+#[doc(hidden)]
+pub enum TupleResponse<T0 = (), T1 = ()> {
+    #[doc(hidden)]
+    V0(Option<T0>),
+    #[doc(hidden)]
+    V1(Option<T1>),
+    #[doc(hidden)]
+    Raw(Box<HttpResponse<Body>>),
+}
+
+impl<T0, T1> fmt::Debug for TupleResponse<T0, T1> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TupleResponse").finish_non_exhaustive()
+    }
+}
+
+#[inline]
+fn encode_slot<T: Send + 'static>(
+    mut slot: Option<T>,
+    metas: &[ResponseMeta],
+    negotiation: Option<&crate::handler::Negotiation>,
+    fallback: StatusCode,
+) -> HttpResponse<Body> {
+    let Some(meta) = metas
+        .iter()
+        .find(|meta| meta.handed_over == TypeId::of::<T>())
+    else {
+        return crate::handler::status_response(fallback);
+    };
+    crate::handler::encode_meta(
+        meta,
+        crate::response::ResponseInput::Inline(&mut slot),
+        negotiation,
+    )
+}
+
+#[inline]
+fn slot_ref<T: 'static, U: 'static>(slot: Option<&U>) -> Option<&T> {
+    slot.and_then(|value| (value as &dyn Any).downcast_ref::<T>())
+}
+
+#[inline]
+fn take_slot<T: 'static, U: Send + 'static>(slot: Option<U>) -> Result<T, Option<U>> {
+    match slot {
+        Some(value) => {
+            let boxed: Box<dyn Any + Send> = Box::new(value);
+            match boxed.downcast::<T>() {
+                Ok(value) => Ok(*value),
+                Err(boxed) => {
+                    let value = boxed
+                        .downcast::<U>()
+                        .unwrap_or_else(|_| panic!("the stored value matches the declaration"));
+                    Err(Some(*value))
+                }
+            }
+        }
+        None => Err(None),
+    }
+}
+
+impl<T0: Send + 'static, T1: Send + 'static> TupleResponse<T0, T1> {
+    fn raw(response: HttpResponse<Body>) -> Self {
+        Self::Raw(Box::new(response))
+    }
+
+    fn from_boxed(value: Box<dyn Any + Send>) -> Self {
+        let type_id = value.as_ref().type_id();
+        if type_id == TypeId::of::<T0>() {
+            return Self::V0(Some(
+                *value
+                    .downcast::<T0>()
+                    .unwrap_or_else(|_| unreachable!("the type id matched T0")),
+            ));
+        }
+        if type_id == TypeId::of::<T1>() {
+            return Self::V1(Some(
+                *value
+                    .downcast::<T1>()
+                    .unwrap_or_else(|_| unreachable!("the type id matched T1")),
+            ));
+        }
+        panic!("the decoded value matches a tuple declaration");
+    }
+
+    fn encode(
+        self,
+        metas: &[ResponseMeta],
+        negotiation: Option<&crate::handler::Negotiation>,
+        fallback: StatusCode,
+    ) -> HttpResponse<Body> {
+        match self {
+            Self::V0(slot) => encode_slot(slot, metas, negotiation, fallback),
+            Self::V1(slot) => encode_slot(slot, metas, negotiation, fallback),
+            Self::Raw(raw) => *raw,
+        }
+    }
+
+    fn get<T: 'static>(&self) -> Option<&T> {
+        match self {
+            Self::V0(slot) => slot_ref(slot.as_ref()),
+            Self::V1(slot) => slot_ref(slot.as_ref()),
+            Self::Raw(_) => None,
+        }
+    }
+
+    fn take<T: 'static>(self) -> Result<T, Self> {
+        match self {
+            Self::V0(slot) => match take_slot::<T, T0>(slot) {
+                Ok(value) => Ok(value),
+                Err(slot) => Err(Self::V0(slot)),
+            },
+            Self::V1(slot) => match take_slot::<T, T1>(slot) {
+                Ok(value) => Ok(value),
+                Err(slot) => Err(Self::V1(slot)),
+            },
+            Self::Raw(raw) => Err(Self::Raw(raw)),
+        }
+    }
+}
+
+impl<A0: Declare, A1: Declare> ResponseStorage for (A0, A1) {
+    type Storage = TupleResponse<<A0 as Declare>::Handed, <A1 as Declare>::Handed>;
+
+    fn raw(response: HttpResponse<Body>) -> Self::Storage {
+        TupleResponse::raw(response)
+    }
+
+    fn from_boxed(value: Box<dyn Any + Send>) -> Self::Storage {
+        TupleResponse::from_boxed(value)
+    }
+
+    fn encode(
+        storage: Self::Storage,
+        metas: &[ResponseMeta],
+        negotiation: Option<&crate::handler::Negotiation>,
+        fallback: StatusCode,
+    ) -> HttpResponse<Body> {
+        storage.encode(metas, negotiation, fallback)
+    }
+
+    fn get<T: 'static, I>(storage: &Self::Storage) -> Option<&T>
+    where
+        Self: Contains<T, I>,
+    {
+        storage.get()
+    }
+
+    fn take<T: 'static, I>(storage: Self::Storage) -> Result<T, Self::Storage>
+    where
+        Self: Contains<T, I>,
+    {
+        storage.take()
+    }
+}
 
 #[diagnostic::do_not_recommend]
-impl<S, B, H: Serialize> Contains<WithHeaders<B, H>, At<0>> for Response<S, B, H> {}
+impl<S, B> Contains<B, At<0>> for Response<S, B>
+where
+    Response<S, B>: Declare<Handed = B> + ResponseStorage<Storage = SingleResponse<B>>,
+    B: Send + 'static,
+{
+    fn store(value: B) -> <Self as ResponseStorage>::Storage {
+        SingleResponse::Value(Some(value))
+    }
+}
 
 #[diagnostic::do_not_recommend]
-impl<S, C, B> Contains<B, At<0>> for Response<S, Encoded<C, B>> {}
+impl<S, B, H: Serialize> Contains<WithHeaders<B, H>, At<0>> for Response<S, B, H>
+where
+    Response<S, B, H>: Declare<Handed = WithHeaders<B, H>>
+        + ResponseStorage<Storage = SingleResponse<WithHeaders<B, H>>>,
+    WithHeaders<B, H>: Send + 'static,
+{
+    fn store(value: WithHeaders<B, H>) -> <Self as ResponseStorage>::Storage {
+        SingleResponse::Value(Some(value))
+    }
+}
 
 #[diagnostic::do_not_recommend]
-impl<S, C, B, H: Serialize> Contains<WithHeaders<B, H>, At<0>> for Response<S, Encoded<C, B>, H> {}
+impl<S, C, B> Contains<B, At<0>> for Response<S, Encoded<C, B>>
+where
+    Response<S, Encoded<C, B>>: Declare<Handed = B> + ResponseStorage<Storage = SingleResponse<B>>,
+    B: Send + 'static,
+{
+    fn store(value: B) -> <Self as ResponseStorage>::Storage {
+        SingleResponse::Value(Some(value))
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<S, C, B, H: Serialize> Contains<WithHeaders<B, H>, At<0>>
+    for Response<S, Encoded<C, B>, H>
+where
+    Response<S, Encoded<C, B>, H>: Declare<Handed = WithHeaders<B, H>>
+        + ResponseStorage<Storage = SingleResponse<WithHeaders<B, H>>>,
+    WithHeaders<B, H>: Send + 'static,
+{
+    fn store(value: WithHeaders<B, H>) -> <Self as ResponseStorage>::Storage {
+        SingleResponse::Value(Some(value))
+    }
+}
 
 /// What [`DecodeResponses::decode`] returns: the declared value, or the body
 /// back when no declaration matched.
@@ -237,16 +647,126 @@ pub trait DecodeResponses {
     ) -> impl Future<Output = DecodeOutput> + Send;
 }
 
-/// A raw `http::Response` returned by a handler.
-///
-/// It bypasses the declared status, body and headers: the encoder sends it
-/// as it is, apart from the extra headers added with [`ResponseExt`].
-pub(crate) struct RawResponse(pub(crate) HttpResponse<Body>);
+/// A single declaration's stored value, or a raw response.
+#[doc(hidden)]
+pub enum SingleResponse<T> {
+    #[doc(hidden)]
+    Value(Option<T>),
+    #[doc(hidden)]
+    Raw(Box<HttpResponse<Body>>),
+}
+
+impl<T> fmt::Debug for SingleResponse<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SingleResponse").finish_non_exhaustive()
+    }
+}
+
+/// A union's value erased behind a box, or a raw response.
+#[doc(hidden)]
+pub enum ErasedResponse {
+    #[doc(hidden)]
+    Value {
+        type_id: TypeId,
+        value: Box<dyn Any + Send>,
+    },
+    #[doc(hidden)]
+    Raw(Box<HttpResponse<Body>>),
+}
+
+impl fmt::Debug for ErasedResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErasedResponse").finish_non_exhaustive()
+    }
+}
+
+impl ErasedResponse {
+    fn raw(response: HttpResponse<Body>) -> Self {
+        Self::Raw(Box::new(response))
+    }
+
+    fn from_boxed(value: Box<dyn Any + Send>) -> Self {
+        Self::Value {
+            type_id: value.as_ref().type_id(),
+            value,
+        }
+    }
+
+    fn encode(
+        storage: Self,
+        metas: &[ResponseMeta],
+        negotiation: Option<&crate::handler::Negotiation>,
+        fallback: StatusCode,
+    ) -> HttpResponse<Body> {
+        match storage {
+            Self::Raw(raw) => *raw,
+            Self::Value { type_id, value } => match metas
+                .iter()
+                .find(|meta| meta.handed_over == type_id)
+            {
+                Some(meta) => crate::handler::encode_meta(
+                    meta,
+                    crate::response::ResponseInput::Boxed(value),
+                    negotiation,
+                ),
+                None => crate::handler::status_response(fallback),
+            },
+        }
+    }
+
+    fn get<T: 'static>(&self) -> Option<&T> {
+        match self {
+            Self::Value { value, .. } => value.as_ref().downcast_ref::<T>(),
+            Self::Raw(_) => None,
+        }
+    }
+
+    fn take<T: 'static>(self) -> Result<T, Self> {
+        match self {
+            Self::Value { type_id, value } => match value.downcast::<T>() {
+                Ok(value) => Ok(*value),
+                Err(value) => Err(Self::Value { type_id, value }),
+            },
+            Self::Raw(raw) => Err(Self::Raw(raw)),
+        }
+    }
+}
+
+/// How a response set stores a declared value.
+#[doc(hidden)]
+pub trait ResponseStorage {
+    #[doc(hidden)]
+    type Storage;
+
+    #[doc(hidden)]
+    fn raw(response: HttpResponse<Body>) -> Self::Storage;
+
+    #[doc(hidden)]
+    fn from_boxed(value: Box<dyn Any + Send>) -> Self::Storage;
+
+    #[doc(hidden)]
+    fn encode(
+        storage: Self::Storage,
+        metas: &[ResponseMeta],
+        negotiation: Option<&crate::handler::Negotiation>,
+        fallback: StatusCode,
+    ) -> HttpResponse<Body>;
+
+    #[doc(hidden)]
+    fn get<T: 'static, I>(storage: &Self::Storage) -> Option<&T>
+    where
+        Self: Contains<T, I>;
+
+    #[doc(hidden)]
+    fn take<T: 'static, I>(storage: Self::Storage) -> Result<T, Self::Storage>
+    where
+        Self: Contains<T, I>;
+}
 
 /// A union's value and the extra headers that go with it.
-pub(crate) struct ResponseParts {
-    /// The declared value, or a [`RawResponse`].
-    pub(crate) value: Box<dyn Any + Send>,
+pub(crate) struct ResponseParts<S> {
+    /// The declared value, or a raw response.
+    pub(crate) value: S,
     /// Headers added with [`ResponseExt`].
     pub(crate) headers: ExtraHeaders,
 }
@@ -336,12 +856,12 @@ impl ExtraHeaders {
 /// assert_eq!(responses.take::<Pending, _>().unwrap(), Pending { retry_after: 5 });
 /// # }
 /// ```
-pub struct Responses<L> {
-    parts: ResponseParts,
+pub struct Responses<L: ResponseSet> {
+    parts: ResponseParts<<L as ResponseStorage>::Storage>,
     _marker: PhantomData<fn() -> L>,
 }
 
-impl<L> Responses<L> {
+impl<L: ResponseSet> Responses<L> {
     /// Wraps a declared response value.
     ///
     /// Exactly one declaration in `L` must take `T`. A type that isn't
@@ -356,7 +876,7 @@ impl<L> Responses<L> {
     {
         Self {
             parts: ResponseParts {
-                value: Box::new(value),
+                value: <L as Contains<T, I>>::store(value),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -401,7 +921,7 @@ impl<L> Responses<L> {
     pub fn raw(response: HttpResponse<Body>) -> Self {
         Self {
             parts: ResponseParts {
-                value: Box::new(RawResponse(response)),
+                value: <L as ResponseStorage>::raw(response),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -410,7 +930,7 @@ impl<L> Responses<L> {
 
     /// The boxed value and extra headers.
     #[inline]
-    pub(crate) fn into_parts(self) -> ResponseParts {
+    pub(crate) fn into_parts(self) -> ResponseParts<<L as ResponseStorage>::Storage> {
         self.parts
     }
 
@@ -418,7 +938,7 @@ impl<L> Responses<L> {
     pub(crate) fn from_boxed(value: Box<dyn Any + Send>) -> Self {
         Self {
             parts: ResponseParts {
-                value,
+                value: <L as ResponseStorage>::from_boxed(value),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -437,7 +957,7 @@ impl<L> Responses<L> {
     where
         L: Contains<T, I>,
     {
-        self.parts.value.downcast_ref::<T>()
+        <L as ResponseStorage>::get::<T, I>(&self.parts.value)
     }
 
     /// Whether this response is the declaration value of type `T`.
@@ -449,7 +969,7 @@ impl<L> Responses<L> {
     where
         L: Contains<T, I>,
     {
-        self.parts.value.is::<T>()
+        <L as ResponseStorage>::get::<T, I>(&self.parts.value).is_some()
     }
 
     /// Takes the declaration value of type `T`.
@@ -486,8 +1006,8 @@ impl<L> Responses<L> {
         L: Contains<T, I>,
     {
         let ResponseParts { value, headers } = self.parts;
-        match value.downcast::<T>() {
-            Ok(value) => Ok(*value),
+        match <L as ResponseStorage>::take::<T, I>(value) {
+            Ok(value) => Ok(value),
             Err(value) => Err(Self {
                 parts: ResponseParts { value, headers },
                 _marker: PhantomData,
@@ -522,7 +1042,7 @@ impl Responses<()> {
     pub fn empty() -> Self {
         Self {
             parts: ResponseParts {
-                value: Box::new(()),
+                value: None,
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -530,7 +1050,7 @@ impl Responses<()> {
     }
 }
 
-impl<L> fmt::Debug for Responses<L> {
+impl<L: ResponseSet> fmt::Debug for Responses<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Responses").finish_non_exhaustive()
     }
@@ -587,12 +1107,12 @@ impl<L> fmt::Debug for Responses<L> {
 /// }
 /// # }
 /// ```
-pub struct Errors<L> {
-    parts: ResponseParts,
+pub struct Errors<L: ResponseSet> {
+    parts: ResponseParts<<L as ResponseStorage>::Storage>,
     _marker: PhantomData<fn() -> L>,
 }
 
-impl<L> Errors<L> {
+impl<L: ResponseSet> Errors<L> {
     /// Wraps a declared error value.
     ///
     /// Exactly one declaration in `L` must take `T`. A type that isn't
@@ -606,7 +1126,7 @@ impl<L> Errors<L> {
     {
         Self {
             parts: ResponseParts {
-                value: Box::new(value),
+                value: <L as Contains<T, I>>::store(value),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -623,7 +1143,7 @@ impl<L> Errors<L> {
     pub fn raw(response: HttpResponse<Body>) -> Self {
         Self {
             parts: ResponseParts {
-                value: Box::new(RawResponse(response)),
+                value: <L as ResponseStorage>::raw(response),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -632,7 +1152,7 @@ impl<L> Errors<L> {
 
     /// The boxed value and extra headers.
     #[inline]
-    pub(crate) fn into_parts(self) -> ResponseParts {
+    pub(crate) fn into_parts(self) -> ResponseParts<<L as ResponseStorage>::Storage> {
         self.parts
     }
 
@@ -640,7 +1160,7 @@ impl<L> Errors<L> {
     pub(crate) fn from_boxed(value: Box<dyn Any + Send>) -> Self {
         Self {
             parts: ResponseParts {
-                value,
+                value: <L as ResponseStorage>::from_boxed(value),
                 headers: ExtraHeaders::empty(),
             },
             _marker: PhantomData,
@@ -659,7 +1179,7 @@ impl<L> Errors<L> {
     where
         L: Contains<T, I>,
     {
-        self.parts.value.downcast_ref::<T>()
+        <L as ResponseStorage>::get::<T, I>(&self.parts.value)
     }
 
     /// Whether this error is the declared value of type `T`.
@@ -671,7 +1191,7 @@ impl<L> Errors<L> {
     where
         L: Contains<T, I>,
     {
-        self.parts.value.is::<T>()
+        <L as ResponseStorage>::get::<T, I>(&self.parts.value).is_some()
     }
 
     /// Takes the declared error value of type `T`.
@@ -685,8 +1205,8 @@ impl<L> Errors<L> {
         L: Contains<T, I>,
     {
         let ResponseParts { value, headers } = self.parts;
-        match value.downcast::<T>() {
-            Ok(value) => Ok(*value),
+        match <L as ResponseStorage>::take::<T, I>(value) {
+            Ok(value) => Ok(value),
             Err(value) => Err(Self {
                 parts: ResponseParts { value, headers },
                 _marker: PhantomData,
@@ -695,7 +1215,7 @@ impl<L> Errors<L> {
     }
 }
 
-impl<L> fmt::Debug for Errors<L> {
+impl<L: ResponseSet> fmt::Debug for Errors<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Errors").finish_non_exhaustive()
     }
@@ -743,7 +1263,7 @@ pub trait Declared {
     /// `L` and `I` are inferred from the handler's return type.
     fn declared<L, I>(self) -> Result<Self::Output, Errors<L>>
     where
-        L: Contains<Self::Error, I>;
+        L: Contains<Self::Error, I> + ResponseSet;
 }
 
 impl<T, E> Declared for Result<T, E>
@@ -755,7 +1275,7 @@ where
 
     fn declared<L, I>(self) -> Result<T, Errors<L>>
     where
-        L: Contains<E, I>,
+        L: Contains<E, I> + ResponseSet,
     {
         match self {
             Ok(value) => Ok(value),
@@ -822,7 +1342,7 @@ pub trait ResponseExt: Sized {
 
 macro_rules! impl_response_ext {
     ($union:ident) => {
-        impl<L> ResponseExt for $union<L> {
+        impl<L: ResponseSet> ResponseExt for $union<L> {
             fn header(mut self, name: HeaderName, value: HeaderValue) -> Self {
                 self.parts.headers.push(name, value);
                 self

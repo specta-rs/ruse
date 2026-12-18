@@ -23,6 +23,7 @@ bytes.workspace = true
 futures-channel.workspace = true
 futures-core.workspace = true
 futures-sink.workspace = true
+futures-util.workspace = true
 http.workspace = true
 http-body.workspace = true
 multer = { workspace = true, optional = true }

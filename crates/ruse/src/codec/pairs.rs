@@ -131,7 +131,7 @@ pub(crate) fn from_query_with<T: DeserializeOwned>(
         start = end + 1;
     }
     let entries = match grouped {
-        None => Entries::Flat(&inline),
+        None => Entries::Flat(inline.as_slice()),
         Some(entries) => entries,
     };
     T::deserialize(Pairs::new(entries, false, lists)).map_err(|error| error.to_string())
@@ -491,7 +491,7 @@ impl<'a> ManyEntries<'a> {
 
 /// Up to four query pairs kept on the stack.
 struct FlatEntries<'a> {
-    entries: [Option<(Cow<'a, str>, Cow<'a, str>)>; 4],
+    entries: [(Cow<'a, str>, Cow<'a, str>); 4],
     len: usize,
 }
 
@@ -499,7 +499,7 @@ impl<'a> FlatEntries<'a> {
     #[inline(always)]
     fn new() -> Self {
         Self {
-            entries: std::array::from_fn(|_| None),
+            entries: std::array::from_fn(|_| (Cow::Borrowed(""), Cow::Borrowed(""))),
             len: 0,
         }
     }
@@ -512,7 +512,7 @@ impl<'a> FlatEntries<'a> {
         if self.len == self.entries.len() {
             return Err(entry);
         }
-        self.entries[self.len] = Some(entry);
+        self.entries[self.len] = entry;
         self.len += 1;
         Ok(())
     }
@@ -521,22 +521,18 @@ impl<'a> FlatEntries<'a> {
     fn take(&mut self) -> Vec<(Cow<'a, str>, Cow<'a, str>)> {
         let mut out = Vec::with_capacity(self.len);
         for slot in &mut self.entries[..self.len] {
-            if let Some(entry) = slot.take() {
-                out.push(entry);
-            }
+            out.push(std::mem::replace(
+                slot,
+                (Cow::Borrowed(""), Cow::Borrowed("")),
+            ));
         }
         self.len = 0;
         out
     }
 
-    #[inline]
-    fn get(&self, index: usize) -> Option<&(Cow<'a, str>, Cow<'a, str>)> {
-        self.entries.get(index).and_then(Option::as_ref)
-    }
-
-    #[inline]
-    fn iter(&self) -> impl Iterator<Item = &(Cow<'a, str>, Cow<'a, str>)> {
-        self.entries[..self.len].iter().filter_map(Option::as_ref)
+    #[inline(always)]
+    fn as_slice(&self) -> &[(Cow<'a, str>, Cow<'a, str>)] {
+        &self.entries[..self.len]
     }
 }
 
@@ -546,7 +542,7 @@ enum Entries<'a, 's> {
     One(Cow<'a, str>, Cow<'a, str>),
     Many(ManyEntries<'a>),
     /// Query pairs kept on the stack, grouped as they are yielded.
-    Flat(&'s FlatEntries<'a>),
+    Flat(&'s [(Cow<'a, str>, Cow<'a, str>)]),
 }
 
 impl Entries<'_, '_> {
@@ -724,7 +720,7 @@ fn absent_lists(
 enum EntryIter<'a, 's> {
     Many(std::vec::IntoIter<(Cow<'a, str>, Values<'a>)>),
     Flat {
-        entries: &'s FlatEntries<'a>,
+        entries: &'s [(Cow<'a, str>, Cow<'a, str>)],
         cursor: usize,
         consumed: u64,
     },
@@ -741,7 +737,7 @@ impl<'a, 's> EntryIter<'a, 's> {
                 cursor,
                 consumed,
             } => {
-                while *cursor < entries.len && *consumed & (1 << *cursor) != 0 {
+                while *cursor < entries.len() && *consumed & (1 << *cursor) != 0 {
                     *cursor += 1;
                 }
                 let (name, value) = entries.get(*cursor)?;

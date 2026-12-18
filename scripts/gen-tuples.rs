@@ -60,7 +60,7 @@ fn generate() -> String {
         "    encoded::Encoded,",
         "    meta::ResponseMeta,",
         "    response::{Declare, Response, WithHeaders},",
-        "    union::{At, Contains, DecodeOutput, DecodeResponses, ResponseSet},",
+        "    union::{At, Contains, DecodeOutput, DecodeResponses, ResponseSet, ResponseStorage, TupleResponse},",
         "};",
         "",
     ];
@@ -156,33 +156,48 @@ fn generate() -> String {
                     .join(", ")
             };
             // One line each: rustfmt would expand the tuple over several lines.
-            out.push_str(&format!(
-                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<B, At<{}>> for {} {{}}\n\n",
-                params(&["S", "B"]),
-                position,
-                with("Response<S, B>"),
-            ));
-            out.push_str(&format!(
-                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<WithHeaders<B, H>, At<{}>> for {} {{}}\n\n",
+            // Two-element response sets store their value inline in a
+            // `TupleResponse`; larger tuples use the erased default `store`.
+            let mut emit = |params: String, element: &str, response: &str| {
+                if n == 2 {
+                    let other = if position == 0 { "A1" } else { "A0" };
+                    let slot = if position == 0 {
+                        format!("TupleResponse::<{element}, {other}::Handed>")
+                    } else {
+                        format!("TupleResponse::<{other}::Handed, {element}>")
+                    };
+                    let bounded = params;
+                    out.push_str(&format!(
+                        "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{bounded}> Contains<{element}, At<{position}>> for {}\nwhere\n    {response}: Declare<Handed = {element}>,\n    {other}: Declare,\n    {element}: Send + 'static,\n{{\n    fn store(value: {element}) -> <Self as ResponseStorage>::Storage {{\n        {slot}::V{position}(Some(value))\n    }}\n}}\n\n",
+                        with(response),
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<{element}, At<{position}>> for {} {{}}\n\n",
+                        params,
+                        with(response),
+                    ));
+                }
+            };
+            emit(params(&["S", "B"]), "B", "Response<S, B>");
+            emit(
                 params(&["S", "B", "H: Serialize"]),
-                position,
-                with("Response<S, B, H>"),
-            ));
+                "WithHeaders<B, H>",
+                "Response<S, B, H>",
+            );
             // An `Encoded<C, B>` body is only a declaration: the handler
             // hands over the plain `B`. `Encoded` has no values, so the
             // impls above can never accept one by mistake.
-            out.push_str(&format!(
-                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<B, At<{}>> for {} {{}}\n\n",
+            emit(
                 params(&["S", "C", "B"]),
-                position,
-                with("Response<S, Encoded<C, B>>"),
-            ));
-            out.push_str(&format!(
-                "#[rustfmt::skip]\n#[diagnostic::do_not_recommend]\nimpl<{}> Contains<WithHeaders<B, H>, At<{}>> for {} {{}}\n\n",
+                "B",
+                "Response<S, Encoded<C, B>>",
+            );
+            emit(
                 params(&["S", "C", "B", "H: Serialize"]),
-                position,
-                with("Response<S, Encoded<C, B>, H>"),
-            ));
+                "WithHeaders<B, H>",
+                "Response<S, Encoded<C, B>, H>",
+            );
         }
     }
 

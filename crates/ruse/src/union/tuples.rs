@@ -19,7 +19,9 @@ use crate::{
     encoded::Encoded,
     meta::ResponseMeta,
     response::{Declare, Response, WithHeaders},
-    union::{At, Contains, DecodeOutput, DecodeResponses, ResponseSet},
+    union::{
+        At, Contains, DecodeOutput, DecodeResponses, ResponseSet, ResponseStorage, TupleResponse,
+    },
 };
 
 impl<A0: Declare> ResponseSet for (A0,) {
@@ -103,35 +105,109 @@ impl<A0: Declare + DecodeDeclaration + Send + Sync, A1: Declare + DecodeDeclarat
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
-impl<S, B, A1> Contains<B, At<0>> for (Response<S, B>, A1) {}
+impl<S, B, A1> Contains<B, At<0>> for (Response<S, B>, A1)
+where
+    Response<S, B>: Declare<Handed = B>,
+    A1: Declare,
+    B: Send + 'static,
+{
+    fn store(value: B) -> <Self as ResponseStorage>::Storage {
+        TupleResponse::<B, A1::Handed>::V0(Some(value))
+    }
+}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
-impl<S, B, H: Serialize, A1> Contains<WithHeaders<B, H>, At<0>> for (Response<S, B, H>, A1) {}
+impl<S, B, H: Serialize, A1> Contains<WithHeaders<B, H>, At<0>> for (Response<S, B, H>, A1)
+where
+    Response<S, B, H>: Declare<Handed = WithHeaders<B, H>>,
+    A1: Declare,
+    WithHeaders<B, H>: Send + 'static,
+{
+    fn store(value: WithHeaders<B, H>) -> <Self as ResponseStorage>::Storage {
+        TupleResponse::<WithHeaders<B, H>, A1::Handed>::V0(Some(value))
+    }
+}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
-impl<S, C, B, A1> Contains<B, At<0>> for (Response<S, Encoded<C, B>>, A1) {}
+impl<S, C, B, A1> Contains<B, At<0>> for (Response<S, Encoded<C, B>>, A1)
+where
+    Response<S, Encoded<C, B>>: Declare<Handed = B>,
+    A1: Declare,
+    B: Send + 'static,
+{
+    fn store(value: B) -> <Self as ResponseStorage>::Storage {
+        TupleResponse::<B, A1::Handed>::V0(Some(value))
+    }
+}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
-impl<S, C, B, H: Serialize, A1> Contains<WithHeaders<B, H>, At<0>> for (Response<S, Encoded<C, B>, H>, A1) {}
+impl<S, C, B, H: Serialize, A1> Contains<WithHeaders<B, H>, At<0>>
+    for (Response<S, Encoded<C, B>, H>, A1)
+where
+    Response<S, Encoded<C, B>, H>: Declare<Handed = WithHeaders<B, H>>,
+    A1: Declare,
+    WithHeaders<B, H>: Send + 'static,
+{
+    fn store(value: WithHeaders<B, H>) -> <Self as ResponseStorage>::Storage {
+        TupleResponse::<WithHeaders<B, H>, A1::Handed>::V0(Some(value))
+    }
+}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
-impl<S, B, A0> Contains<B, At<1>> for (A0, Response<S, B>) {}
+impl<S, B, A0> Contains<B, At<1>> for (A0, Response<S, B>)
+where
+    Response<S, B>: Declare<Handed = B>,
+    A0: Declare,
+    B: Send + 'static,
+{
+    fn store(value: B) -> <Self as ResponseStorage>::Storage {
+        TupleResponse::<A0::Handed, B>::V1(Some(value))
+    }
+}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
-impl<S, B, H: Serialize, A0> Contains<WithHeaders<B, H>, At<1>> for (A0, Response<S, B, H>) {}
+impl<S, B, H: Serialize, A0> Contains<WithHeaders<B, H>, At<1>> for (A0, Response<S, B, H>)
+where
+    Response<S, B, H>: Declare<Handed = WithHeaders<B, H>>,
+    A0: Declare,
+    WithHeaders<B, H>: Send + 'static,
+{
+    fn store(value: WithHeaders<B, H>) -> <Self as ResponseStorage>::Storage {
+        TupleResponse::<A0::Handed, WithHeaders<B, H>>::V1(Some(value))
+    }
+}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
-impl<S, C, B, A0> Contains<B, At<1>> for (A0, Response<S, Encoded<C, B>>) {}
+impl<S, C, B, A0> Contains<B, At<1>> for (A0, Response<S, Encoded<C, B>>)
+where
+    Response<S, Encoded<C, B>>: Declare<Handed = B>,
+    A0: Declare,
+    B: Send + 'static,
+{
+    fn store(value: B) -> <Self as ResponseStorage>::Storage {
+        TupleResponse::<A0::Handed, B>::V1(Some(value))
+    }
+}
 
 #[rustfmt::skip]
 #[diagnostic::do_not_recommend]
-impl<S, C, B, H: Serialize, A0> Contains<WithHeaders<B, H>, At<1>> for (A0, Response<S, Encoded<C, B>, H>) {}
+impl<S, C, B, H: Serialize, A0> Contains<WithHeaders<B, H>, At<1>>
+    for (A0, Response<S, Encoded<C, B>, H>)
+where
+    Response<S, Encoded<C, B>, H>: Declare<Handed = WithHeaders<B, H>>,
+    A0: Declare,
+    WithHeaders<B, H>: Send + 'static,
+{
+    fn store(value: WithHeaders<B, H>) -> <Self as ResponseStorage>::Storage {
+        TupleResponse::<A0::Handed, WithHeaders<B, H>>::V1(Some(value))
+    }
+}
 
 impl<A0: Declare, A1: Declare, A2: Declare> ResponseSet for (A0, A1, A2) {
     const EMPTY: Self = (A0::EMPTY, A1::EMPTY, A2::EMPTY);

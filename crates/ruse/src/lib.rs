@@ -430,7 +430,9 @@ pub use endpoint::{
 pub use group::{Group, GroupInfo};
 pub use handler::{ErasedEndpoint, Request};
 #[doc(hidden)]
-pub use handler::{adapter_extensions, insert_adapter_extensions, take_adapter_extensions};
+pub use handler::{
+    Negotiation, adapter_extensions, insert_adapter_extensions, take_adapter_extensions,
+};
 pub use http::StatusCode;
 pub use input::{Alternative, DeclaredPayload, InputMeta, InputType, NoPayload, PayloadPart, Raw};
 pub use layer::{ServerFuture, ServerLayer, ServerRequest};
@@ -458,8 +460,8 @@ pub use state::{Provide, State};
 pub use status::HttpStatus;
 pub use timer::Timer;
 pub use union::{
-    At, Contains, Declared, DecodeOutput, DecodeResponses, Errors, Left, Merge, ResponseExt,
-    ResponseSet, Responses, Right,
+    At, Contains, Declared, DecodeOutput, DecodeResponses, ErasedResponse, Errors, Left, Merge,
+    ResponseExt, ResponseSet, ResponseStorage, Responses, Right, SingleResponse, TupleResponse,
 };
 pub use validate::{ValidationError, ValidationErrorKind};
 pub use ws::{Socket, WebSocket};

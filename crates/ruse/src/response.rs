@@ -574,9 +574,16 @@ pub enum EncodeError {
     UpgradeRequired,
 }
 
+/// A handed-over response value, either inline in an `Option` behind a
+/// reference, or boxed by the erased union fallback.
+pub(crate) enum ResponseInput<'a> {
+    Inline(&'a mut dyn Any),
+    Boxed(Box<dyn Any + Send>),
+}
+
 /// The erased function that encodes a handed-over value.
 pub(crate) type ResponseEncoder =
-    fn(Box<dyn Any + Send>, &EncodeCx<'_>, bool) -> Result<Encoding, EncodeError>;
+    fn(ResponseInput<'_>, &EncodeCx<'_>, bool) -> Result<Encoding, EncodeError>;
 
 /// A response body: a value and its encoding.
 ///
@@ -670,14 +677,30 @@ pub(crate) fn content_type(cx: &EncodeCx<'_>, index: usize) -> Option<&'static s
 }
 
 #[inline]
+fn take_inline<T: 'static>(slot: &mut dyn Any) -> T {
+    slot.downcast_mut::<Option<T>>()
+        .unwrap_or_else(|| panic!("the inline response slot has the declared type"))
+        .take()
+        .unwrap_or_else(|| panic!("the inline response slot still holds a value"))
+}
+
+#[inline]
+fn take_boxed<T: 'static>(value: Box<dyn Any + Send>) -> T {
+    *value
+        .downcast::<T>()
+        .unwrap_or_else(|_| panic!("the value's type matches its declaration"))
+}
+
+#[inline]
 fn encode_plain<B: ResponseBody>(
-    value: Box<dyn Any + Send>,
+    value: ResponseInput<'_>,
     cx: &EncodeCx<'_>,
     with_body: bool,
 ) -> Result<Encoding, EncodeError> {
-    let value = *value
-        .downcast::<B::Value>()
-        .unwrap_or_else(|_| panic!("the value's type matches its declaration"));
+    let value = match value {
+        ResponseInput::Inline(slot) => take_inline::<B::Value>(slot),
+        ResponseInput::Boxed(value) => take_boxed::<B::Value>(value),
+    };
     if with_body {
         B::encode(value, cx)
     } else {
@@ -687,7 +710,7 @@ fn encode_plain<B: ResponseBody>(
 
 #[inline]
 fn encode_with_headers<B, H>(
-    value: Box<dyn Any + Send>,
+    value: ResponseInput<'_>,
     cx: &EncodeCx<'_>,
     with_body: bool,
 ) -> Result<Encoding, EncodeError>
@@ -695,9 +718,11 @@ where
     B: ResponseBody,
     H: Serialize + 'static,
 {
-    let WithHeaders(value, headers) = *value
-        .downcast::<WithHeaders<B::Value, H>>()
-        .unwrap_or_else(|_| panic!("the value's type matches its declaration"));
+    let value = match value {
+        ResponseInput::Inline(slot) => take_inline::<WithHeaders<B::Value, H>>(slot),
+        ResponseInput::Boxed(value) => take_boxed::<WithHeaders<B::Value, H>>(value),
+    };
+    let WithHeaders(value, headers) = value;
     let mut encoding = if with_body {
         B::encode(value, cx)?
     } else {
@@ -720,11 +745,16 @@ where
 /// never implement it by hand.
 #[doc(hidden)]
 pub trait Attach {
+    /// The value the handler hands over for this header declaration.
+    type Handed<B: ResponseBody>: Send + 'static;
+
     /// The runtime metadata of a response with this status and body.
     fn meta<B: ResponseBody>(status: StatusCode, body: BodyMeta) -> ResponseMeta;
 }
 
 impl Attach for NoHeaders {
+    type Handed<B: ResponseBody> = B::Value;
+
     fn meta<B: ResponseBody>(status: StatusCode, body: BodyMeta) -> ResponseMeta {
         ResponseMeta {
             status,
@@ -744,6 +774,8 @@ impl<H> Attach for H
 where
     H: Type + Serialize + Send + 'static,
 {
+    type Handed<B: ResponseBody> = WithHeaders<B::Value, H>;
+
     fn meta<B: ResponseBody>(status: StatusCode, body: BodyMeta) -> ResponseMeta {
         ResponseMeta {
             status,
@@ -770,6 +802,9 @@ where
     note = "`Out` and `Err` list declarations such as `response::Ok<{Self}>`, not body types"
 )]
 pub trait Declare: Copy + 'static {
+    /// The value the handler hands over for this declaration.
+    type Handed: Send + 'static;
+
     /// A declaration with no annotations.
     const EMPTY: Self;
 
@@ -783,6 +818,8 @@ where
     S: StatusFor<B::Value> + 'static,
     H: Attach + 'static,
 {
+    type Handed = <H as Attach>::Handed<B>;
+
     const EMPTY: Self = Self::new();
 
     fn meta(&self) -> ResponseMeta {

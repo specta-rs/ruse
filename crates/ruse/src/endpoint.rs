@@ -821,8 +821,8 @@ where
         G::WithErrors<Err>: Specifies<HErr>,
         HIn: InputType + 'static,
         HP: TakeValues,
-        HOut: 'static,
-        HErr: 'static,
+        HOut: ResponseSet + 'static,
+        HErr: ResponseSet + 'static,
         F: Fn(Request<HIn, HP>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
     {
@@ -910,8 +910,8 @@ where
         G::WithErrors<Err>: Specifies<HErr>,
         HIn: InputType + 'static,
         HP: TakeValues,
-        HOut: 'static,
-        HErr: 'static,
+        HOut: ResponseSet + 'static,
+        HErr: ResponseSet + 'static,
         F: Fn(Request<HIn, HP>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Reply<HOut, HErr>> + Send + 'static,
     {

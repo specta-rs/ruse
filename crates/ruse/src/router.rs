@@ -778,13 +778,14 @@ impl Router {
                     };
                     let mut parts = Some(parts);
                     if endpoint.layers().is_empty() {
-                        let response =
-                            endpoint.call_parts(&mut parts, params, body, decode_errors, true);
-                        let response = if endpoint.is_uninterruptible() && spawner.is_some() {
-                            detach(response.into_boxed(), spawner).await
-                        } else {
-                            response.await
-                        };
+                        if endpoint.is_uninterruptible() && spawner.is_some() {
+                            let response =
+                                endpoint.call_parts(&mut parts, params, body, decode_errors, true);
+                            return for_head(detach(response.into_boxed(), spawner).await, method);
+                        }
+                        let response = endpoint
+                            .call_parts_eager(&mut parts, params, body, decode_errors)
+                            .await;
                         return for_head(response, method);
                     }
                     // Only a layered request pays for the metadata copy.
@@ -1107,6 +1108,8 @@ impl<'a> PathSegments<'a> {
 /// "static beats parameter" specificity order.
 struct RouteTable {
     nodes: Vec<RouteNode>,
+    /// Endpoints with a fully static path, sorted by path for direct lookup.
+    static_paths: Vec<(Box<str>, RouteEntry)>,
     /// Parameter names for each endpoint, shared with matched requests.
     param_names: Vec<Option<Arc<[Box<str>]>>>,
     /// Whether an endpoint has typed middleware, which may rewrite the URI.
@@ -1303,10 +1306,18 @@ impl RouteTable {
     #[allow(clippy::cast_possible_truncation)]
     fn new(endpoints: &[ErasedEndpoint], decode_error: Option<DecodeErrorResponse>) -> Self {
         let mut nodes = vec![RouteNode::default()];
+        let mut static_paths: Vec<(Box<str>, RouteEntry)> = Vec::new();
         let mut param_names = Vec::with_capacity(endpoints.len());
         let mut has_middleware = Vec::with_capacity(endpoints.len());
         let mut decode_errors = Vec::with_capacity(endpoints.len());
         for (index, endpoint) in endpoints.iter().enumerate() {
+            let entry = RouteEntry {
+                endpoint: index,
+                method: endpoint.method(),
+            };
+            if !endpoint.path().contains(':') {
+                static_paths.push((Box::from(endpoint.path()), entry));
+            }
             has_middleware.push(endpoint.has_middleware());
             decode_errors.push(endpoint.local_decode_error().or(decode_error).map(Arc::new));
             let names = endpoint
@@ -1371,8 +1382,12 @@ impl RouteTable {
                 node.static_mask = mask;
             }
         }
+        static_paths.sort_unstable_by(|a, b| {
+            a.0.cmp(&b.0).then_with(|| a.1.endpoint.cmp(&b.1.endpoint))
+        });
         Self {
             nodes,
+            static_paths,
             param_names,
             has_middleware,
             decode_errors,
@@ -1384,8 +1399,49 @@ impl RouteTable {
         self.decode_errors[endpoint].clone()
     }
 
+    /// Matches a fully static path directly, if one exists for `method`.
+    #[inline(always)]
+    fn match_static(&self, method: Method, path: &str) -> Option<usize> {
+        let start = self
+            .static_paths
+            .partition_point(|(candidate, _)| candidate.as_ref() < path);
+        let entries = self.static_paths.get(start..)?;
+        if entries.first().is_none_or(|(candidate, _)| candidate.as_ref() != path) {
+            return None;
+        }
+        if method == Method::Head {
+            let mut implicit = None;
+            for (candidate, route) in entries {
+                if candidate.as_ref() != path {
+                    break;
+                }
+                match route.method {
+                    Method::Head => return Some(route.endpoint),
+                    Method::Get if implicit.is_none() => implicit = Some(route.endpoint),
+                    _ => {}
+                }
+            }
+            return implicit;
+        }
+        entries
+            .iter()
+            .take_while(|(candidate, _)| candidate.as_ref() == path)
+            .find(|(_, route)| route.method == method)
+            .map(|(_, route)| route.endpoint)
+    }
+
     #[inline(always)]
     fn match_route(&self, method: Option<Method>, path: &str) -> RouteOutcome {
+        if let Some(method) = method
+            && path.starts_with('/')
+            && !path[1..].contains('/')
+            && let Some(endpoint) = self.match_static(method, path)
+        {
+            return RouteOutcome::Matched {
+                endpoint,
+                params: PathParams::None,
+            };
+        }
         if method == Some(Method::Head) {
             let mut raw = None;
             let mut implicit = None;

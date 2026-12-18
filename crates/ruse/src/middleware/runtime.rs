@@ -512,7 +512,7 @@ impl<L: Layer> ErasedLayer for LayerAdapter<L> {
             };
             match self.layer.call(LayerRequest::new(request), next).await {
                 Ok(response) => response,
-                Err(errors) => encode_selected(
+                Err(errors) => encode_selected::<<L::Middleware as Middleware>::Errors>(
                     &self.errors,
                     errors.into_parts(),
                     negotiation.as_deref(),
@@ -634,7 +634,7 @@ pub(crate) struct Rest {
 
 impl Rest {
     /// Runs the next layer, or the handler after the last one.
-    pub(crate) fn run(self, request: Incoming, cx: Context) -> ResponseFuture {
+    pub(crate) fn run(self, request: Incoming, cx: Context) -> ResponseFuture<'static> {
         match self.layers.get(self.index).cloned() {
             Some(layer) => ResponseFuture::from_boxed(layer.call(
                 request,
