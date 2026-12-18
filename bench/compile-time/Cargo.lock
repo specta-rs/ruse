@@ -249,19 +249,15 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "http",
  "http-body",
  "multer",
- "ruse-inline",
  "serde",
  "serde_json",
  "specta",
  "specta-serde",
 ]
-
-[[package]]
-name = "ruse-inline"
-version = "0.2.6"
 
 [[package]]
 name = "ruse-openapi"
