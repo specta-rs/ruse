@@ -276,7 +276,7 @@ impl TestResponse {
     /// The panic message names the request, the actual status and the
     /// response body. Returns the response for chaining, such as
     /// `.assert_status(StatusCode::OK).json::<User>()`.
-    #[must_use]
+    #[allow(clippy::return_self_not_must_use)]
     #[track_caller]
     pub fn assert_status(self, status: StatusCode) -> Self {
         assert_eq!(
