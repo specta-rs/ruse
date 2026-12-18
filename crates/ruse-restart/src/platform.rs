@@ -159,8 +159,12 @@ mod imp {
         stream: &mut StdControlStream,
         listener: &TcpListener,
         _peer_pid: u32,
+        handoff_delay: Duration,
     ) -> io::Result<()> {
-        let bytes = encode_message(&OldMessage::Listener { info: None })?;
+        let bytes = encode_message(&OldMessage::Listener {
+            info: None,
+            handoff_delay_ms: handoff_delay.as_millis().min(u128::from(u64::MAX)) as u64,
+        })?;
         let fds = [listener.as_fd()];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut control = SendAncillaryBuffer::new(&mut space);
@@ -205,7 +209,9 @@ mod imp {
         Ok(())
     }
 
-    pub(crate) fn recv_listener(stream: &mut StdControlStream) -> io::Result<TcpListener> {
+    pub(crate) fn recv_listener(
+        stream: &mut StdControlStream,
+    ) -> io::Result<(TcpListener, Duration)> {
         let mut data = Vec::new();
         let mut received = None;
         loop {
@@ -255,8 +261,11 @@ mod imp {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing newline"))?;
         let message: OldMessage = serde_json::from_slice(&data[..newline])
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        match message {
-            OldMessage::Listener { info: None } => {}
+        let handoff_delay = match message {
+            OldMessage::Listener {
+                info: None,
+                handoff_delay_ms,
+            } => Duration::from_millis(handoff_delay_ms),
             OldMessage::Rejected { reason } => {
                 return Err(io::Error::new(io::ErrorKind::ConnectionRefused, reason));
             }
@@ -266,14 +275,14 @@ mod imp {
                     "expected a listener handoff message",
                 ));
             }
-        }
+        };
         let fd = received.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 "listener handoff did not include a descriptor",
             )
         })?;
-        Ok(TcpListener::from(fd))
+        Ok((TcpListener::from(fd), handoff_delay))
     }
 
     pub(crate) fn validate_endpoint(endpoint: &ControlEndpoint, state_dir: &Path) -> bool {
@@ -673,21 +682,31 @@ mod imp {
         stream: &mut StdControlStream,
         listener: &TcpListener,
         peer_pid: u32,
+        handoff_delay: Duration,
     ) -> io::Result<()> {
         let info = duplicate_socket(listener, peer_pid)?;
         write_message_blocking(
             stream,
             &OldMessage::Listener {
                 info: Some(hex_encode(&info)),
+                handoff_delay_ms: handoff_delay.as_millis().min(u128::from(u64::MAX)) as u64,
             },
         )
     }
 
-    pub(crate) fn recv_listener(stream: &mut StdControlStream) -> io::Result<TcpListener> {
+    pub(crate) fn recv_listener(
+        stream: &mut StdControlStream,
+    ) -> io::Result<(TcpListener, Duration)> {
         match read_message_blocking::<_, OldMessage>(stream)? {
-            Some(OldMessage::Listener { info: Some(info) }) => {
+            Some(OldMessage::Listener {
+                info: Some(info),
+                handoff_delay_ms,
+            }) => {
                 let bytes = hex_decode(&info)?;
-                adopt_socket(&bytes)
+                Ok((
+                    adopt_socket(&bytes)?,
+                    Duration::from_millis(handoff_delay_ms),
+                ))
             }
             Some(OldMessage::Rejected { reason }) => {
                 Err(io::Error::new(io::ErrorKind::ConnectionRefused, reason))

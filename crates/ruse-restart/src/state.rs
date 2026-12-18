@@ -452,7 +452,7 @@ mod tests {
     fn state(dir: &Path, token_byte: u8, epoch: u64, accepted: bool) -> StateFile {
         let token = char::from(token_byte).to_string().repeat(64);
         StateFile {
-            protocol: 3,
+            protocol: 4,
             public: "127.0.0.1:3000".parse().unwrap(),
             control: ControlEndpoint::Unix {
                 path: dir.join(format!("s-{}.sock", &token[..16])),

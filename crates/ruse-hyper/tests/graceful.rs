@@ -1232,3 +1232,80 @@ async fn handler_return_with_retained_split_half_sends_close_frame() {
     server.abort();
     let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
 }
+
+#[tokio::test]
+async fn sleeping_handler_echoes_peer_close_and_closes_tcp() {
+    let idle = WsApi::get("idle-close", "/idle-close").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|socket| async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(socket);
+        })))
+    });
+    let router = Router::new().with(idle);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+    let request = format!("ws://{address}/idle-close")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::text(r#"{"text":"ignored"}"#))
+        .await
+        .unwrap();
+    socket.send(Message::Close(None)).await.unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("close reply")
+        .expect("server should echo close")
+        .expect("valid frame");
+    assert!(
+        matches!(reply, Message::Close(_)),
+        "expected echoed close frame, got {reply:?}"
+    );
+    let ended = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("server should close TCP after the close handshake");
+    assert!(
+        matches!(ended, None | Some(Err(_))),
+        "expected connection end, got {ended:?}"
+    );
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}
+
+#[tokio::test]
+async fn push_only_handler_answers_repeated_pings_behind_unread_data() {
+    let idle = WsApi::get("idle-ping", "/idle-ping").handle(|_| async {
+        Ok(Responses::new(Ws::on_upgrade(|socket| async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(socket);
+        })))
+    });
+    let router = Router::new().with(idle);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+    let request = format!("ws://{address}/idle-ping")
+        .into_client_request()
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::text(r#"{"text":"unread"}"#))
+        .await
+        .unwrap();
+    socket.send(Message::Ping(vec![1].into())).await.unwrap();
+    socket.send(Message::Ping(vec![2].into())).await.unwrap();
+    let mut pongs = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while pongs < 2 && tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(Message::Pong(_)))) =
+            tokio::time::timeout_at(deadline, socket.next()).await
+        {
+            pongs += 1;
+        }
+    }
+    assert_eq!(pongs, 2, "expected pong replies to repeated pings");
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+}

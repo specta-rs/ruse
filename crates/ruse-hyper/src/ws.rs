@@ -189,10 +189,12 @@ enum Outgoing {
     Flush(oneshot::Sender<Result<(), SocketError>>),
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn write_loop(
     mut writer: SocketWriter,
     mut outgoing: CommandReceiver<Outgoing>,
     mut flush_signal: watch::Receiver<u64>,
+    peer_close: watch::Receiver<bool>,
     close: Option<watch::Receiver<bool>>,
     cancel: watch::Receiver<bool>,
     cancel_tx: watch::Sender<bool>,
@@ -200,12 +202,18 @@ async fn write_loop(
 ) {
     let mut close_future = Box::pin(wait_flag(close));
     let mut cancel_future = Box::pin(wait_flag(Some(cancel)));
+    let mut peer_close_future = Box::pin(wait_flag(Some(peer_close)));
     let mut handler_closed = false;
     'outer: loop {
         tokio::select! {
             biased;
             () = &mut close_future => break,
             () = &mut cancel_future => break,
+            () = &mut peer_close_future => {
+                let _ = tokio::time::timeout(WRITE_TIMEOUT, writer.flush()).await;
+                let _ = cancel_tx.send_replace(true);
+                return;
+            }
             changed = flush_signal.changed() => {
                 if changed.is_ok() {
                     let result = tokio::time::timeout(WRITE_TIMEOUT, writer.flush()).await;
@@ -313,44 +321,65 @@ async fn read_loop(
     mut reader: SocketReader,
     incoming: mpsc::Sender<Result<Message, SocketError>>,
     flush_tx: watch::Sender<u64>,
+    peer_close_tx: watch::Sender<bool>,
     close: Option<watch::Receiver<bool>>,
     cancel: watch::Receiver<bool>,
     cancel_tx: watch::Sender<bool>,
 ) {
     let mut close_future = Box::pin(wait_flag(close));
     let mut cancel_future = Box::pin(wait_flag(Some(cancel)));
-    let mut permit: Option<mpsc::OwnedPermit<Result<Message, SocketError>>> = None;
+    let mut pending_data: Option<Message> = None;
     loop {
         tokio::select! {
             biased;
             () = &mut close_future => break,
             () = &mut cancel_future => break,
-            result = incoming.clone().reserve_owned(), if permit.is_none() => match result {
-                Ok(owned) => permit = Some(owned),
+            result = incoming.clone().reserve_owned(), if pending_data.is_some() => match result {
+                Ok(owned) => {
+                    if let Some(message) = pending_data.take() {
+                        owned.send(Ok(message));
+                    }
+                }
                 Err(_) => break,
             },
-            message = reader.next(), if permit.is_some() => match message {
+            message = reader.next(), if pending_data.is_none() => match message {
                 Some(Ok(message)) => {
-                    if matches!(
-                        message,
-                        tungstenite::Message::Ping(_)
-                            | tungstenite::Message::Pong(_)
-                            | tungstenite::Message::Close(_)
-                    ) {
-                        flush_tx.send_modify(|generation| {
-                            *generation = generation.wrapping_add(1);
-                        });
-                    }
-                    if let Some(message) = into_ruse(message)
-                        && let Some(permit) = permit.take()
-                    {
-                        permit.send(Ok(message));
+                    match message {
+                        tungstenite::Message::Ping(_) | tungstenite::Message::Pong(_) => {
+                            flush_tx.send_modify(|generation| {
+                                *generation = generation.wrapping_add(1);
+                            });
+                            if let Some(message) = into_ruse(message) {
+                                let _ = incoming.try_send(Ok(message));
+                            }
+                        }
+                        tungstenite::Message::Close(_) => {
+                            flush_tx.send_modify(|generation| {
+                                *generation = generation.wrapping_add(1);
+                            });
+                            let _ = peer_close_tx.send_replace(true);
+                            if let Some(message) = into_ruse(message) {
+                                let _ = incoming.try_send(Ok(message));
+                            }
+                            break;
+                        }
+                        message => {
+                            if let Some(message) = into_ruse(message) {
+                                match incoming.try_send(Ok(message)) {
+                                    Ok(()) => {}
+                                    Err(mpsc::error::TrySendError::Full(message)) => {
+                                        if let Ok(message) = message {
+                                            pending_data = Some(message);
+                                        }
+                                    }
+                                    Err(mpsc::error::TrySendError::Closed(_)) => break,
+                                }
+                            }
+                        }
                     }
                 }
                 Some(Err(failure)) => {
-                    if let Some(permit) = permit.take() {
-                        permit.send(Err(error(failure)));
-                    }
+                    let _ = incoming.try_send(Err(error(failure)));
                     break;
                 }
                 None => break,
@@ -380,11 +409,13 @@ impl Transport {
         let (incoming_tx, incoming_rx) = mpsc::channel(INCOMING_BUFFER);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (flush_tx, flush_rx) = watch::channel(0u64);
+        let (peer_close_tx, peer_close_rx) = watch::channel(false);
         let (writer, reader) = socket.split();
         let writer_task = tokio::spawn(write_loop(
             writer,
             outgoing_rx,
             flush_rx,
+            peer_close_rx,
             close.clone(),
             cancel_rx.clone(),
             cancel_tx.clone(),
@@ -394,6 +425,7 @@ impl Transport {
             reader,
             incoming_tx,
             flush_tx,
+            peer_close_tx,
             close,
             cancel_rx,
             cancel_tx.clone(),

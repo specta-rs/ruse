@@ -965,3 +965,29 @@ async fn malformed_or_insecure_discovery_file_returns_state_error() {
         );
     }
 }
+
+#[tokio::test]
+async fn replacement_waits_for_the_old_processes_handoff_delay() {
+    let dir = TestDir::new();
+    let address = free_address();
+    let old_config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(700))
+        .drain_timeout(Duration::from_secs(2));
+    let mut old_worker = tokio::spawn(serve_with(address, version_router("old-delay"), old_config));
+    wait_version(address, "old-delay").await;
+
+    let new_config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::ZERO)
+        .drain_timeout(Duration::from_secs(2));
+    let new_worker = tokio::spawn(serve_with(address, version_router("new-fast"), new_config));
+    wait_version(address, "new-fast").await;
+    timeout(Duration::from_secs(5), &mut old_worker)
+        .await
+        .expect("old process exits after its configured delay")
+        .unwrap()
+        .unwrap();
+    new_worker.abort();
+    let _ = new_worker.await;
+}
