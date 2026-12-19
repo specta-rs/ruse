@@ -15,6 +15,10 @@ struct Payload {
     value: String,
 }
 
+impl HttpStatus for Payload {
+    const STATUS: StatusCode = StatusCode::OK;
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, Type)]
 struct Problem {
     detail: String,
@@ -53,6 +57,9 @@ const NO_CONTENT: NoContentApi = Endpoint::get("taggedNoContent", "/no-content")
 
 type HeadApi = Endpoint<Input, response::Tagged<Code<200>, ()>>;
 const HEAD: HeadApi = Endpoint::head("taggedHead", "/head");
+
+type OfApi = Endpoint<Input, response::Tagged<ruse::status::Of, Payload>>;
+const GET_OF: OfApi = Endpoint::get("taggedOf", "/of");
 
 type Redirects = (
     response::Tagged<Code<302>, (), response::Location>,
@@ -269,6 +276,28 @@ async fn tagged_bodies_keep_their_codec() {
         .take_tagged::<Code<200>, Body, _>()
         .unwrap();
     assert_eq!(body.collect().await.unwrap(), "stream");
+}
+
+#[tokio::test]
+async fn tagged_status_of_uses_the_body_status() {
+    let router = Router::new().with(GET_OF.handle(|_req| async {
+        Ok(Responses::new(WithStatus::<ruse::status::Of, _>::new(
+            Payload { value: "of".into() },
+        )))
+    }));
+    let client = ruse::test::client(router);
+
+    let raw = GET_OF.call_raw(&client, Args::default()).await.unwrap();
+    assert_eq!(raw.status(), 200);
+    assert_eq!(
+        GET_OF
+            .call(&client, Args::default())
+            .await
+            .unwrap()
+            .take_tagged::<ruse::status::Of, Payload, _>()
+            .unwrap(),
+        Payload { value: "of".into() }
+    );
 }
 
 #[tokio::test]

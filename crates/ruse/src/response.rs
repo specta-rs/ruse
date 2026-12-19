@@ -166,10 +166,10 @@ use crate::{
 ///
 /// Router validation, not the compiler, rejects two declarations with the same
 /// status ([`DuplicateStatus`](crate::ValidationErrorKind::DuplicateStatus))
-/// or the same body type
+/// or the same handed-over type
 /// ([`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody)). To use the
-/// same body at several statuses, declare [`Tagged`] declarations instead;
-/// their values are [`WithStatus`].
+/// same body value type at several statuses, declare [`Tagged`] declarations
+/// instead; their values are [`WithStatus`].
 pub struct Response<S, B = (), H = NoHeaders> {
     annotations: Annotations,
     headers: StaticHeaders,
@@ -498,12 +498,15 @@ impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
 
 /// A body tagged with its response status type.
 ///
-/// A response set can't declare the same body type at two statuses, because
-/// [`Responses::new`](crate::Responses::new) and [`Errors::new`](crate::Errors::new)
-/// pick the declaration by the value's type. `WithStatus<S, B>` keeps the
-/// body `B` on the wire and in the schema, but gives each declared status a
-/// distinct Rust type. Use the [`response::Tagged`](Tagged) alias to declare
-/// it, build it with [`WithStatus::new`](Self::new) and
+/// A response set matches values by their handed-over type: a body's value
+/// type, or `WithHeaders<`value`, H>` with typed headers. Without a tag,
+/// two declarations with the same handed-over type make
+/// [`Responses::new`](crate::Responses::new) ambiguous and fail validation
+/// with [`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody).
+/// `WithStatus<S, B>` wraps that handed-over type, keeping `B` on the
+/// wire and in the schema while giving each declared status a distinct Rust
+/// type. Use the [`response::Tagged`](Tagged) alias to declare it, build it
+/// with [`WithStatus::new`](Self::new) and
 /// [`Responses::new`](crate::Responses::new) or
 /// [`Errors::new`](crate::Errors::new), and read it back with
 /// `take_tagged` (for declarations without typed headers) or by taking
@@ -511,13 +514,15 @@ impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
 ///
 /// The handler and client value wraps `B`'s value type: for a plain JSON
 /// type `T` or [`Json<T>`](crate::Json) it is `WithStatus<S, T>`; for
-/// [`Text`](crate::Text) it is `WithStatus<S, String>`; for
-/// [`Body`] it is `WithStatus<S, Body>`. With typed headers the value is
-/// `WithHeaders<WithStatus<S, B's value>, H>`. The wrapper delegates
-/// encoding, decoding and metadata to `B`, so the wire body and schema are
-/// identical to `B`'s, and [`BodyMeta::value_type`](crate::BodyMeta::value_type)
-/// reports the underlying value type. The status type `S` is not encoded in
-/// the body; it must match the enclosing declaration's status, which
+/// the default [`Text`](crate::Text) (`Text<String>`) it is
+/// `WithStatus<S, String>`, and `Text<T>` wraps `T`; for
+/// [`Body`] it is `WithStatus<S, Body>`. With typed headers wrap that
+/// value using [`WithHeaders`]: `WithHeaders<WithStatus<S, B::Value>, H>`.
+/// The wrapper delegates encoding, decoding and metadata to `B`, so the
+/// wire body and schema are identical to `B`'s, and
+/// [`BodyMeta::value_type`](crate::BodyMeta::value_type) reports the underlying
+/// value type. The status type `S` is not encoded in the body; it must match
+/// the enclosing declaration's status, which
 /// [`response::Tagged`](Tagged) enforces.
 ///
 /// # Examples
@@ -632,6 +637,10 @@ impl<S, B: Default> Default for WithStatus<S, B> {
     fn default() -> Self {
         Self::new(B::default())
     }
+}
+
+impl<S, B: crate::HttpStatus> crate::HttpStatus for WithStatus<S, B> {
+    const STATUS: StatusCode = B::STATUS;
 }
 
 /// Builds the value a [`no_content`](Response::no_content) declaration takes
@@ -1085,8 +1094,8 @@ pub type Of<B, H = NoHeaders> = Response<status::Of, B, H>;
 ///
 /// This lets the same body type `B` be declared at more than one status in
 /// an endpoint's response set: `Tagged<Code<400>, Problem>` and
-/// `Tagged<Code<409>, Problem>` have distinct handler and client types while
-/// both encode and document as `Problem`.
+/// `Tagged<Code<409>, Problem>` hand over distinct value types while both
+/// encode and document as `Problem`.
 ///
 /// `B` is the normal body type position, such as a plain JSON type,
 /// [`Json<T>`](crate::Json), [`Text`](crate::Text), [`Bytes`](crate::Bytes)

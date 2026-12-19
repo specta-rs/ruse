@@ -25,6 +25,7 @@ ruse = "0.2"
 ruse-hyper = "0.2"                                                  # Tokio + hyper server
 ruse-openapi = { version = "0.2", features = ["scalar-bundled"] }   # OpenAPI + /docs UI
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"                                                    # for Json<serde_json::Value> / parse_value
 specta = { version = "2.0.0-rc.29", features = ["derive"] }         # same version ruse uses
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
@@ -141,8 +142,10 @@ so tests can build the same router.
 - **Out / Err** — one response alone, a tuple of several, or `()`. Each is
   `Response<Status, Body, Headers = NoHeaders>`, usually via aliases: `response::Ok<T>`, `Created`, `Accepted`, `NoContent`,
   `BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`,
-  `UnprocessableEntity`, `InternalServerError`, `SwitchingProtocols`, redirect
-  aliases (`Redirect`, `Found`, `SeeOther`, ...), or
+  `UnprocessableEntity`, `InternalServerError`, `SwitchingProtocols`, status
+  aliases such as `Found`, `SeeOther`, `MovedPermanently`, `TooManyRequests`,
+  ... (only `response::Redirect` includes `Location` by default; use e.g.
+  `Found<(), response::Location>`), or
   `Response<status::Code<N>, T>`. `response::Of<T>` takes the status from
   `impl HttpStatus for T`. Ready-made error bodies: `ruse::errors::{NotFound,
   Unauthorized, Conflict, ...}` (use `response::Of<errors::NotFound>`).
@@ -155,18 +158,23 @@ so tests can build the same router.
   `NoHeaders`) lets the same body type appear at several statuses. Build the
   value with `WithStatus::new` and `Responses::new`/`Errors::new`; with typed
   headers wrap it as `WithHeaders(WithStatus::new(body), headers)`. Read it
-  with `take_tagged`, or `take::<WithHeaders<WithStatus<S, B>, H>, _>()` when
-  headers are declared.
+  with `take_tagged`, or
+  `take::<WithHeaders<WithStatus<S, B's value>, H>, _>()` when headers are
+  declared. In both, `B` is the body value type: `T` for `Json<T>`, `String`
+  for the default `Text`, `bytes::Bytes` for `Bytes`, `Body` for `Body`.
   Redirects use `response::Location` with `response::Redirect` / `Found<(), Location>`;
   `Responses::redirect(url)` and `Errors::redirect(url)` work on single redirect
   declarations.
 - **G** — `()`, a `GroupDef` type, or `With<G, (Mw1, Mw2)>` for
   endpoint-level middleware.
 
-Each untagged body Rust type may appear only once across `Out` and `Err`,
+Each handed-over value type may appear only once across `Out` and `Err`,
 and each status only once — `Responses::new(value)` picks the declaration by
-type. Use `response::Tagged<Status, Body>` when the same body type is needed
-at several statuses.
+type. The handed-over type is the body's value type (`T` for `Json<T>`) or
+`WithHeaders<value, H>` with typed headers. Different body types can still
+hand over the same value (e.g. `Ok<Json<User>>` and `Created<User>`);
+use `response::Tagged<Status, Body>` to distinguish statuses with the same
+body.
 
 Builder methods (all `const fn`, metadata only): `.annotate(..)`,
 `.payload(Payload::new().max_size(..))`, `.responses(..)` / `.errors(..)`
@@ -245,7 +253,7 @@ routes/statuses, payload on GET) are checked at run time, not compile time.
 |---|---|---|
 | `type annotations needed` / `cannot infer type of the type parameter In` on `Endpoint::get(..).handle(..)` | Endpoint types are never inferred | Write the type on the const or use `Endpoint::<In, Out>::get(..)` |
 | `` `X` is not a declared response or error of this endpoint `` | Returned a type not in `Out`/`Err`, or forgot `WithHeaders` | Add the declaration, return the right type, or wrap: `WithHeaders(body, headers)` |
-| `multiple impls satisfying ... Contains<User, _>` | Same body type declared twice | Use `response::Tagged<Status, Body>` or distinct body types per declaration |
+| `multiple impls satisfying ... Contains<User, _>` | Same handed-over value type declared twice | Use `response::Tagged<Status, Body>` or change one declaration's handed-over value type (e.g. a newtype) |
 | `` `Of` doesn't give a status to a `T` response `` | `response::Of<T>` without `HttpStatus` | `impl HttpStatus for T` or use `response::NotFound<T>` etc. |
 | `expected ErasedEndpoint, found Handled<G>` | Grouped endpoint passed to `Router::with` | `Group::<G>::new().with(..)` then `Router::group(..)` |
 | `the middleware ... still need layers` | A declared middleware has no implementation | `.middleware(layer)` / `.state(value)` on the group/API declaring it |

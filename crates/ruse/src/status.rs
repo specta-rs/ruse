@@ -116,13 +116,26 @@ impl<const N: u16> Status for Code<N> {
     };
 }
 
-/// A status code that redirects to another URL.
+mod redirect_sealed {
+    pub trait Sealed {}
+    impl Sealed for super::Code<301> {}
+    impl Sealed for super::Code<302> {}
+    impl Sealed for super::Code<303> {}
+    impl Sealed for super::Code<307> {}
+    impl Sealed for super::Code<308> {}
+}
+
+/// A standard HTTP status code that redirects to another URL.
 ///
 /// Implemented for `301`, `302`, `303`, `307` and `308`. The redirect
 /// helpers, [`Responses::redirect`](crate::Responses::redirect) and
 /// [`Errors::redirect`](crate::Errors::redirect), require it, so they are
-/// only available when the endpoint declares a redirect status. Implement it
-/// on your own [`Status`] type if its `CODE` is one of those statuses.
+/// only available for those statuses. The trait is sealed: a custom
+/// [`Status`] type with a redirect code can still declare a
+/// [`response::Redirect`](crate::response::Redirect) and return it with
+/// [`Responses::new`](crate::Responses::new) or
+/// [`Errors::new`](crate::Errors::new), but it can't use the redirect
+/// helpers.
 ///
 /// ```
 /// use ruse::status::{Code, RedirectStatus};
@@ -130,7 +143,20 @@ impl<const N: u16> Status for Code<N> {
 /// fn assert_redirect<S: RedirectStatus>() {}
 /// assert_redirect::<Code<303>>();
 /// ```
-pub trait RedirectStatus: Status {}
+///
+/// The seal rejects a custom non-redirect status:
+///
+/// ```compile_fail
+/// use ruse::StatusCode;
+/// use ruse::status::{RedirectStatus, Status};
+///
+/// struct OkStatus;
+/// impl Status for OkStatus {
+///     const CODE: StatusCode = StatusCode::OK;
+/// }
+/// impl RedirectStatus for OkStatus {}
+/// ```
+pub trait RedirectStatus: Status + redirect_sealed::Sealed {}
 
 impl RedirectStatus for Code<301> {}
 impl RedirectStatus for Code<302> {}

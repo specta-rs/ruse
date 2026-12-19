@@ -2,8 +2,8 @@
 
 use http::StatusCode;
 use ruse::{
-    Endpoint, Errors, Input, Json, ReplyOf, RequestOf, Responses, Router, client::ClientError,
-    response,
+    Endpoint, Errors, Input, Json, ReplyOf, RequestOf, Responses, Router, WithHeaders,
+    client::ClientError, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -165,6 +165,42 @@ async fn the_response_limit_applies_over_a_real_server() {
         .await
         .unwrap();
     assert_eq!(raw.status(), StatusCode::OK);
+
+    server.abort();
+}
+
+type RedirectApi = Endpoint<Input, response::Redirect>;
+const REDIRECT: RedirectApi = Endpoint::get("redirect", "/redirect");
+
+async fn redirect(_req: RequestOf<RedirectApi>) -> ReplyOf<RedirectApi> {
+    Ok(Responses::redirect("/next"))
+}
+
+#[tokio::test]
+async fn declared_redirects_are_not_followed() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new().with(REDIRECT.handle(redirect));
+    let table = ruse_client::Routes::of(&router);
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+
+    let client = ruse_client::client(format!("http://{address}")).routes(table);
+
+    let response = REDIRECT
+        .call(&client, ruse_client::Args::default())
+        .await
+        .unwrap();
+    let WithHeaders((), location) = response
+        .take::<WithHeaders<(), response::Location>, _>()
+        .unwrap();
+    assert_eq!(location.location, "/next");
+
+    let raw = REDIRECT
+        .call_raw(&client, ruse_client::Args::default())
+        .await
+        .unwrap();
+    assert_eq!(raw.status(), StatusCode::SEE_OTHER);
+    assert_eq!(raw.headers()["location"], "/next");
 
     server.abort();
 }

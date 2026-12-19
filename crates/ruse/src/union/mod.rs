@@ -70,13 +70,15 @@ use crate::{
 /// let _ = Responses::<response::Ok<User>>::new(Other);
 /// ```
 ///
-/// A body type declared twice, such as `(response::Ok<User>,
+/// The same handed-over type declared twice, such as `(response::Ok<User>,
 /// response::Created<User>)`, makes the value ambiguous: "type annotations
-/// needed … cannot infer type of the type parameter `I`". The status can't
-/// be told apart from the value, so wrap it with
-/// [`response::Tagged`](crate::response::Tagged): `Tagged<Code<200>, User>` and
-/// `Tagged<Code<201>, User>` stay distinct. Without the tag, router
-/// validation also rejects the duplicate as
+/// needed … cannot infer type of the type parameter `I`". A declaration's
+/// handed-over type is the body's value type (or `WithHeaders<value, H>`
+/// with typed headers); different body declarations such as `Ok<Json<User>>`
+/// and `Created<User>` still hand over the same `User`. Use
+/// [`response::Tagged`](crate::response::Tagged) to distinguish statuses:
+/// `Tagged<Code<200>, User>` and `Tagged<Code<201>, User>` hand over
+/// distinct types. Without a tag, router validation rejects the duplicate as
 /// [`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody):
 ///
 /// ```compile_fail,E0283
@@ -988,9 +990,12 @@ impl<L: ResponseSet> Responses<L> {
     ///
     /// This is [`take`](Self::take) for a
     /// [`response::Tagged`](crate::response::Tagged) declaration without typed
-    /// headers, dropping the status tag from the returned value. For a tagged
-    /// declaration with headers, take
-    /// `WithHeaders<WithStatus<S, B>, H>` with [`take`](Self::take) instead.
+    /// headers, dropping the status tag from the returned value. `B` is the
+    /// body's value type: `T` for `Json<T>`, `String` for the default
+    /// `Text`, [`bytes::Bytes`](crate::bytes::Bytes) for `Bytes`, and
+    /// [`Body`](crate::Body) for `Body`. For a tagged declaration with
+    /// headers, take `WithHeaders<WithStatus<S, B>, H>` with
+    /// [`take`](Self::take) instead.
     #[inline]
     pub fn take_tagged<S, B, I>(self) -> Result<B, Self>
     where
@@ -1298,9 +1303,12 @@ impl<L: ResponseSet> Errors<L> {
     ///
     /// This is [`take`](Self::take) for a
     /// [`response::Tagged`](crate::response::Tagged) declaration without typed
-    /// headers, dropping the status tag from the returned value. For a tagged
-    /// declaration with headers, take
-    /// `WithHeaders<WithStatus<S, B>, H>` with [`take`](Self::take) instead.
+    /// headers, dropping the status tag from the returned value. `B` is the
+    /// body's value type: `T` for `Json<T>`, `String` for the default
+    /// `Text`, [`bytes::Bytes`](crate::bytes::Bytes) for `Bytes`, and
+    /// [`Body`](crate::Body) for `Body`. For a tagged declaration with
+    /// headers, take `WithHeaders<WithStatus<S, B>, H>` with
+    /// [`take`](Self::take) instead.
     #[inline]
     pub fn take_tagged<S, B, I>(self) -> Result<B, Self>
     where
