@@ -30,6 +30,7 @@ const STARTUP_RETRY_TIMEOUT: Duration = Duration::from_secs(15);
 const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_CONTROL_CONNECTIONS: usize = 4;
+const STALE_HANDOFF: &str = "the handoff is stale";
 
 type Resolver = Box<dyn FnOnce() -> io::Result<Vec<SocketAddr>> + Send>;
 
@@ -814,6 +815,10 @@ fn take_over(
     let (listener, old_handoff_delay) = match exchange {
         Ok(exchange) => exchange,
         Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+            if error.to_string() == STALE_HANDOFF {
+                drop(control_listener);
+                return Ok(Takeover::Retry);
+            }
             return Err(RestartError::Protocol(error.to_string()));
         }
         Err(_) => {
@@ -1016,46 +1021,61 @@ fn ownership_monitor(shared: &ControlShared) {
             thread::sleep(Duration::from_millis(100));
             continue;
         };
-        let Ok(handoff) = shared.handoff.try_lock() else {
-            thread::sleep(Duration::from_millis(100));
-            continue;
-        };
-        if *handoff != HandoffState::Idle
-            || *shared
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                != expected
-        {
-            drop(handoff);
-            thread::sleep(Duration::from_millis(100));
-            continue;
-        }
-        match current {
-            Some(current) if current.token == expected.token => {
-                if current.epoch != expected.epoch {
-                    *shared
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = current;
-                }
-            }
-            Some(_) => {
+        let heal = {
+            let Ok(handoff) = shared.handoff.try_lock() else {
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            if *handoff != HandoffState::Idle
+                || *shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    != expected
+            {
                 drop(handoff);
-                let _ = shared.shutdown.send_replace(true);
-                return;
+                thread::sleep(Duration::from_millis(100));
+                continue;
             }
-            None => {
-                if let Ok(Some(restored)) = state::restore_old(&shared.state_path, None, &expected)
-                {
-                    *shared
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
+            match current {
+                Some(current) if current.token == expected.token => {
+                    if current.epoch != expected.epoch {
+                        *shared
+                            .state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = current;
+                    }
+                    false
                 }
+                Some(_) => {
+                    drop(handoff);
+                    let _ = shared.shutdown.send_replace(true);
+                    return;
+                }
+                None => true,
+            }
+        };
+        if heal && let Ok(Some(restored)) = state::restore_old(&shared.state_path, None, &expected)
+        {
+            let can_update = match shared.handoff.try_lock() {
+                Ok(handoff) => {
+                    *handoff == HandoffState::Idle
+                        && *shared
+                            .state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            == expected
+                        && !*shared.shutdown.borrow()
+                }
+                Err(_) => false,
+            };
+            if can_update {
+                *shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
             }
         }
-        drop(handoff);
         thread::sleep(Duration::from_millis(100));
     }
 }
@@ -1123,6 +1143,12 @@ fn control_accept_loop(shared: &Arc<ControlShared>) {
             Err(_) => thread::sleep(Duration::from_millis(100)),
         }
     }
+    let listener = shared
+        .control_listener
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    drop(listener);
     shared.workers.shutdown_streams();
 }
 
@@ -1204,13 +1230,19 @@ fn handle_control(shared: &Arc<ControlShared>, mut stream: ControlStream) {
                 pid,
                 new_token,
             } => {
-                let mut state = match shared.handoff.try_lock() {
-                    Ok(guard) => guard,
-                    Err(TryLockError::WouldBlock) => {
-                        reject_handoff(&mut stream, "another handoff is already in progress");
-                        return;
+                let retry_deadline = Instant::now() + Duration::from_millis(100);
+                let mut state = loop {
+                    match shared.handoff.try_lock() {
+                        Ok(guard) => break guard,
+                        Err(TryLockError::WouldBlock) if Instant::now() < retry_deadline => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(TryLockError::WouldBlock) => {
+                            reject_handoff(&mut stream, "another handoff is already in progress");
+                            return;
+                        }
+                        Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
                     }
-                    Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
                 };
                 if *state != HandoffState::Idle {
                     reject_handoff(&mut stream, "another handoff is already in progress");
@@ -1229,7 +1261,7 @@ fn handle_control(shared: &Arc<ControlShared>, mut stream: ControlStream) {
                     || !valid_token(&new_token)
                     || new_token == current.token
                 {
-                    reject_handoff(&mut stream, "the handoff is stale");
+                    reject_handoff(&mut stream, STALE_HANDOFF);
                     return;
                 }
                 if *shared.shutdown.borrow() {
