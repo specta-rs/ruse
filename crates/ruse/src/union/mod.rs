@@ -94,7 +94,7 @@ use crate::{
 #[diagnostic::on_unimplemented(
     message = "`{T}` is not a declared response or error of this endpoint",
     label = "not declared",
-    note = "a response declared with headers takes `WithHeaders(body, headers)`"
+    note = "a response declared with headers takes `WithHeaders(body, headers)`; a Tagged body takes `WithStatus::<Status, _>::new(body)`"
 )]
 pub trait Contains<T, I> {
     #[doc(hidden)]
@@ -834,6 +834,9 @@ impl<L: ResponseSet> Responses<L> {
     /// declared, or is declared twice, fails to compile; see [`Contains`]. A
     /// declaration with typed headers takes
     /// [`WithHeaders(body, headers)`](crate::WithHeaders), not the bare body.
+    /// The body's value type is what it takes: `T` for `Json<T>`, or
+    /// [`WithStatus`](crate::WithStatus) for a
+    /// [`response::Tagged`](crate::response::Tagged) declaration.
     #[inline]
     pub fn new<T, I>(value: T) -> Self
     where
@@ -1050,17 +1053,20 @@ where
 {
     /// Builds a redirect reply with a [`Location`] header.
     ///
-    /// The endpoint's single redirect declaration
+    /// The endpoint's single untagged redirect declaration
     /// ([`response::Redirect`](crate::response::Redirect)) or one of the
     /// redirect status aliases with [`Location`] chooses the status. The
     /// other redirect headers, such as cookies or `Cache-Control`, can be
     /// added with [`ResponseExt`].
     ///
     /// The helper is only available when the endpoint's response set is one
-    /// redirect declaration whose status implements
+    /// untagged `Response<S, (), Location>` whose status implements
     /// [`RedirectStatus`](crate::status::RedirectStatus). A tuple response
     /// set uses [`Responses::new`] with [`response::redirect`](crate::response::redirect)
-    /// instead, which still checks the value against the declarations.
+    /// instead, which still checks the value against the declarations. A single
+    /// [`response::Tagged`](crate::response::Tagged) redirect uses
+    /// `WithHeaders(WithStatus::<S, _>::new(()), Location::new(url))` with
+    /// [`Responses::new`].
     ///
     /// A non-redirect declaration that happens to have a `Location` header
     /// is rejected:
@@ -1109,8 +1115,10 @@ where
     /// Builds a declared redirect error reply with a [`Location`] header.
     ///
     /// Works like [`Responses::redirect`] when the endpoint's `Err` is a
-    /// single redirect declaration. In a tuple or merged error set, use
-    /// [`Errors::new`] with [`response::redirect`](crate::response::redirect).
+    /// single untagged redirect declaration. In a tuple or merged error set, use
+    /// [`Errors::new`] with [`response::redirect`](crate::response::redirect);
+    /// a tagged redirect uses
+    /// `WithHeaders(WithStatus::<S, _>::new(()), Location::new(url))`.
     ///
     /// # Examples
     ///
@@ -1205,6 +1213,8 @@ impl<L: ResponseSet> Errors<L> {
     /// Exactly one declaration in `L` must take `T`. A type that isn't
     /// declared, or is declared twice, fails to compile with "`T` is not a
     /// declared response or error of this endpoint"; see [`Contains`].
+    /// A [`response::Tagged`](crate::response::Tagged) declaration takes
+    /// [`WithStatus`](crate::WithStatus).
     #[inline]
     pub fn new<T, I>(value: T) -> Self
     where

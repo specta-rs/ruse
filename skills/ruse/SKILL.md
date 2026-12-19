@@ -156,17 +156,20 @@ so tests can build the same router.
   `Json<serde_json::Value>` is supported for dynamic JSON bodies.
   `response::Tagged<Status, Body, Headers>` (`Headers` defaults to
   `NoHeaders`) lets the same body type appear at several statuses. Build the
-  value with `WithStatus::<Code<...>, _>::new(body)` (naming the status when
+  value with `WithStatus::<ruse::status::Code<...>, _>::new(body)` (naming the status when
   several tagged declarations share a value type) and
   `Responses::new`/`Errors::new`; with typed headers wrap it as
-  `WithHeaders(WithStatus::<Code<...>, _>::new(body), headers)`. Read it
-  with `take_tagged::<Code<...>, BodyValue, _>()`, or
-  `take::<WithHeaders<WithStatus<Code<...>, BodyValue>, H>, _>()` with
+  `WithHeaders(WithStatus::<ruse::status::Code<...>, _>::new(body), headers)`. Read it
+  with `take_tagged::<ruse::status::Code<...>, BodyValue, _>()`, or
+  `take::<WithHeaders<WithStatus<ruse::status::Code<...>, BodyValue>, H>, _>()` with
   headers. `BodyValue` is the body's value type: `T` for `Json<T>`, `String`
   for the default `Text`, `bytes::Bytes` for `Bytes`, `Body` for `Body`.
-  Redirects use `response::Location` with `response::Redirect` / `Found<(), Location>`;
-  `Responses::redirect(url)` and `Errors::redirect(url)` work on single redirect
-  declarations.
+  Redirects use `response::Location` with `response::Redirect` or
+  `Found<(), response::Location>`. `Responses::redirect(url)` and
+  `Errors::redirect(url)` work on single untagged redirect declarations; in a
+  mixed/tuple set use `Responses::new(response::redirect(url))`. For a tagged
+  redirect declaration use
+  `WithHeaders(WithStatus::<ruse::status::Code<...>, _>::new(()), response::Location::new(url))`.
 - **G** — `()`, a `GroupDef` type, or `With<G, (Mw1, Mw2)>` for
   endpoint-level middleware.
 

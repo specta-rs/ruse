@@ -232,9 +232,11 @@
 //! [`Reply<Out, Err>`](Reply), which is
 //! `Result<Responses<Out>, Errors<Err>>`:
 //!
-//! - [`Responses::new`] and [`Errors::new`] accept a value of any declared
-//!   body type and nothing else; [`Responses::empty`] answers an endpoint
-//!   without `Out`;
+//! - [`Responses::new`] and [`Errors::new`] accept a declared response's
+//!   handed-over value — the body's value type (`T` for `Json<T>`), or
+//!   [`WithStatus`] for a [`Tagged`](response::Tagged) body, wrapped in
+//!   [`WithHeaders`] when the declaration has typed headers — and nothing
+//!   else; [`Responses::empty`] answers an endpoint without `Out`;
 //! - [`Declared::declared`] converts a `Result<T, E>` whose `E` is a declared
 //!   error, so `?` works;
 //! - `req.path`, `req.query`, `req.headers` and `req.payload` are the decoded

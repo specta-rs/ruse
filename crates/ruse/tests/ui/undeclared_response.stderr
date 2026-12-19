@@ -5,7 +5,7 @@ error[E0277]: `Other` is not a declared response or error of this endpoint
    |                       ^^^^^ not declared
    |
    = help: the trait `Contains<Other, At<0>>` is not implemented for `(Response<ruse::status::Code<200>, User>,)`
-   = note: a response declared with headers takes `WithHeaders(body, headers)`
+   = note: a response declared with headers takes `WithHeaders(body, headers)`; a Tagged body takes `WithStatus::<Status, _>::new(body)`
 note: required by a bound in `Responses::<L>::new`
   --> src/union/mod.rs
    |

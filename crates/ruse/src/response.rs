@@ -1248,13 +1248,18 @@ impl From<String> for Location {
 /// it.
 ///
 /// The body is `()`, so the response has no body or content type. For a
-/// single redirect declaration, return it with
+/// single untagged redirect declaration, return it with
 /// [`Responses::redirect`](crate::Responses::redirect) or
 /// [`Errors::redirect`](crate::Errors::redirect). In a tuple of several
 /// declarations, return [`response::redirect`](redirect) with
 /// [`Responses::new`](crate::Responses::new) or
 /// [`Errors::new`](crate::Errors::new); that still checks the value
 /// against the declared response set.
+///
+/// For a tagged redirect declaration (`Tagged<S, (), Location>`), build
+/// its value as
+/// `WithHeaders(WithStatus::<S, _>::new(()), Location::new(url))` and pass
+/// it to `Responses::new` or `Errors::new`.
 ///
 /// Only redirect statuses implement
 /// [`RedirectStatus`](crate::status::RedirectStatus), so
@@ -1291,11 +1296,13 @@ pub type Redirect<const STATUS: u16 = 303> = Response<status::Code<STATUS>, (), 
 /// and [`Errors::new`](crate::Errors::new) only accept it when the endpoint
 /// declares a matching response, so the declaration still chooses the status
 /// and a non-declared value is a compile error. Prefer
-/// [`Responses::redirect`](crate::Responses::redirect) for a single
+/// [`Responses::redirect`](crate::Responses::redirect) for a single untagged
 /// redirect declaration; this value helper is for a redirect inside a tuple
 /// or merged response set. It constructs a `Location` value for any
 /// declared status; pairing it with a non-redirect declaration is still a
-/// valid declaration but not a redirect.
+/// valid declaration but not a redirect. A tagged redirect declaration
+/// (`Tagged<S, (), Location>`) takes
+/// `WithHeaders(WithStatus::<S, _>::new(()), Location::new(url))` instead.
 ///
 /// # Examples
 ///

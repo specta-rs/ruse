@@ -111,11 +111,12 @@ let user = GET_USER.call(&client, Args::new(UserPath { id: 1 }, (), (), ruse::No
 ```
 
 Uses `reqwest`; `ruse_client::client_with(reqwest_client, base_url)` takes your
-own. Same API as `ruse::test::client`. The default client doesn't follow
-redirects, so declared redirect responses reach the client. A supplied client
-keeps its own redirect policy: set `reqwest::redirect::Policy::none()` to
-receive declared redirect responses (on browser wasm32, `fetch` controls
-redirect handling).
+own. Same API as `ruse::test::client`. On native targets, the default client
+doesn't follow redirects, so declared redirect responses reach the client. A
+supplied client keeps its own redirect policy: set
+`reqwest::redirect::Policy::none()` to receive declared redirect responses
+(native targets). On browser wasm32, `fetch` follows redirects and exposes no
+redirect policy for either kind of client.
 
 ## Tracing (`ruse-tracing`)
 
