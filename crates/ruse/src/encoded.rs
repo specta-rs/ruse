@@ -87,8 +87,11 @@ impl<C, T> fmt::Debug for Encoded<C, T> {
 /// `(Path<UserPath>, Json<UpdateUser>)`. The handler reads and returns the
 /// plain `T`.
 ///
-/// `T` can be any `Serialize + Type` type. [`serde_json::Value`](https://docs.rs/serde_json/latest/serde_json/enum.Value)
-/// is supported too, when the JSON shape is dynamic; the schema is then the
+/// The bounds depend on the direction: a payload needs `Deserialize + Type`,
+/// a server response body needs `Serialize + Type`, and a typed client
+/// decoding the response needs `DeserializeOwned + Type + Serialize`.
+/// [`serde_json::Value`](https://docs.rs/serde_json/latest/serde_json/enum.Value)
+/// satisfies them when the JSON shape is dynamic; its schema is the
 /// unconstrained JSON value schema.
 ///
 /// A payload accepts `application/json` and any `application/*+json`

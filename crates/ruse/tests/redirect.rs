@@ -92,7 +92,7 @@ async fn redirect_value_works_in_a_tuple_response_set() {
 }
 
 #[tokio::test]
-async fn every_redirect_status_uses_the_helper() {
+async fn permanent_redirect_uses_the_helper() {
     let router =
         Router::new().with(MOVED.handle(|_req| async { Ok(Responses::redirect("/docs/v2")) }));
     let response = ruse::test::TestRequest::get(&router, "/moved").send().await;

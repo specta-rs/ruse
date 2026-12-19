@@ -73,9 +73,11 @@ use crate::{
 /// A body type declared twice, such as `(response::Ok<User>,
 /// response::Created<User>)`, makes the value ambiguous: "type annotations
 /// needed … cannot infer type of the type parameter `I`". The status can't
-/// be told apart from the value, so declare a distinct type for each status
-/// (router validation also rejects this as
-/// [`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody)):
+/// be told apart from the value, so wrap it with
+/// [`response::Tagged`](crate::response::Tagged): `Tagged<Code<200>, User>` and
+/// `Tagged<Code<201>, User>` stay distinct. Without the tag, router
+/// validation also rejects the duplicate as
+/// [`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody):
 ///
 /// ```compile_fail,E0283
 /// # use ruse::{Responses, response, Input};
@@ -985,8 +987,10 @@ impl<L: ResponseSet> Responses<L> {
     /// Takes a tagged response and returns its body.
     ///
     /// This is [`take`](Self::take) for a
-    /// [`response::Tagged`](crate::response::Tagged) declaration, dropping the
-    /// status tag from the returned value.
+    /// [`response::Tagged`](crate::response::Tagged) declaration without typed
+    /// headers, dropping the status tag from the returned value. For a tagged
+    /// declaration with headers, take
+    /// `WithHeaders<WithStatus<S, B>, H>` with [`take`](Self::take) instead.
     #[inline]
     pub fn take_tagged<S, B, I>(self) -> Result<B, Self>
     where
@@ -1293,8 +1297,10 @@ impl<L: ResponseSet> Errors<L> {
     /// Takes a tagged error and returns its body.
     ///
     /// This is [`take`](Self::take) for a
-    /// [`response::Tagged`](crate::response::Tagged) declaration, dropping the
-    /// status tag from the returned value.
+    /// [`response::Tagged`](crate::response::Tagged) declaration without typed
+    /// headers, dropping the status tag from the returned value. For a tagged
+    /// declaration with headers, take
+    /// `WithHeaders<WithStatus<S, B>, H>` with [`take`](Self::take) instead.
     #[inline]
     pub fn take_tagged<S, B, I>(self) -> Result<B, Self>
     where

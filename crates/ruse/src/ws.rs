@@ -169,7 +169,7 @@ use crate::{
     codec::{self, Codec, Decoder, Encoder},
     handler::BoxFuture,
     meta::{BodyKind, BodyMeta, Format, Schema},
-    response::{EncodeCx, EncodeError, Encoding, ResponseBody},
+    response::{EncodeCx, EncodeError, Encoding, ResponseBody, Untagged},
 };
 
 /// A WebSocket frame.
@@ -484,6 +484,7 @@ where
     C: Codec,
 {
     type Value = Self;
+    type StatusTag = Untagged;
 
     fn meta() -> BodyMeta {
         BodyMeta::new::<Self>(

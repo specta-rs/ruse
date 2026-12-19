@@ -139,9 +139,10 @@ so tests can build the same router.
   `Multipart<T>`, `MultipartStream<T>`, `Body` (raw stream), `Raw<P>`
   (undecoded, documented as `P`). `GET`/`HEAD`/`OPTIONS` can't have a payload.
 - **Out / Err** — one response alone, a tuple of several, or `()`. Each is
-  `Response<Status, Body, Headers = NoHeaders>`, usually via  aliases: `response::Ok<T>`, `Created`, `Accepted`, `NoContent`,
+  `Response<Status, Body, Headers = NoHeaders>`, usually via aliases: `response::Ok<T>`, `Created`, `Accepted`, `NoContent`,
   `BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`,
-  `UnprocessableEntity`, `InternalServerError`, `SwitchingProtocols`, or
+  `UnprocessableEntity`, `InternalServerError`, `SwitchingProtocols`, redirect
+  aliases (`Redirect`, `Found`, `SeeOther`, ...), or
   `Response<status::Code<N>, T>`. `response::Of<T>` takes the status from
   `impl HttpStatus for T`. Ready-made error bodies: `ruse::errors::{NotFound,
   Unauthorized, Conflict, ...}` (use `response::Of<errors::NotFound>`).
@@ -149,11 +150,20 @@ so tests can build the same router.
   Response bodies: plain `T` (JSON; request payloads must be `Json<T>`), `Text`, `Bytes`, `Form<T>`,
   `Accepts<T, ..>` (by `Accept`), `Body` (stream), `Sse<T, E>`,
   `WebSocket<In, Out>` (as `response::SwitchingProtocols<..>` on a `GET`).
+  `Json<serde_json::Value>` is supported for dynamic JSON bodies.
+  `response::Tagged<Status, Body, Headers>` lets the same body type appear at
+  several statuses; build values with `WithStatus::new` for `Responses::new`
+  or `Errors::new`.
+  Redirects use `response::Location` with `response::Redirect` / `Found<(), Location>`;
+  `Responses::redirect(url)` and `Errors::redirect(url)` work on single redirect
+  declarations.
 - **G** — `()`, a `GroupDef` type, or `With<G, (Mw1, Mw2)>` for
   endpoint-level middleware.
 
 Each body *type* may appear only once across `Out` and `Err`, and each status
-only once — `Responses::new(value)` picks the declaration by type.
+only once — `Responses::new(value)` picks the declaration by type. Use
+`response::Tagged<Status, Body>` when the same body shape is needed at
+several statuses.
 
 Builder methods (all `const fn`, metadata only): `.annotate(..)`,
 `.payload(Payload::new().max_size(..))`, `.responses(..)` / `.errors(..)`
@@ -232,7 +242,7 @@ routes/statuses, payload on GET) are checked at run time, not compile time.
 |---|---|---|
 | `type annotations needed` / `cannot infer type of the type parameter In` on `Endpoint::get(..).handle(..)` | Endpoint types are never inferred | Write the type on the const or use `Endpoint::<In, Out>::get(..)` |
 | `` `X` is not a declared response or error of this endpoint `` | Returned a type not in `Out`/`Err`, or forgot `WithHeaders` | Add the declaration, return the right type, or wrap: `WithHeaders(body, headers)` |
-| `multiple impls satisfying ... Contains<User, _>` | Same body type declared twice | Use distinct body types per declaration |
+| `multiple impls satisfying ... Contains<User, _>` | Same body type declared twice | Use `response::Tagged<Status, Body>` or distinct body types per declaration |
 | `` `Of` doesn't give a status to a `T` response `` | `response::Of<T>` without `HttpStatus` | `impl HttpStatus for T` or use `response::NotFound<T>` etc. |
 | `expected ErasedEndpoint, found Handled<G>` | Grouped endpoint passed to `Router::with` | `Group::<G>::new().with(..)` then `Router::group(..)` |
 | `the middleware ... still need layers` | A declared middleware has no implementation | `.middleware(layer)` / `.state(value)` on the group/API declaring it |

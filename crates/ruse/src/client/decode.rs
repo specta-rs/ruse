@@ -17,7 +17,7 @@ use crate::{
     codec::{self, DecodeSet, EncodeSet},
     encoded::Encoded,
     meta::BodyMeta,
-    response::{Declare, NoHeaders, Response, ResponseBody, WithHeaders},
+    response::{Declare, NoHeaders, Response, ResponseBody, WithHeaders, WithStatus},
     union::{DecodeOutput, DecodeResponses, Errors, ResponseSet, Responses},
 };
 
@@ -83,6 +83,18 @@ impl DecodeBody for Body {
         body: Body,
     ) -> impl Future<Output = Result<Self::Value, String>> + Send {
         std::future::ready(Ok(body))
+    }
+}
+
+impl<S: 'static, B: DecodeBody> DecodeBody for WithStatus<S, B> {
+    async fn decode(
+        meta: BodyMeta,
+        content_type: Option<&str>,
+        body: Body,
+    ) -> Result<Self::Value, String> {
+        B::decode(meta, content_type, body)
+            .await
+            .map(WithStatus::new)
     }
 }
 
@@ -168,10 +180,8 @@ where
 {
     let meta = declaration.meta();
     let value = if meta.body.value_type() == TypeId::of::<()>() {
-        let unit: Box<dyn Any + Send> = Box::new(());
-        *unit
-            .downcast::<B::Value>()
-            .map_err(|_| "the declaration's body type isn't `()`".to_owned())?
+        <B as ResponseBody>::unit()
+            .ok_or_else(|| "the declaration's body type isn't `()`".to_owned())?
     } else if let Some(default) = meta.bodyless_value {
         H::body_from_default(default())?
     } else {

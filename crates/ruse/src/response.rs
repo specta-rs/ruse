@@ -167,7 +167,9 @@ use crate::{
 /// Router validation, not the compiler, rejects two declarations with the same
 /// status ([`DuplicateStatus`](crate::ValidationErrorKind::DuplicateStatus))
 /// or the same body type
-/// ([`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody)).
+/// ([`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody)). To use the
+/// same body at several statuses, declare [`Tagged`] declarations instead;
+/// their values are [`WithStatus`].
 pub struct Response<S, B = (), H = NoHeaders> {
     annotations: Annotations,
     headers: StaticHeaders,
@@ -497,17 +499,23 @@ impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
 /// A body tagged with its response status type.
 ///
 /// A response set can't declare the same body type at two statuses, because
-/// [`Responses::new`](crate::Responses::new) and [`Errors::new`](crate::Errors::new) pick the declaration by the
-/// value's type. `WithStatus<S, B>` keeps the body `B` on the wire and in
-/// the schema, but gives each declared status a distinct Rust type. Use the
-/// [`response::Tagged`](Tagged) alias to declare it, build it with
-/// [`WithStatus::new`](Self::new) and [`Responses::new`](crate::Responses::new) or
+/// [`Responses::new`](crate::Responses::new) and [`Errors::new`](crate::Errors::new)
+/// pick the declaration by the value's type. `WithStatus<S, B>` keeps the
+/// body `B` on the wire and in the schema, but gives each declared status a
+/// distinct Rust type. Use the [`response::Tagged`](Tagged) alias to declare
+/// it, build it with [`WithStatus::new`](Self::new) and
+/// [`Responses::new`](crate::Responses::new) or
 /// [`Errors::new`](crate::Errors::new), and read it back with
-/// `take_tagged` or by taking [`WithStatus`].
+/// `take_tagged` (for declarations without typed headers) or by taking
+/// [`WithStatus`].
 ///
-/// It serializes, deserializes and documents exactly as `B`. The status type
-/// `S` is not encoded in the body; the response declaration supplies the
-/// status itself.
+/// `B` is any response body type accepted by [`Response`]: a plain JSON
+/// type, [`Json<T>`](crate::Json), [`Text`](crate::Text),
+/// [`Bytes`](crate::Bytes), [`Body`], and so on. The wrapper delegates
+/// encoding, decoding and metadata to `B`, so the wire body and schema are
+/// identical to `B`'s. The status type `S` is not encoded in the body; it
+/// must match the enclosing declaration's status, which
+/// [`response::Tagged`](Tagged) enforces.
 ///
 /// # Examples
 ///
@@ -547,6 +555,15 @@ impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
 /// let body = errors.take_tagged::<status::Code<404>, Problem, _>().unwrap();
 /// assert_eq!(body.detail, "missing");
 /// # }
+/// ```
+///
+/// The status tag must match the enclosing declaration's status:
+///
+/// ```compile_fail
+/// use ruse::{Endpoint, Input, Response, WithStatus, status};
+///
+/// type Wrong = Response<status::Code<200>, WithStatus<status::Code<404>, String>>;
+/// const BAD: Endpoint<Input, Wrong> = Endpoint::get("bad", "/bad");
 /// ```
 pub struct WithStatus<S, B> {
     /// The body value.
@@ -602,27 +619,6 @@ impl<S, B: Hash> Hash for WithStatus<S, B> {
 impl<S, B: Default> Default for WithStatus<S, B> {
     fn default() -> Self {
         Self::new(B::default())
-    }
-}
-
-impl<S, B: Type> Type for WithStatus<S, B> {
-    fn definition(types: &mut Types) -> DataType {
-        B::definition(types)
-    }
-}
-
-impl<S, B: Serialize> Serialize for WithStatus<S, B> {
-    fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
-        self.body.serialize(serializer)
-    }
-}
-
-impl<'de, S, B: Deserialize<'de>> Deserialize<'de> for WithStatus<S, B> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        B::deserialize(deserializer).map(Self::new)
     }
 }
 
@@ -728,12 +724,54 @@ pub trait ResponseBody: 'static {
     /// What the handler returns for this body.
     type Value: Send + 'static;
 
+    /// The status tag of this body, if it is wrapped by [`WithStatus`]. Users
+    /// never implement it by hand.
+    #[doc(hidden)]
+    type StatusTag: 'static;
+
     /// The body's runtime metadata.
     fn meta() -> BodyMeta;
 
     /// Encodes the handler's value.
     fn encode(value: Self::Value, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError>;
+
+    /// Builds the value when the wire body is the unit body `()`.
+    #[doc(hidden)]
+    fn unit() -> Option<Self::Value> {
+        let unit: Box<dyn Any> = Box::new(());
+        unit.downcast::<Self::Value>().ok().map(|value| *value)
+    }
 }
+
+/// A response body that is not tagged with a status. Users never name it.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct Untagged;
+
+/// A response body tagged with status `S`. Users never name it.
+#[doc(hidden)]
+pub struct TaggedStatus<S>(PhantomData<fn() -> S>);
+
+impl<S> fmt::Debug for TaggedStatus<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaggedStatus").finish()
+    }
+}
+
+/// A response body's status tag matches its declaration's status.
+///
+/// Implemented for untagged bodies at any status and for [`WithStatus`] only
+/// at its own status. Users never name it.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the response body is tagged with a different status than its declaration",
+    label = "status mismatch",
+    note = "use `response::Tagged<S, B>` so the body tag matches the declaration's status"
+)]
+pub trait MatchesStatus<S> {}
+
+impl<S> MatchesStatus<S> for Untagged {}
+impl<S> MatchesStatus<S> for TaggedStatus<S> {}
 
 /// A body with no wrapper is JSON.
 impl<T> ResponseBody for T
@@ -741,6 +779,7 @@ where
     T: Type + Serialize + Send + 'static,
 {
     type Value = T;
+    type StatusTag = Untagged;
 
     fn meta() -> BodyMeta {
         BodyMeta::new::<T>(
@@ -763,6 +802,7 @@ where
     T: Type + Send + 'static,
 {
     type Value = T;
+    type StatusTag = Untagged;
 
     fn meta() -> BodyMeta {
         BodyMeta::new::<T>(Some(Schema::of::<T>()), C::MEDIA, BodyKind::Encoded)
@@ -788,6 +828,7 @@ where
 /// A streamed response body.
 impl ResponseBody for Body {
     type Value = Self;
+    type StatusTag = Untagged;
 
     fn meta() -> BodyMeta {
         BodyMeta::new::<Self>(None, &[codec::Binary::MEDIA_TYPE], BodyKind::Stream)
@@ -796,6 +837,24 @@ impl ResponseBody for Body {
     #[inline(always)]
     fn encode(value: Self, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError> {
         Ok(Encoding::new(content_type(cx, 0), value))
+    }
+}
+
+impl<S: 'static, B: ResponseBody> ResponseBody for WithStatus<S, B> {
+    type Value = WithStatus<S, B::Value>;
+    type StatusTag = TaggedStatus<S>;
+
+    fn meta() -> BodyMeta {
+        B::meta()
+    }
+
+    #[inline]
+    fn encode(value: Self::Value, cx: &EncodeCx<'_>) -> Result<Encoding, EncodeError> {
+        B::encode(value.body, cx)
+    }
+
+    fn unit() -> Option<Self::Value> {
+        B::unit().map(WithStatus::new)
     }
 }
 
@@ -948,6 +1007,7 @@ pub trait Declare: Copy + 'static {
 impl<S, B, H> Declare for Response<S, B, H>
 where
     B: ResponseBody,
+    <B as ResponseBody>::StatusTag: MatchesStatus<S>,
     S: StatusFor<B::Value> + 'static,
     H: Attach + 'static,
 {
@@ -1013,9 +1073,17 @@ pub type Of<B, H = NoHeaders> = Response<status::Of, B, H>;
 /// `Tagged<Code<409>, Problem>` have distinct handler and client types while
 /// both encode and document as `Problem`.
 ///
-/// Build it with [`WithStatus::new`](WithStatus::new) and
-/// [`Responses::new`](crate::Responses::new) or [`Errors::new`](crate::Errors::new);
-/// read it back with `take_tagged` or by taking [`WithStatus`].
+/// `B` is the normal body type position, such as a plain JSON type,
+/// [`Json<T>`](crate::Json), [`Text`](crate::Text), [`Bytes`](crate::Bytes)
+/// or [`Body`]. Build the handler value with [`WithStatus::new`](WithStatus::new)
+/// and [`Responses::new`](crate::Responses::new) or
+/// [`Errors::new`](crate::Errors::new), wrapping `B`'s value type (for example
+/// `T` for `Json<T>`). Read it back with `take_tagged` for a declaration
+/// without typed headers, or take `WithHeaders<WithStatus<S, B's value>, H>`
+/// when `H` is not [`NoHeaders`].
+///
+/// The status tag must match the declaration's status; a mismatched
+/// `Response<Code<200>, WithStatus<Code<404>, _>>` doesn't compile.
 pub type Tagged<S, B, H = NoHeaders> = Response<S, WithStatus<S, B>, H>;
 /// `101 Switching Protocols`, for a [`WebSocket`](crate::ws::WebSocket).
 pub type SwitchingProtocols<B, H = NoHeaders> = Response<status::Code<101>, B, H>;
@@ -1087,9 +1155,13 @@ pub type GatewayTimeout<B = (), H = NoHeaders> = Response<status::Code<504>, B, 
 /// a `Location` header.
 ///
 /// [`Responses::redirect`](crate::Responses::redirect) and
-/// [`Errors::redirect`](crate::Errors::redirect) only accept a declaration
-/// whose status implements [`RedirectStatus`](crate::status::RedirectStatus),
-/// so a non-redirect `Location` response can't be mistaken for a redirect.
+/// [`Errors::redirect`](crate::Errors::redirect) only exist for a single
+/// declaration whose status implements
+/// [`RedirectStatus`](crate::status::RedirectStatus), so they cannot build a
+/// non-redirect status. [`response::redirect`](redirect) only constructs the
+/// value; [`Responses::new`](crate::Responses::new) and
+/// [`Errors::new`](crate::Errors::new) still check it against the endpoint's
+/// declared response set.
 ///
 /// # Examples
 ///
@@ -1154,8 +1226,13 @@ impl From<String> for Location {
 /// against the declared response set.
 ///
 /// Only redirect statuses implement
-/// [`RedirectStatus`](crate::status::RedirectStatus), so the redirect
-/// helper rejects a declaration such as `Redirect<200>`.
+/// [`RedirectStatus`](crate::status::RedirectStatus), so
+/// [`Responses::redirect`](crate::Responses::redirect) and
+/// [`Errors::redirect`](crate::Errors::redirect) reject a declaration such as
+/// `Redirect<200>`. Every untagged redirect declaration has the same handed
+/// value, `WithHeaders<(), Location>`, so a response set can contain only one
+/// untagged redirect; use [`Tagged`] with `()` and [`Location`] to include
+/// several redirect statuses in one set.
 ///
 /// # Examples
 ///
@@ -1180,19 +1257,22 @@ pub type Redirect<const STATUS: u16 = 303> = Response<status::Code<STATUS>, (), 
 /// Builds the value a redirect declaration takes.
 ///
 /// The value has a `()` body and a [`Location`] header. [`Responses::new`](crate::Responses::new)
-/// and [`Errors::new`](crate::Errors::new) only accept it when the
-/// endpoint declares a matching response, so the declaration still chooses
-/// the status and a non-declared value is a compile error. Prefer
+/// and [`Errors::new`](crate::Errors::new) only accept it when the endpoint
+/// declares a matching response, so the declaration still chooses the status
+/// and a non-declared value is a compile error. Prefer
 /// [`Responses::redirect`](crate::Responses::redirect) for a single
 /// redirect declaration; this value helper is for a redirect inside a tuple
-/// or merged response set.
+/// or merged response set. It constructs a `Location` value for any
+/// declared status; pairing it with a non-redirect declaration is still a
+/// valid declaration but not a redirect.
 ///
 /// # Examples
 ///
 /// ```
-/// use ruse::{response, Responses};
+/// use ruse::{response, Input, Responses};
 ///
-/// let response: Responses<response::Redirect> = Responses::new(response::redirect("/next"));
+/// type Out = (response::Redirect, response::Ok<String>);
+/// let response: Responses<Out> = Responses::new(response::redirect("/next"));
 /// # let _ = response;
 /// ```
 pub fn redirect(location: impl Into<String>) -> WithHeaders<(), Location> {

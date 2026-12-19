@@ -1,7 +1,8 @@
 //! Responses whose body is tagged with its status type.
 
 use ruse::{
-    Endpoint, Errors, Input, ResponseExt, Responses, Router, WithHeaders, WithStatus,
+    Body, DecodeError, Endpoint, Errors, HttpStatus, Input, Json, ResponseExt, Responses, Router,
+    StatusCode, Text, WithHeaders, WithStatus,
     client::{Args, ClientError},
     response,
     status::Code,
@@ -34,6 +35,63 @@ const FAIL: FailureApi = Endpoint::get("fail", "/fail");
 
 type CreatedApi = Endpoint<Input, response::Tagged<Code<201>, Payload, response::Location>>;
 const CREATE: CreatedApi = Endpoint::post("create", "/create");
+
+type JsonApi = Endpoint<Input, response::Tagged<Code<200>, Json<Payload>>>;
+const GET_JSON: JsonApi = Endpoint::get("getJson", "/json");
+
+type TextApi = Endpoint<Input, response::Tagged<Code<400>, Text>>;
+const GET_TEXT: TextApi = Endpoint::get("getText", "/text");
+
+type BytesApi = Endpoint<Input, response::Tagged<Code<200>, ruse::Bytes>>;
+const GET_BYTES: BytesApi = Endpoint::get("getBytes", "/bytes");
+
+type StreamApi = Endpoint<Input, response::Tagged<Code<200>, Body>>;
+const GET_STREAM: StreamApi = Endpoint::get("getStream", "/stream");
+
+type NoContentApi = Endpoint<Input, response::Tagged<Code<204>, ()>>;
+const NO_CONTENT: NoContentApi = Endpoint::get("taggedNoContent", "/no-content");
+
+type HeadApi = Endpoint<Input, response::Tagged<Code<200>, ()>>;
+const HEAD: HeadApi = Endpoint::head("taggedHead", "/head");
+
+type Redirects = (
+    response::Tagged<Code<302>, (), response::Location>,
+    response::Tagged<Code<303>, (), response::Location>,
+);
+type RedirectApi = Endpoint<Input, Redirects>;
+const REDIRECT: RedirectApi = Endpoint::get("taggedRedirect", "/redirect");
+
+#[derive(Deserialize, Type)]
+struct ItemPath {
+    #[allow(dead_code)]
+    id: u32,
+}
+
+#[derive(Debug, Deserialize, Serialize, Type)]
+struct ValidationError {
+    message: String,
+}
+
+impl HttpStatus for ValidationError {
+    const STATUS: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
+}
+
+impl From<DecodeError> for ValidationError {
+    fn from(error: DecodeError) -> Self {
+        Self {
+            message: error.message,
+        }
+    }
+}
+
+type DecodeApi =
+    Endpoint<Input<ItemPath>, response::Ok<()>, response::Tagged<Code<422>, ValidationError>>;
+
+fn decode_route() -> ruse::ErasedEndpoint {
+    const ROUTE: DecodeApi =
+        Endpoint::get("taggedDecode", "/tagged-decode/:id").on_decode_error::<ValidationError>();
+    ROUTE.handle(|_req| async { Ok(Responses::new(())) })
+}
 
 #[tokio::test]
 async fn same_body_at_two_statuses_round_trips() {
@@ -136,18 +194,156 @@ async fn tagged_bodies_combine_with_typed_headers() {
     assert_eq!(response.0.body.value, "created");
 }
 
-#[test]
-fn with_status_serializes_transparently() {
-    let tagged = WithStatus::<Code<404>, _>::new(Problem {
-        detail: "missing".into(),
-    });
+#[tokio::test]
+async fn tagged_bodies_keep_their_codec() {
+    let router = Router::new()
+        .with(GET_JSON.handle(|_req| async {
+            Ok(Responses::new(WithStatus::<Code<200>, _>::new(Payload {
+                value: "json".into(),
+            })))
+        }))
+        .with(GET_TEXT.handle(|_req| async {
+            Ok(Responses::new(WithStatus::<Code<400>, _>::new(
+                "bad request".to_owned(),
+            )))
+        }))
+        .with(GET_BYTES.handle(|_req| async {
+            Ok(Responses::new(WithStatus::<Code<200>, _>::new(
+                bytes::Bytes::from_static(b"bytes"),
+            )))
+        }))
+        .with(GET_STREAM.handle(|_req| async {
+            Ok(Responses::new(WithStatus::<Code<200>, _>::new(Body::from(
+                "stream",
+            ))))
+        }));
+    let client = ruse::test::client(router);
+
+    let raw = GET_JSON.call_raw(&client, Args::default()).await.unwrap();
+    assert_eq!(raw.headers()["content-type"], "application/json");
     assert_eq!(
-        serde_json::to_value(&tagged).unwrap(),
-        serde_json::json!({"detail": "missing"})
+        GET_JSON
+            .call(&client, Args::default())
+            .await
+            .unwrap()
+            .take_tagged::<Code<200>, Payload, _>()
+            .unwrap(),
+        Payload {
+            value: "json".into()
+        }
     );
-    let decoded: WithStatus<Code<404>, Problem> =
-        serde_json::from_value(serde_json::json!({"detail": "missing"})).unwrap();
-    assert_eq!(decoded.into_inner(), tagged.into_inner());
+
+    let raw = GET_TEXT.call_raw(&client, Args::default()).await.unwrap();
+    assert_eq!(raw.status(), 400);
+    assert_eq!(raw.headers()["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(raw.into_body().collect().await.unwrap(), "bad request");
+    assert_eq!(
+        GET_TEXT
+            .call(&client, Args::default())
+            .await
+            .unwrap()
+            .take_tagged::<Code<400>, String, _>()
+            .unwrap(),
+        "bad request"
+    );
+
+    let raw = GET_BYTES.call_raw(&client, Args::default()).await.unwrap();
+    assert_eq!(raw.headers()["content-type"], "application/octet-stream");
+    assert_eq!(raw.into_body().collect().await.unwrap(), "bytes");
+    assert_eq!(
+        GET_BYTES
+            .call(&client, Args::default())
+            .await
+            .unwrap()
+            .take_tagged::<Code<200>, bytes::Bytes, _>()
+            .unwrap(),
+        bytes::Bytes::from_static(b"bytes")
+    );
+
+    let raw = GET_STREAM.call_raw(&client, Args::default()).await.unwrap();
+    assert_eq!(raw.headers()["content-type"], "application/octet-stream");
+    let body = GET_STREAM
+        .call(&client, Args::default())
+        .await
+        .unwrap()
+        .take_tagged::<Code<200>, Body, _>()
+        .unwrap();
+    assert_eq!(body.collect().await.unwrap(), "stream");
+}
+
+#[tokio::test]
+async fn tagged_unit_bodies_are_bodyless() {
+    let router = Router::new()
+        .with(
+            NO_CONTENT
+                .handle(|_req| async { Ok(Responses::new(WithStatus::<Code<204>, _>::new(()))) }),
+        )
+        .with(
+            HEAD.handle(|_req| async { Ok(Responses::new(WithStatus::<Code<200>, _>::new(()))) }),
+        );
+    router.validate().unwrap();
+    let client = ruse::test::client(router);
+
+    let response = NO_CONTENT.call_raw(&client, Args::default()).await.unwrap();
+    assert_eq!(response.status(), 204);
+    assert!(response.headers().get("content-type").is_none());
+    assert!(response.into_body().collect().await.unwrap().is_empty());
+    assert_eq!(
+        NO_CONTENT
+            .call(&client, Args::default())
+            .await
+            .unwrap()
+            .take_tagged::<Code<204>, (), _>()
+            .unwrap(),
+        ()
+    );
+
+    let response = HEAD.call_raw(&client, Args::default()).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response.headers().get("content-type").is_none());
+    assert_eq!(
+        HEAD.call(&client, Args::default())
+            .await
+            .unwrap()
+            .take_tagged::<Code<200>, (), _>()
+            .unwrap(),
+        ()
+    );
+}
+
+#[tokio::test]
+async fn tagged_redirects_can_share_a_response_set() {
+    let router = Router::new().with(REDIRECT.handle(|_req| async {
+        Ok(Responses::new(WithHeaders(
+            WithStatus::<Code<303>, _>::new(()),
+            response::Location::new("/next"),
+        )))
+    }));
+    router.validate().unwrap();
+    let response = ruse::test::TestRequest::get(&router, "/redirect")
+        .send()
+        .await;
+    assert_eq!(response.status, 303);
+    assert_eq!(response.header("location"), Some("/next"));
+}
+
+#[tokio::test]
+async fn tagged_errors_work_with_on_decode_error() {
+    let router = Router::new().with(decode_route());
+    router.validate().unwrap();
+
+    let response = router
+        .handle(
+            http::Request::get("/tagged-decode/nope")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), 422);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    let body = response.into_body().collect().await.unwrap();
+    let decoded: ValidationError = serde_json::from_slice(&body).unwrap();
+    assert_ne!(decoded.message, "");
 }
 
 #[test]

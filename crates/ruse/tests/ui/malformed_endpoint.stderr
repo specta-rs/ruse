@@ -16,6 +16,7 @@ help: the trait `ruse::response::Declare` is implemented for `Response<S, B, H>`
    | / impl<S, B, H> Declare for Response<S, B, H>
    | | where
    | |     B: ResponseBody,
+   | |     <B as ResponseBody>::StatusTag: MatchesStatus<S>,
    | |     S: StatusFor<B::Value> + 'static,
    | |     H: Attach + 'static,
    | |________________________^

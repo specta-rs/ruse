@@ -66,8 +66,8 @@ pub enum ValidationErrorKind {
     DuplicateStatus,
     /// An endpoint declares the same body type twice, so a value can't pick
     /// its declaration. Usually this already fails to compile at
-    /// [`Responses::new`](crate::Responses::new); wrap one of them in its own
-    /// type.
+    /// [`Responses::new`](crate::Responses::new); wrap one with
+    /// [`response::Tagged`](crate::response::Tagged) or give one its own type.
     DuplicateBody,
     /// Two endpoints share a method and path.
     DuplicateRoute,
