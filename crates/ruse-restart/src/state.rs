@@ -96,7 +96,7 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
 
 #[cfg(windows)]
 pub(crate) fn hex_decode(encoded: &str) -> io::Result<Vec<u8>> {
-    if encoded.len() % 2 != 0 {
+    if !encoded.len().is_multiple_of(2) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid hex payload",
@@ -104,7 +104,7 @@ pub(crate) fn hex_decode(encoded: &str) -> io::Result<Vec<u8>> {
     }
     let mut bytes = Vec::with_capacity(encoded.len() / 2);
     let raw = encoded.as_bytes();
-    for pair in raw.chunks_exact(2) {
+    for pair in raw.as_chunks::<2>().0 {
         let high = hex_nibble(pair[0])?;
         let low = hex_nibble(pair[1])?;
         bytes.push((high << 4) | low);

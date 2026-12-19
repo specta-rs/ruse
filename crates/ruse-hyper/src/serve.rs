@@ -150,6 +150,11 @@ impl ServerParts {
 
     /// Sets a callback invoked when graceful draining starts, before the
     /// listener is dropped and existing connections drain.
+    ///
+    /// The callback only runs when a shutdown future (from either
+    /// [`ServerParts::shutdown`] or [`Serve::graceful_shutdown`]) resolves.
+    /// It runs inline on the server task, so it should be quick and must not
+    /// block.
     #[must_use = "configured server parts must be passed to ruse_hyper::serve"]
     pub fn on_drain<F>(mut self, callback: F) -> Self
     where

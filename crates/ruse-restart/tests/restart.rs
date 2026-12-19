@@ -1155,3 +1155,41 @@ async fn cancelling_startup_leaves_the_active_process_serving() {
     new_worker.abort();
     let _ = new_worker.await;
 }
+
+#[tokio::test]
+async fn cancelling_during_handoff_delay_leaves_the_old_process_serving() {
+    let dir = TestDir::new();
+    let address = free_address();
+    let config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(400))
+        .drain_timeout(Duration::from_secs(2));
+    let mut old_worker = tokio::spawn(server(address, version_router("old-delay"), config.clone()));
+    wait_version(address, "old-delay").await;
+
+    let new_worker = tokio::spawn(server(
+        address,
+        version_router("cancelled-delay"),
+        config.clone(),
+    ));
+    wait_version(address, "cancelled-delay").await;
+    new_worker.abort();
+    let _ = new_worker.await;
+
+    sleep(Duration::from_millis(600)).await;
+    assert!(
+        try_version(address, "old-delay").await,
+        "old process must stay active when the replacement is cancelled during the handoff delay"
+    );
+    assert!(!old_worker.is_finished());
+
+    let final_worker = tokio::spawn(server(address, version_router("final-delay"), config));
+    wait_version(address, "final-delay").await;
+    timeout(Duration::from_secs(5), &mut old_worker)
+        .await
+        .expect("old process exits after a later handoff")
+        .unwrap()
+        .unwrap();
+    final_worker.abort();
+    let _ = final_worker.await;
+}

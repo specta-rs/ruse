@@ -1,5 +1,4 @@
 use std::{
-    net::SocketAddr,
     path::Path,
     time::{Duration, Instant},
 };
@@ -44,40 +43,14 @@ fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
     }
 }
 
-pub(crate) fn cleanup_stale_control_files(state_dir: &Path, candidates: &[SocketAddr]) {
-    let Ok(entries) = std::fs::read_dir(state_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "json") {
-            continue;
-        }
-        let Ok(Some(state)) = crate::state::read_state(&path) else {
-            continue;
-        };
-        if !candidates.contains(&state.public) || !validate_endpoint(&state.control, state_dir) {
-            continue;
-        }
-        if probe_control(
-            &state.control,
-            &state.token,
-            state.epoch,
-            state.pid,
-            CONNECT_TIMEOUT,
-        )
-        .0 != Probe::Dead
-        {
-            continue;
-        }
-        if crate::state::remove_stale_if_matches(&path, &state.token, state.epoch).unwrap_or(false)
-        {
-            remove_stale_endpoint(&state.control, state_dir, &state.token);
-        }
-    }
-    #[cfg(unix)]
+#[cfg(unix)]
+pub(crate) fn cleanup_stale_control_files(state_dir: &Path) {
     cleanup_orphan_files(state_dir);
 }
+
+#[cfg(windows)]
+pub(crate) fn cleanup_stale_control_files(_state_dir: &Path) {}
+
 #[cfg(unix)]
 mod imp {
     use std::{
@@ -631,25 +604,30 @@ mod imp {
             return false;
         }
         let mut byte = [0u8; 1];
-        match io::Read::read(stream, &mut byte) {
-            Ok(_) => false,
+        matches!(
+            io::Read::read(stream, &mut byte),
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                true
-            }
-            Err(_) => false,
-        }
+                )
+        )
+    }
+
+    fn socket_handle(raw: RawSocket) -> io::Result<SOCKET> {
+        SOCKET::try_from(raw).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "socket handle does not fit in SOCKET",
+            )
+        })
     }
 
     fn duplicate_socket(listener: &TcpListener, peer_pid: u32) -> io::Result<Vec<u8>> {
         let mut info = MaybeUninit::<WSAPROTOCOL_INFOW>::zeroed();
         let result = unsafe {
             WSADuplicateSocketW(
-                listener.as_raw_socket() as SOCKET,
+                socket_handle(listener.as_raw_socket())?,
                 peer_pid,
                 info.as_mut_ptr(),
             )
@@ -684,7 +662,7 @@ mod imp {
                 info.iAddressFamily,
                 info.iSocketType,
                 info.iProtocol,
-                &info,
+                &raw const info,
                 0,
                 WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT,
             )
@@ -818,7 +796,7 @@ mod imp {
             return !matches!(io::Error::last_os_error().raw_os_error(), Some(87));
         }
         let mut code = 0u32;
-        let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
+        let ok = unsafe { GetExitCodeProcess(handle, &raw mut code) };
         unsafe {
             CloseHandle(handle);
         }
@@ -829,7 +807,7 @@ mod imp {
         let class = if owner { TokenOwner } else { TokenUser };
         let mut needed = 0u32;
         unsafe {
-            GetTokenInformation(token, class, ptr::null_mut(), 0, &mut needed);
+            GetTokenInformation(token, class, ptr::null_mut(), 0, &raw mut needed);
         }
         if needed == 0 {
             return Err(io::Error::last_os_error());
@@ -841,7 +819,7 @@ mod imp {
                 class,
                 buffer.as_mut_ptr().cast(),
                 needed,
-                &mut needed,
+                &raw mut needed,
             )
         };
         if ok == 0 {
@@ -862,7 +840,7 @@ mod imp {
             return Err(io::Error::last_os_error());
         }
         let mut token: HANDLE = ptr::null_mut();
-        let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
+        let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) };
         let error = io::Error::last_os_error();
         unsafe {
             CloseHandle(process);
@@ -887,7 +865,7 @@ mod imp {
         let status = unsafe {
             GetExtendedTcpTable(
                 ptr::null_mut(),
-                &mut size,
+                &raw mut size,
                 0,
                 u32::from(AF_INET),
                 TCP_TABLE_OWNER_PID_ALL,
@@ -902,7 +880,7 @@ mod imp {
             let status = unsafe {
                 GetExtendedTcpTable(
                     buffer.as_mut_ptr().cast(),
-                    &mut size,
+                    &raw mut size,
                     0,
                     u32::from(AF_INET),
                     TCP_TABLE_OWNER_PID_ALL,
@@ -947,9 +925,7 @@ mod imp {
     }
 
     pub(crate) fn state_dir_user_suffix() -> String {
-        current_user_sid()
-            .map(|sid| hex_encode(&sid))
-            .unwrap_or_else(|_| "unknown".to_owned())
+        current_user_sid().map_or_else(|_| "unknown".to_owned(), |sid| hex_encode(&sid))
     }
 
     pub(crate) fn authenticated_peer_pid(stream: &ControlStream) -> Option<u32> {
@@ -975,13 +951,15 @@ mod imp {
             Some(Protocol::TCP),
         )?;
         let exclusive: i32 = 1;
+        let handle = socket_handle(socket.as_raw_socket())?;
+        let length = i32::try_from(size_of::<i32>()).expect("i32 size fits in i32");
         let result = unsafe {
             setsockopt(
-                socket.as_raw_socket() as SOCKET,
+                handle,
                 SOL_SOCKET,
                 SO_EXCLUSIVEADDRUSE,
                 ptr::from_ref(&exclusive).cast(),
-                size_of::<i32>() as i32,
+                length,
             )
         };
         if result != 0 {
@@ -1016,6 +994,7 @@ mod imp {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .open(path)?;
         ensure_private_path(path)?;
         super::lock_file(&file)?;
@@ -1042,7 +1021,7 @@ mod imp {
 
     fn current_sid(owner: bool) -> io::Result<Vec<u8>> {
         let mut token: HANDLE = ptr::null_mut();
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let result = token_sid(token, owner);
@@ -1064,9 +1043,9 @@ mod imp {
         use std::os::windows::fs::MetadataExt as _;
 
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        std::fs::symlink_metadata(path)
-            .map(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-            .unwrap_or(true)
+        std::fs::symlink_metadata(path).map_or(true, |metadata| {
+            metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        })
     }
 
     pub(crate) fn secure_private_path(path: &Path) -> io::Result<()> {
@@ -1085,9 +1064,9 @@ mod imp {
         access.Trustee.TrusteeType = TRUSTEE_IS_USER;
         access.Trustee.ptstrName = sid.as_ptr().cast_mut().cast();
         let mut acl: *mut ACL = ptr::null_mut();
-        let error = unsafe { SetEntriesInAclW(1, &access, ptr::null(), &mut acl) };
+        let error = unsafe { SetEntriesInAclW(1, &raw const access, ptr::null(), &raw mut acl) };
         if error != 0 {
-            return Err(io::Error::from_raw_os_error(error as i32));
+            return Err(io::Error::from_raw_os_error(error.cast_signed()));
         }
         let path = wide(path);
         let error = unsafe {
@@ -1107,7 +1086,7 @@ mod imp {
             }
         }
         if error != 0 {
-            return Err(io::Error::from_raw_os_error(error as i32));
+            return Err(io::Error::from_raw_os_error(error.cast_signed()));
         }
         Ok(())
     }
@@ -1132,15 +1111,15 @@ mod imp {
                 wide_path.as_ptr(),
                 SE_FILE_OBJECT,
                 info,
-                &mut owner,
+                &raw mut owner,
                 ptr::null_mut(),
-                &mut dacl,
+                &raw mut dacl,
                 ptr::null_mut(),
-                &mut descriptor,
+                &raw mut descriptor,
             )
         };
         if error != 0 {
-            return Err(io::Error::from_raw_os_error(error as i32));
+            return Err(io::Error::from_raw_os_error(error.cast_signed()));
         }
         let result = (|| {
             if owner.is_null()
@@ -1162,8 +1141,8 @@ mod imp {
             if unsafe {
                 GetAclInformation(
                     dacl,
-                    (&mut size as *mut ACL_SIZE_INFORMATION).cast(),
-                    size_of::<ACL_SIZE_INFORMATION>() as u32,
+                    (&raw mut size).cast(),
+                    u32::try_from(size_of::<ACL_SIZE_INFORMATION>()).expect("ACL size fits in u32"),
                     AclSizeInformation,
                 )
             } == 0
@@ -1172,7 +1151,7 @@ mod imp {
             }
             for index in 0..size.AceCount {
                 let mut ace: *mut std::ffi::c_void = ptr::null_mut();
-                if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
+                if unsafe { GetAce(dacl, index, &raw mut ace) } == 0 {
                     return Err(io::Error::last_os_error());
                 }
                 let header = unsafe { &*(ace.cast::<ACE_HEADER>()) };
@@ -1184,7 +1163,7 @@ mod imp {
                     ));
                 }
                 let allowed = unsafe { &*(ace.cast::<ACCESS_ALLOWED_ACE>()) };
-                let sid = (&allowed.SidStart as *const u32).cast_mut().cast();
+                let sid = (&raw const allowed.SidStart).cast_mut().cast();
                 if unsafe { EqualSid(sid, user_sid.as_ptr().cast_mut().cast()) } == 0 {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,

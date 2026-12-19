@@ -125,7 +125,7 @@ impl Handoff {
             )));
         }
         let state_dir = self.state_dir.unwrap_or_else(config::default_state_dir);
-        acquire_server(&candidates, state_dir, self.delay, cancelled)
+        acquire_server(&candidates, &state_dir, self.delay, cancelled)
     }
 }
 
@@ -289,12 +289,12 @@ enum Takeover {
 
 fn acquire_server(
     candidates: &[SocketAddr],
-    state_dir: PathBuf,
+    state_dir: &Path,
     handoff_delay: Duration,
     cancelled: Arc<AtomicBool>,
 ) -> Result<PendingServer, RestartError> {
-    state::prepare_state_dir(&state_dir).map_err(state_error)?;
-    platform::cleanup_stale_control_files(&state_dir, candidates);
+    state::prepare_state_dir(state_dir).map_err(state_error)?;
+    platform::cleanup_stale_control_files(state_dir);
 
     let deadline = Instant::now() + STARTUP_RETRY_TIMEOUT;
     loop {
@@ -302,11 +302,11 @@ fn acquire_server(
             return Err(cancelled_error());
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        match find_active(&state_dir, candidates)? {
+        match find_active(state_dir, candidates)? {
             Discovery::Active(active) => {
                 match take_over(
                     active,
-                    state_dir.clone(),
+                    state_dir,
                     handoff_delay,
                     deadline,
                     Arc::clone(&cancelled),
@@ -400,7 +400,15 @@ fn find_active(state_dir: &Path, candidates: &[SocketAddr]) -> Result<Discovery,
                     stream,
                 }));
             }
-            (platform::Probe::Alive, None) | (platform::Probe::Unknown, _) => pending = true,
+            (platform::Probe::Alive, None) => pending = true,
+            (platform::Probe::Unknown, _) => {
+                if state.pid != 0 && !platform::process_is_alive(state.pid) {
+                    let _ = remove_stale_state(state_dir, &path, &state);
+                    stale_addresses.push(address);
+                } else {
+                    pending = true;
+                }
+            }
             (platform::Probe::Dead, _) => {
                 let _ = remove_stale_state(state_dir, &path, &state);
                 stale_addresses.push(state.public);
@@ -621,12 +629,12 @@ struct LifecycleGuard {
 fn begin_shutdown(shared: &ControlShared) {
     let _ = shared.shutdown.send_replace(true);
     take_public_listener(shared);
-    let state = shared
-        .state
+    let listener = shared
+        .control_listener
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    platform::remove_stale_endpoint(&state.control, &shared.state_dir, &state.token);
+        .take();
+    drop(listener);
     shared.workers.shutdown_streams();
 }
 
@@ -647,7 +655,6 @@ fn create_shared(
     state_path: PathBuf,
     state: StateFile,
     handoff_delay: Duration,
-    state_dir: PathBuf,
     cancelled: Arc<AtomicBool>,
 ) -> (Arc<ControlShared>, watch::Receiver<bool>) {
     let (shutdown, shutdown_rx) = watch::channel(false);
@@ -658,9 +665,9 @@ fn create_shared(
         shutdown,
         handoff: Mutex::new(HandoffState::Idle),
         handoff_delay,
-        state_dir,
         workers: Workers::default(),
         cancelled,
+        control_listener: Mutex::new(None),
     });
     (shared, shutdown_rx)
 }
@@ -678,11 +685,20 @@ fn start_control_workers(
     shared: &Arc<ControlShared>,
     control_listener: ControlListener,
 ) -> Result<(), RestartError> {
+    *shared
+        .control_listener
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(control_listener);
     let accept_shared = Arc::clone(shared);
     if !shared
         .workers
-        .spawn(move || control_accept_loop(&accept_shared, &control_listener))
+        .spawn(move || control_accept_loop(&accept_shared))
     {
+        let _ = shared
+            .control_listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         return Err(worker_error());
     }
     let monitor_shared = Arc::clone(shared);
@@ -691,6 +707,11 @@ fn start_control_workers(
         .spawn(move || ownership_monitor(&monitor_shared))
     {
         let _ = shared.shutdown.send_replace(true);
+        let _ = shared
+            .control_listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         shared.workers.shutdown_streams();
         return Err(worker_error());
     }
@@ -705,7 +726,7 @@ fn start_fresh(
     listener: StdTcpListener,
     clone: StdTcpListener,
     public: SocketAddr,
-    state_dir: PathBuf,
+    state_dir: &Path,
     handoff_delay: Duration,
     cancelled: Arc<AtomicBool>,
 ) -> Result<PendingServer, RestartError> {
@@ -713,7 +734,7 @@ fn start_fresh(
         return Err(cancelled_error());
     }
     let token = state::generate_token()?;
-    let (control_listener, control_endpoint) = ControlListener::bind(&state_dir, &token)?;
+    let (control_listener, control_endpoint) = ControlListener::bind(state_dir, &token)?;
     let state = StateFile {
         protocol: PROTOCOL_VERSION,
         public,
@@ -722,21 +743,14 @@ fn start_fresh(
         token: token.clone(),
         epoch: 1,
     };
-    let path = state::state_path(&state_dir, public);
+    let path = state::state_path(state_dir, public);
     state_call(state::write_state(&path, &state))?;
     if cancelled.load(Ordering::SeqCst) {
         drop(control_listener);
         let _ = state::remove_if_token(&path, &token);
         return Err(cancelled_error());
     }
-    let (shared, shutdown_rx) = create_shared(
-        clone,
-        path.clone(),
-        state,
-        handoff_delay,
-        state_dir,
-        cancelled,
-    );
+    let (shared, shutdown_rx) = create_shared(clone, path.clone(), state, handoff_delay, cancelled);
     if let Err(error) = start_control_workers(&shared, control_listener) {
         let _ = state::remove_if_token(&path, &token);
         return Err(error);
@@ -752,7 +766,7 @@ fn start_fresh(
 #[allow(clippy::too_many_lines)]
 fn take_over(
     active: ActiveProcess,
-    state_dir: PathBuf,
+    state_dir: &Path,
     handoff_delay: Duration,
     retry_deadline: Instant,
     cancelled: Arc<AtomicBool>,
@@ -767,7 +781,7 @@ fn take_over(
         ));
     }
     let new_token = state::generate_token()?;
-    let (control_listener, control_endpoint) = ControlListener::bind(&state_dir, &new_token)?;
+    let (control_listener, control_endpoint) = ControlListener::bind(state_dir, &new_token)?;
     let old_state = active.state;
     let state_path = active.path;
     let next_epoch = old_state
@@ -818,13 +832,8 @@ fn take_over(
         state_path.clone(),
         initial_state.clone(),
         handoff_delay,
-        state_dir,
         cancelled,
     );
-    if shared.cancelled.load(Ordering::SeqCst) {
-        drop(control_listener);
-        return Err(cancelled_error());
-    }
     let ready_sent = write_message(&mut stream, &NewMessage::Ready).is_ok();
     if shared.cancelled.load(Ordering::SeqCst) {
         drop(control_listener);
@@ -1007,29 +1016,46 @@ fn ownership_monitor(shared: &ControlShared) {
             thread::sleep(Duration::from_millis(100));
             continue;
         };
-        let checked = {
-            let Ok(handoff) = shared.handoff.try_lock() else {
-                thread::sleep(Duration::from_millis(100));
-                continue;
-            };
-            *handoff == HandoffState::Idle
-                && *shared
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    == expected
+        let Ok(handoff) = shared.handoff.try_lock() else {
+            thread::sleep(Duration::from_millis(100));
+            continue;
         };
-        if !checked || *shared.shutdown.borrow() {
+        if *handoff != HandoffState::Idle
+            || *shared
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                != expected
+        {
+            drop(handoff);
             thread::sleep(Duration::from_millis(100));
             continue;
         }
-        let owned = current.as_ref().is_some_and(|current| {
-            current.token == expected.token && current.epoch == expected.epoch
-        });
-        if !owned {
-            let _ = shared.shutdown.send_replace(true);
-            return;
+        match current {
+            Some(current) if current.token == expected.token => {
+                if current.epoch != expected.epoch {
+                    *shared
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = current;
+                }
+            }
+            Some(_) => {
+                drop(handoff);
+                let _ = shared.shutdown.send_replace(true);
+                return;
+            }
+            None => {
+                if let Ok(Some(restored)) = state::restore_old(&shared.state_path, None, &expected)
+                {
+                    *shared
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
+                }
+            }
         }
+        drop(handoff);
         thread::sleep(Duration::from_millis(100));
     }
 }
@@ -1048,9 +1074,9 @@ struct ControlShared {
     shutdown: watch::Sender<bool>,
     handoff: Mutex<HandoffState>,
     handoff_delay: Duration,
-    state_dir: PathBuf,
     workers: Workers,
     cancelled: Arc<AtomicBool>,
+    control_listener: Mutex<Option<ControlListener>>,
 }
 
 fn lock_public_listener(shared: &ControlShared) -> MutexGuard<'_, Option<StdTcpListener>> {
@@ -1064,12 +1090,22 @@ fn take_public_listener(shared: &ControlShared) {
     let _ = lock_public_listener(shared).take();
 }
 
-fn control_accept_loop(shared: &Arc<ControlShared>, listener: &ControlListener) {
+fn control_accept_loop(shared: &Arc<ControlShared>) {
     loop {
         if *shared.shutdown.borrow() {
             break;
         }
-        match listener.accept() {
+        let accepted = {
+            let listener = shared
+                .control_listener
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(listener) = listener.as_ref() else {
+                break;
+            };
+            listener.accept()
+        };
+        match accepted {
             Ok(stream) => {
                 if *shared.shutdown.borrow() {
                     drop(stream);
@@ -1119,6 +1155,7 @@ fn handle_control(shared: &Arc<ControlShared>, mut stream: ControlStream) {
     let Some(peer_pid) = platform::authenticated_peer_pid(&stream) else {
         return;
     };
+    let mut probed = false;
     loop {
         let deadline = Instant::now() + platform::CONTROL_TIMEOUT;
         let Ok(Some(hello)) = read_message::<_, Hello>(&mut stream, deadline) else {
@@ -1144,6 +1181,9 @@ fn handle_control(shared: &Arc<ControlShared>, mut stream: ControlStream) {
                 {
                     return;
                 }
+                if probed {
+                    return;
+                }
                 if write_message(
                     &mut stream,
                     &OldMessage::Alive {
@@ -1155,6 +1195,7 @@ fn handle_control(shared: &Arc<ControlShared>, mut stream: ControlStream) {
                 {
                     return;
                 }
+                probed = true;
             }
             Hello::Handoff {
                 protocol,

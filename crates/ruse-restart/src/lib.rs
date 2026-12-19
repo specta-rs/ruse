@@ -145,7 +145,10 @@
 //! and stale records are fenced and removed under the state lock. On Windows
 //! the peer process identity is checked as well; on Unix the state directory
 //! (0700), control socket (0600), and socket-owner permissions restrict access
-//! instead of peer credentials.
+//! instead of peer credentials. On macOS, avoid spawning child processes
+//! while a handoff is being received: the received listener descriptor is
+//! made close-on-exec immediately after receipt, but briefly lacks
+//! `FD_CLOEXEC` during that window.
 //!
 //! # Errors
 //!
