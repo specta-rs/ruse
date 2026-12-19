@@ -24,12 +24,12 @@
 //!    old process's handoff delay (2 seconds by default). If the new process
 //!    crashes during this window, the old process stays active instead of
 //!    draining.
-//! 4. After the delay the old process atomically commits the handoff: the
-//!    discovery file records a fenced offer, the new process claims it, and
-//!    the old process stops accepting, drains its existing connections, and
-//!    exits so its process memory is released. If the old process dies before
-//!    commit, the new process takes ownership of the already-handed-over
-//!    listener.
+//! 4. After the delay the old process sends a commit; the new process
+//!    atomically adopts ownership in the discovery file and confirms it. Once
+//!    the old process verifies the record, it stops accepting, drains its
+//!    existing connections, and exits so its process memory is released. If
+//!    the old process dies before commit, the new process takes ownership of
+//!    the already-handed-over listener.
 //!
 //! Connections are served by `ruse-hyper` directly, not proxied, so streaming,
 //! server-sent events, `WebSocket`s, and keep-alive behave normally. Graceful
@@ -148,8 +148,8 @@
 //! # Errors
 //!
 //! `ruse_hyper::serve` returns [`ruse_hyper::ServeError`]: router validation
-//! failures are [`ServeError::Validation`],
-//! while listener/handoff failures are `ServeError::Io` (restart-specific
+//! failures are [`ruse_hyper::ServeError::Validation`],
+//! while listener/handoff failures are `ruse_hyper::ServeError::Io` (restart-specific
 //! failures are wrapped as [`RestartError`] inside the I/O error source).
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -162,18 +162,12 @@ mod state;
 
 use std::{fmt, io};
 
-use ruse::ValidationError;
-use ruse_hyper::ServeError;
-
 pub use process::{Handoff, handoff};
 pub use ruse_hyper::{DrainOptions, UpgradeDrain};
 
 /// A failure from starting a restartable app.
 #[derive(Debug)]
 pub enum RestartError {
-    /// The router did not pass [`ruse::Router::validate`], so it was never
-    /// served and no handoff was attempted.
-    Validation(ValidationError),
     /// A socket or discovery file operation failed.
     Io(io::Error),
     /// The handoff protocol failed or was interrupted.
@@ -185,7 +179,6 @@ pub enum RestartError {
 impl fmt::Display for RestartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Validation(error) => write!(f, "the router is invalid: {error}"),
             Self::Io(error) => write!(f, "restart failed: {error}"),
             Self::Protocol(message) => write!(f, "restart handoff failed: {message}"),
             Self::State(message) => write!(f, "restart state is invalid: {message}"),
@@ -196,30 +189,14 @@ impl fmt::Display for RestartError {
 impl std::error::Error for RestartError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Validation(error) => Some(error),
             Self::Io(error) => Some(error),
             Self::Protocol(_) | Self::State(_) => None,
         }
     }
 }
 
-impl From<ValidationError> for RestartError {
-    fn from(error: ValidationError) -> Self {
-        Self::Validation(error)
-    }
-}
-
 impl From<io::Error> for RestartError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
-    }
-}
-
-impl From<ServeError> for RestartError {
-    fn from(error: ServeError) -> Self {
-        match error {
-            ServeError::Validation(error) => Self::Validation(error),
-            ServeError::Io(error) => Self::Io(error),
-        }
     }
 }

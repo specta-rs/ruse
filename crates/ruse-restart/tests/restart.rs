@@ -92,7 +92,7 @@ impl Config {
 
 fn server<A>(address: A, router: Router, config: Config) -> ruse_hyper::Serve
 where
-    A: ToSocketAddrs + Send + 'static,
+    A: std::net::ToSocketAddrs + Send + 'static,
 {
     let drain_timeout = config.drain_timeout.unwrap_or(Duration::from_secs(30));
     let upgrades = config

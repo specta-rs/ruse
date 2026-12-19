@@ -20,7 +20,7 @@ pub(crate) enum ControlEndpoint {
     Tcp { address: SocketAddr },
 }
 
-/// The discovery file describing the current (or offered) owner.
+/// The discovery file describing the active owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StateFile {
     pub(crate) protocol: u32,
@@ -29,26 +29,9 @@ pub(crate) struct StateFile {
     pub(crate) pid: u32,
     pub(crate) control: ControlEndpoint,
     pub(crate) token: String,
-    /// Monotonic fencing generation. Every offer, claim, restore, or takeover
-    /// advances the epoch so stale handoffs cannot overwrite newer state.
+    /// Monotonic fencing generation. Every adoption or restore advances the
+    /// epoch so stale handoffs cannot overwrite newer state.
     pub(crate) epoch: u64,
-    /// True once the process named by this record has accepted ownership.
-    pub(crate) accepted: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClaimResult {
-    Claimed,
-    AlreadyAccepted,
-    Aborted,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum OfferCheck {
-    NewAccepted(StateFile),
-    RestoredOld(StateFile),
-    OldStillOwner(StateFile),
-    Superseded(StateFile),
 }
 
 pub(crate) fn prepare_state_dir(state_dir: &Path) -> io::Result<()> {
@@ -132,7 +115,7 @@ pub(crate) fn hex_decode(encoded: &str) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-pub(crate) fn hex_nibble(byte: u8) -> io::Result<u8> {
+fn hex_nibble(byte: u8) -> io::Result<u8> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),
         b'a'..=b'f' => Ok(byte - b'a' + 10),
@@ -144,7 +127,7 @@ pub(crate) fn hex_nibble(byte: u8) -> io::Result<u8> {
     }
 }
 
-fn state_lock_path(path: &Path) -> io::Result<PathBuf> {
+fn with_lock<T>(path: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     let state_dir = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -152,7 +135,9 @@ fn state_lock_path(path: &Path) -> io::Result<PathBuf> {
         )
     })?;
     prepare_state_dir(state_dir)?;
-    Ok(state_dir.join(".lock"))
+    let lock_path = state_dir.join(".lock");
+    let _lock = platform::lock_state_file(&lock_path)?;
+    f()
 }
 
 fn write_state_at_locked(path: &Path, state: &StateFile) -> io::Result<()> {
@@ -191,159 +176,95 @@ fn write_state_at_locked(path: &Path, state: &StateFile) -> io::Result<()> {
     write_result
 }
 
+fn epoch_overflow() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "discovery file epoch cannot be advanced",
+    )
+}
+
 /// Writes a fresh discovery file for a new active process.
 pub(crate) fn write_state(path: &Path, state: &StateFile) -> io::Result<()> {
-    let lock_path = state_lock_path(path)?;
-    let _lock = platform::lock_state_file(&lock_path)?;
-    write_state_at_locked(path, state)
+    with_lock(path, || write_state_at_locked(path, state))
 }
 
-/// Atomically replaces the old owner's state with an offered new owner.
-pub(crate) fn offer_state(
+/// Replaces the recorded owner only if it still matches the expected token and
+/// epoch. This is the single commit point for adopting ownership.
+pub(crate) fn adopt_state(
     path: &Path,
     expected_token: &str,
     expected_epoch: u64,
-    offered: &StateFile,
-) -> io::Result<bool> {
-    let lock_path = state_lock_path(path)?;
-    let _lock = platform::lock_state_file(&lock_path)?;
-    let Some(current) = read_state_unlocked(path)? else {
-        return Ok(false);
-    };
-    if current.token != expected_token || current.epoch != expected_epoch || !current.accepted {
-        return Ok(false);
-    }
-    write_state_at_locked(path, offered)?;
-    Ok(true)
-}
-
-/// Claims an offered state for the new owner.
-pub(crate) fn claim_state(path: &Path, new_token: &str, new_epoch: u64) -> io::Result<ClaimResult> {
-    let lock_path = state_lock_path(path)?;
-    let _lock = platform::lock_state_file(&lock_path)?;
-    let Some(mut current) = read_state_unlocked(path)? else {
-        return Ok(ClaimResult::Aborted);
-    };
-    if current.token != new_token || current.epoch != new_epoch {
-        return Ok(ClaimResult::Aborted);
-    }
-    if current.accepted {
-        return Ok(ClaimResult::AlreadyAccepted);
-    }
-    current.accepted = true;
-    write_state_at_locked(path, &current)?;
-    Ok(ClaimResult::Claimed)
-}
-
-/// Takes over ownership when the previous owner is gone and its state is still
-/// recorded.
-pub(crate) fn takeover_if_old(
-    path: &Path,
-    old_token: &str,
-    old_epoch: u64,
     new_state: &StateFile,
 ) -> io::Result<bool> {
-    let lock_path = state_lock_path(path)?;
-    let _lock = platform::lock_state_file(&lock_path)?;
-    let Some(current) = read_state_unlocked(path)? else {
-        return Ok(false);
-    };
-    if current.token != old_token || current.epoch != old_epoch || !current.accepted {
-        return Ok(false);
-    }
-    write_state_at_locked(path, new_state)?;
-    Ok(true)
-}
-
-/// Resolves an offered handoff after the old process stops waiting for
-/// `Committed`: if the new owner accepted, the offer stands; otherwise the old
-/// process restores itself with a bumped epoch.
-pub(crate) fn finalize_offer(
-    path: &Path,
-    new_token: &str,
-    new_epoch: u64,
-    old_restored: &StateFile,
-) -> io::Result<OfferCheck> {
-    let lock_path = state_lock_path(path)?;
-    let _lock = platform::lock_state_file(&lock_path)?;
-    let Some(current) = read_state_unlocked(path)? else {
-        write_state_at_locked(path, old_restored)?;
-        return Ok(OfferCheck::RestoredOld(old_restored.clone()));
-    };
-    if current.token == new_token {
-        if current.epoch == new_epoch {
-            if current.accepted {
-                return Ok(OfferCheck::NewAccepted(current));
-            }
-            write_state_at_locked(path, old_restored)?;
-            return Ok(OfferCheck::RestoredOld(old_restored.clone()));
+    with_lock(path, || {
+        let Some(current) = read_state_unlocked(path)? else {
+            return Ok(false);
+        };
+        if current.token != expected_token || current.epoch != expected_epoch {
+            return Ok(false);
         }
-        return Ok(OfferCheck::Superseded(current));
-    }
-    if current.token == old_restored.token {
-        if current.epoch >= old_restored.epoch {
-            return Ok(OfferCheck::RestoredOld(current));
-        }
-        return Ok(OfferCheck::OldStillOwner(current));
-    }
-    Ok(OfferCheck::Superseded(current))
+        write_state_at_locked(path, new_state)?;
+        Ok(true)
+    })
 }
 
-pub(crate) fn commit_accepted(path: &Path, new_token: &str, new_epoch: u64) -> io::Result<bool> {
-    let lock_path = state_lock_path(path)?;
-    let _lock = platform::lock_state_file(&lock_path)?;
-    let Some(current) = read_state_unlocked(path)? else {
-        return Ok(false);
-    };
-    Ok(current.token == new_token && current.epoch == new_epoch && current.accepted)
-}
-
-/// Restores the old owner while the discovery file still describes the
-/// expected token and epoch, assigning the old owner an epoch strictly above the
-/// current record so abandoned offers and takeovers stay fenced.
-pub(crate) fn restore_old_fenced(
+/// Restores the old owner if the record still matches `expected` (or is absent
+/// when `expected` is `None`), advancing the epoch above both the old and
+/// current records so stale handoffs stay fenced.
+pub(crate) fn restore_old(
     path: &Path,
-    expected_token: &str,
-    expected_epoch: u64,
-    expected_accepted: Option<bool>,
-    old_template: &StateFile,
+    expected: Option<(&str, u64)>,
+    old: &StateFile,
 ) -> io::Result<Option<StateFile>> {
-    let lock_path = state_lock_path(path)?;
-    let _lock = platform::lock_state_file(&lock_path)?;
-    let Some(current) = read_state_unlocked(path)? else {
-        return Ok(None);
-    };
-    if current.token != expected_token
-        || current.epoch != expected_epoch
-        || expected_accepted.is_some_and(|accepted| current.accepted != accepted)
-    {
-        return Ok(None);
-    }
-    let next_epoch = current.epoch.checked_add(1).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "discovery file epoch cannot be advanced",
-        )
-    })?;
-    let epoch = old_template.epoch.max(next_epoch);
-    let restored = StateFile {
-        epoch,
-        accepted: true,
-        ..old_template.clone()
-    };
-    write_state_at_locked(path, &restored)?;
-    Ok(Some(restored))
+    with_lock(path, || {
+        let current = read_state_unlocked(path)?;
+        let matches = match (&current, expected) {
+            (None, None) => true,
+            (Some(current), Some((token, epoch))) => {
+                current.token == token && current.epoch == epoch
+            }
+            _ => false,
+        };
+        if !matches {
+            return Ok(None);
+        }
+        let old_next = old.epoch.checked_add(1).ok_or_else(epoch_overflow)?;
+        let epoch = match &current {
+            Some(current) => old_next.max(current.epoch.checked_add(1).ok_or_else(epoch_overflow)?),
+            None => old_next,
+        };
+        let restored = StateFile {
+            epoch,
+            ..old.clone()
+        };
+        write_state_at_locked(path, &restored)?;
+        Ok(Some(restored))
+    })
 }
 
-/// Writes a discovery file only if no record currently exists.
-pub(crate) fn write_if_absent(path: &Path, state: &StateFile) -> io::Result<bool> {
-    let lock_path = state_lock_path(path)?;
-    let _lock = platform::lock_state_file(&lock_path)?;
-    if read_state_unlocked(path)?.is_some() {
-        return Ok(false);
-    }
-    write_state_at_locked(path, state)?;
-    Ok(true)
+pub(crate) fn is_owner(path: &Path, token: &str, epoch: u64) -> io::Result<bool> {
+    with_lock(path, || {
+        let Some(current) = read_state_unlocked(path)? else {
+            return Ok(false);
+        };
+        Ok(current.token == token && current.epoch == epoch)
+    })
+}
+
+fn remove_if_locked(path: &Path, matches: impl FnOnce(&StateFile) -> bool) -> io::Result<bool> {
+    with_lock(path, || {
+        let Some(current) = read_state_unlocked(path)? else {
+            return Ok(false);
+        };
+        if !matches(&current) {
+            return Ok(false);
+        }
+        match fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    })
 }
 
 /// Removes a discovery record only if it still matches the stale snapshot.
@@ -352,19 +273,13 @@ pub(crate) fn remove_stale_if_matches(
     expected_token: &str,
     expected_epoch: u64,
 ) -> io::Result<bool> {
-    let lock_path = state_lock_path(path)?;
-    let _lock = platform::lock_state_file(&lock_path)?;
-    let Some(current) = read_state_unlocked(path)? else {
-        return Ok(false);
-    };
-    if current.token != expected_token || current.epoch != expected_epoch {
-        return Ok(false);
-    }
-    match fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
+    remove_if_locked(path, |current| {
+        current.token == expected_token && current.epoch == expected_epoch
+    })
+}
+
+pub(crate) fn remove_if_token(path: &Path, token: &str) -> bool {
+    remove_if_locked(path, |current| current.token == token).unwrap_or(false)
 }
 
 pub(crate) fn read_state(path: &Path) -> io::Result<Option<StateFile>> {
@@ -415,22 +330,6 @@ fn read_state_unlocked(path: &Path) -> io::Result<Option<StateFile>> {
         .map(Some)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
-
-pub(crate) fn remove_if_token(path: &Path, token: &str) -> bool {
-    let Ok(lock_path) = state_lock_path(path) else {
-        return false;
-    };
-    let Ok(_lock) = platform::lock_state_file(&lock_path) else {
-        return false;
-    };
-    if let Ok(Some(state)) = read_state_unlocked(path)
-        && state.token == token
-    {
-        return fs::remove_file(path).is_ok();
-    }
-    false
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -446,10 +345,10 @@ mod tests {
         dir
     }
 
-    fn state(dir: &Path, token_byte: u8, epoch: u64, accepted: bool) -> StateFile {
+    fn state(dir: &Path, token_byte: u8, epoch: u64) -> StateFile {
         let token = char::from(token_byte).to_string().repeat(64);
         StateFile {
-            protocol: 5,
+            protocol: 6,
             public: "127.0.0.1:3000".parse().unwrap(),
             pid: std::process::id(),
             control: ControlEndpoint::Unix {
@@ -457,74 +356,45 @@ mod tests {
             },
             token,
             epoch,
-            accepted,
         }
     }
 
     #[test]
-    fn superseded_records_do_not_count_as_committed_and_can_be_fenced() {
+    fn state_transitions_are_fenced() {
         let dir = temp_dir();
         prepare_state_dir(&dir).unwrap();
         let address = "127.0.0.1:3000".parse().unwrap();
         let path = state_path(&dir, address);
-        let old = state(&dir, b'a', 1, true);
+        let old = state(&dir, b'a', 1);
+        let new = state(&dir, b'b', 2);
+        let third = state(&dir, b'c', 3);
         write_state(&path, &old).unwrap();
-        let offered = state(&dir, b'b', 2, false);
-        assert!(offer_state(&path, &old.token, old.epoch, &offered).unwrap());
-        let old_restored = StateFile {
-            epoch: 3,
-            accepted: true,
-            ..old.clone()
-        };
-        let superseding = state(&dir, b'c', 3, false);
-        write_state(&path, &superseding).unwrap();
 
-        let check = finalize_offer(&path, &offered.token, offered.epoch, &old_restored).unwrap();
-        assert!(
-            matches!(check, OfferCheck::Superseded(current) if !current.accepted && current.epoch > offered.epoch)
-        );
+        assert!(!adopt_state(&path, &new.token, new.epoch, &new).unwrap());
+        assert_eq!(read_state(&path).unwrap().unwrap(), old);
+        assert!(adopt_state(&path, &old.token, old.epoch, &new).unwrap());
+        assert_eq!(read_state(&path).unwrap().unwrap(), new);
+        assert!(!adopt_state(&path, &old.token, old.epoch, &third).unwrap());
+        assert!(adopt_state(&path, &new.token, new.epoch, &third).unwrap());
+        assert!(is_owner(&path, &third.token, third.epoch).unwrap());
+        assert!(!is_owner(&path, &old.token, old.epoch).unwrap());
 
-        let restored = restore_old_fenced(
-            &path,
-            &superseding.token,
-            superseding.epoch,
-            Some(false),
-            &old_restored,
-        )
-        .unwrap()
-        .expect("the old owner is restored above the superseding epoch");
+        let restored = restore_old(&path, Some((&third.token, third.epoch)), &old)
+            .unwrap()
+            .expect("the old owner is restored above the superseding epoch");
         assert_eq!(restored.epoch, 4);
         assert_eq!(restored.token, old.token);
         assert_eq!(read_state(&path).unwrap().unwrap(), restored);
         assert!(
-            restore_old_fenced(
-                &path,
-                &superseding.token,
-                superseding.epoch,
-                Some(false),
-                &old_restored,
-            )
-            .unwrap()
-            .is_none()
+            restore_old(&path, Some((&third.token, third.epoch)), &old)
+                .unwrap()
+                .is_none()
         );
 
-        let accepted = StateFile {
-            accepted: true,
-            ..superseding.clone()
-        };
-        write_state(&path, &accepted).unwrap();
-        let check = finalize_offer(&path, &offered.token, offered.epoch, &old_restored).unwrap();
-        assert!(matches!(check, OfferCheck::Superseded(current) if current.accepted));
-        let restored = restore_old_fenced(
-            &path,
-            &accepted.token,
-            accepted.epoch,
-            Some(true),
-            &old_restored,
-        )
-        .unwrap()
-        .expect("an unreachable accepted owner can still be fenced by the old owner");
-        assert_eq!(restored.epoch, 4);
+        fs::remove_file(&path).unwrap();
+        let restored = restore_old(&path, None, &old).unwrap().unwrap();
+        assert_eq!(restored.epoch, 2);
+        assert!(restore_old(&path, None, &old).unwrap().is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -534,9 +404,9 @@ mod tests {
         prepare_state_dir(&dir).unwrap();
         let address = "127.0.0.1:3000".parse().unwrap();
         let path = state_path(&dir, address);
-        let stale = state(&dir, b'a', 1, true);
+        let stale = state(&dir, b'a', 1);
         write_state(&path, &stale).unwrap();
-        let fresh = state(&dir, b'b', 2, true);
+        let fresh = state(&dir, b'b', 2);
         write_state(&path, &fresh).unwrap();
         assert!(
             !remove_stale_if_matches(&path, &stale.token, stale.epoch).unwrap(),

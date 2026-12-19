@@ -6,8 +6,6 @@
 
 use std::time::Duration;
 
-use crate::state::ControlEndpoint;
-
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -27,14 +25,14 @@ mod imp {
         net::{SocketAddr, TcpListener},
         os::unix::{
             fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
-            io::{AsFd as _, AsRawFd as _},
+            io::AsFd as _,
+            net::{UnixListener, UnixStream},
         },
         path::{Path, PathBuf},
         time::{Duration, Instant},
     };
 
     use rustix::{
-        fs::FlockOperation,
         io::{FdFlags, fcntl_setfd},
         net::{
             RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
@@ -42,35 +40,30 @@ mod imp {
         },
     };
     use socket2::{Domain, Protocol, Socket, Type};
-    use tokio::net::{UnixListener as TokioUnixListener, UnixStream as TokioUnixStream};
 
     use super::{CONNECT_TIMEOUT, Probe};
     use crate::{
         protocol::{
-            Hello, OldMessage, PROTOCOL_VERSION, encode_message,
-            read_message_blocking_with_timeout, write_message_blocking,
+            Hello, OldMessage, PROTOCOL_VERSION, encode_message, read_message, write_message,
         },
         state::ControlEndpoint,
     };
 
-    pub(crate) type ControlStream = TokioUnixStream;
-    pub(crate) type StdControlStream = std::os::unix::net::UnixStream;
+    pub(crate) type ControlStream = UnixStream;
 
     pub(crate) struct ControlListener {
-        inner: TokioUnixListener,
+        inner: UnixListener,
         path: PathBuf,
     }
 
     impl ControlListener {
-        #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
-        pub(crate) async fn bind(
-            state_dir: &Path,
-            token: &str,
-        ) -> io::Result<(Self, ControlEndpoint)> {
+        pub(crate) fn bind(state_dir: &Path, token: &str) -> io::Result<(Self, ControlEndpoint)> {
             let suffix = &token[..token.len().min(16)];
             let path = state_dir.join(format!("s-{suffix}.sock"));
-            let listener = TokioUnixListener::bind(&path)?;
-            if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600)) {
+            let listener = UnixListener::bind(&path)?;
+            if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+                .and_then(|()| listener.set_nonblocking(true))
+            {
                 let _ = fs::remove_file(&path);
                 return Err(error);
             }
@@ -83,8 +76,10 @@ mod imp {
             ))
         }
 
-        pub(crate) async fn accept(&self) -> io::Result<ControlStream> {
-            self.inner.accept().await.map(|(stream, _)| stream)
+        pub(crate) fn accept(&self) -> io::Result<ControlStream> {
+            let (stream, _) = self.inner.accept()?;
+            stream.set_nonblocking(false)?;
+            Ok(stream)
         }
     }
 
@@ -94,32 +89,19 @@ mod imp {
         }
     }
 
-    pub(crate) async fn connect(endpoint: &ControlEndpoint) -> io::Result<ControlStream> {
+    fn connect_unix(path: &Path, timeout: Duration) -> io::Result<ControlStream> {
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        let address = socket2::SockAddr::unix(path)?;
+        socket.connect_timeout(&address, timeout)?;
+        Ok(socket.into())
+    }
+
+    pub(crate) fn connect(endpoint: &ControlEndpoint) -> io::Result<ControlStream> {
         let ControlEndpoint::Unix { path } = endpoint;
-        match tokio::time::timeout(CONNECT_TIMEOUT, TokioUnixStream::connect(path)).await {
-            Ok(result) => result,
-            Err(_) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "timed out connecting to the active process",
-            )),
-        }
+        connect_unix(path, CONNECT_TIMEOUT)
     }
 
-    pub(crate) fn into_std(stream: ControlStream) -> io::Result<StdControlStream> {
-        let stream = stream.into_std()?;
-        stream.set_nonblocking(false)?;
-        Ok(stream)
-    }
-
-    pub(crate) fn from_std(stream: StdControlStream) -> io::Result<ControlStream> {
-        stream.set_nonblocking(true)?;
-        TokioUnixStream::from_std(stream)
-    }
-
-    pub(crate) fn set_stream_timeouts(
-        stream: &StdControlStream,
-        timeout: Duration,
-    ) -> io::Result<()> {
+    pub(crate) fn set_stream_timeouts(stream: &ControlStream, timeout: Duration) -> io::Result<()> {
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))
     }
@@ -138,7 +120,7 @@ mod imp {
     }
 
     /// Waits for `duration`, returning true if the peer stayed connected.
-    pub(crate) fn wait_for_peer(stream: &mut StdControlStream, duration: Duration) -> bool {
+    pub(crate) fn wait_for_peer(stream: &mut ControlStream, duration: Duration) -> bool {
         if duration.is_zero() {
             return true;
         }
@@ -169,7 +151,7 @@ mod imp {
     }
 
     pub(crate) fn send_listener(
-        stream: &mut StdControlStream,
+        stream: &mut ControlStream,
         listener: &TcpListener,
         _peer_pid: u32,
         handoff_delay: Duration,
@@ -224,7 +206,7 @@ mod imp {
     }
 
     pub(crate) fn recv_listener(
-        stream: &mut StdControlStream,
+        stream: &mut ControlStream,
         deadline: Instant,
     ) -> io::Result<(TcpListener, Duration)> {
         let mut data = Vec::new();
@@ -330,36 +312,23 @@ mod imp {
         timeout: Duration,
     ) -> Probe {
         let ControlEndpoint::Unix { path } = endpoint;
-        let Ok(socket) = Socket::new(Domain::UNIX, Type::STREAM, None) else {
-            return Probe::Unknown;
-        };
-        let address = match socket2::SockAddr::unix(path) {
-            Ok(address) => address,
+        let mut stream = match connect_unix(path, timeout) {
+            Ok(stream) => stream,
             Err(error) => {
-                return if error.kind() == io::ErrorKind::NotFound {
+                return if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                ) {
                     Probe::Dead
                 } else {
                     Probe::Unknown
                 };
             }
         };
-        if let Err(error) = socket.connect_timeout(&address, timeout) {
-            return if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound
-                    | io::ErrorKind::ConnectionRefused
-                    | io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-            ) {
-                Probe::Dead
-            } else {
-                Probe::Unknown
-            };
-        }
-        let mut stream: std::os::unix::net::UnixStream = socket.into();
-        if stream.set_read_timeout(Some(CONNECT_TIMEOUT)).is_err()
-            || stream.set_write_timeout(Some(CONNECT_TIMEOUT)).is_err()
-        {
+        if set_stream_timeouts(&stream, CONNECT_TIMEOUT).is_err() {
             return Probe::Unknown;
         }
         let hello = Hello {
@@ -371,11 +340,11 @@ mod imp {
             new_token: "0".repeat(64),
             probe: true,
         };
-        if write_message_blocking(&mut stream, &hello).is_err() {
+        if write_message(&mut stream, &hello).is_err() {
             return Probe::Unknown;
         }
         let deadline = Instant::now() + CONNECT_TIMEOUT;
-        match read_message_blocking_with_timeout::<_, OldMessage>(&mut stream, deadline) {
+        match read_message::<_, OldMessage>(&mut stream, deadline) {
             Ok(Some(OldMessage::Alive {
                 token: actual_token,
                 epoch: actual_epoch,
@@ -404,11 +373,11 @@ mod imp {
         }
     }
 
-    pub(crate) fn try_clone_stream(stream: &StdControlStream) -> io::Result<StdControlStream> {
+    pub(crate) fn try_clone_stream(stream: &ControlStream) -> io::Result<ControlStream> {
         stream.try_clone()
     }
 
-    pub(crate) fn shutdown_stream(stream: &StdControlStream) {
+    pub(crate) fn shutdown_stream(stream: &ControlStream) {
         let _ = stream.shutdown(std::net::Shutdown::Both);
     }
 
@@ -425,10 +394,7 @@ mod imp {
         Ok(socket.into())
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn cleanup_stale_control_files(state_dir: &Path, candidates: &[SocketAddr]) {
-        use std::collections::HashSet;
-
         let uid = rustix::process::geteuid().as_raw();
         let Ok(entries) = fs::read_dir(state_dir) else {
             return;
@@ -462,20 +428,6 @@ mod imp {
                 remove_stale_endpoint(&state.control, state_dir, &state.token);
             }
         }
-        let mut referenced = HashSet::new();
-        for entry in &entries {
-            if entry.path().extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
-            if let Ok(bytes) = fs::read(entry.path())
-                && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
-                && let Some(token) = value.get("token").and_then(|token| token.as_str())
-                && token.is_ascii()
-                && token.len() >= 16
-            {
-                referenced.insert(token[..16].to_owned());
-            }
-        }
         for entry in entries {
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -487,24 +439,23 @@ mod imp {
             if metadata.uid() != uid {
                 continue;
             }
+            let old = |seconds| {
+                metadata
+                    .modified()
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age > Duration::from_secs(seconds))
+            };
             if name.len() >= 7
                 && name.starts_with("s-")
                 && Path::new(name)
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("sock"))
             {
-                if referenced.contains(&name[2..name.len().saturating_sub(5)]) {
-                    continue;
-                }
-                let old = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|modified| modified.elapsed().ok())
-                    .is_some_and(|age| age > Duration::from_secs(300));
-                if old
+                if old(300)
                     && metadata.file_type().is_socket()
                     && matches!(
-                        std::os::unix::net::UnixStream::connect(&path),
+                        UnixStream::connect(&path),
                         Err(error)
                             if matches!(
                                 error.kind(),
@@ -517,13 +468,7 @@ mod imp {
                 {
                     let _ = fs::remove_file(&path);
                 }
-            } else if name.starts_with(".tmp-")
-                && metadata
-                    .modified()
-                    .ok()
-                    .and_then(|modified| modified.elapsed().ok())
-                    .is_some_and(|age| age > Duration::from_secs(3600))
-            {
+            } else if name.starts_with(".tmp-") && old(3600) {
                 let _ = fs::remove_file(&path);
             }
         }
@@ -542,37 +487,19 @@ mod imp {
         }
     }
 
-    pub(crate) struct StateLock {
-        file: File,
-    }
-
-    impl Drop for StateLock {
-        fn drop(&mut self) {
-            let _ = rustix::fs::flock(&self.file, FlockOperation::Unlock);
-        }
-    }
-
-    pub(crate) fn lock_state_file(path: &Path) -> io::Result<StateLock> {
+    pub(crate) fn lock_state_file(path: &Path) -> io::Result<File> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true);
         options.mode(0o600);
         let file = options.open(path)?;
-        rustix::fs::flock(&file, FlockOperation::LockExclusive).map_err(io::Error::from)?;
-        Ok(StateLock { file })
+        file.lock()?;
+        Ok(file)
     }
 
     pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
         fs::rename(from, to)
     }
-
-    // Keep the raw-fd import exercised for platforms where AsFd and AsRawFd
-    // differ; the transport uses `as_fd` for ancillary data.
-    #[allow(dead_code)]
-    fn _raw_fd(stream: &StdControlStream) -> i32 {
-        stream.as_raw_fd()
-    }
 }
-
 #[cfg(windows)]
 mod imp {
     #![allow(unsafe_code)]
@@ -581,10 +508,10 @@ mod imp {
         fs::{File, OpenOptions},
         io,
         mem::{MaybeUninit, size_of, zeroed},
-        net::{Ipv4Addr, SocketAddr, TcpListener},
+        net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
         os::windows::{
             ffi::OsStrExt as _,
-            io::{AsRawHandle as _, AsRawSocket as _, FromRawSocket as _, OwnedSocket, RawSocket},
+            io::{AsRawSocket as _, FromRawSocket as _, OwnedSocket, RawSocket},
         },
         path::Path,
         ptr,
@@ -592,7 +519,6 @@ mod imp {
     };
 
     use socket2::{Domain, Protocol, Socket, Type};
-    use tokio::net::TcpListener as TokioTcpListener;
     use windows_sys::Win32::{
         Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, HLOCAL, LocalFree},
         NetworkManagement::IpHelper::{
@@ -611,14 +537,10 @@ mod imp {
             ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
             DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, GetLengthSid,
             GetTokenInformation, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-            PROTECTED_DACL_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_OWNER,
-            TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
+            PROTECTED_DACL_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY,
+            TokenOwner, TokenUser,
         },
-        Storage::FileSystem::{
-            LOCKFILE_EXCLUSIVE_LOCK, LockFileEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-            MoveFileExW, UnlockFileEx,
-        },
-        System::IO::OVERLAPPED,
+        Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW},
         System::Threading::{
             GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
             PROCESS_QUERY_LIMITED_INFORMATION,
@@ -628,67 +550,56 @@ mod imp {
     use super::{CONNECT_TIMEOUT, Probe};
     use crate::{
         protocol::{
-            Hello, OldMessage, PROTOCOL_VERSION, hex_decode, hex_encode,
-            read_message_blocking_with_timeout, write_message_blocking,
+            Hello, OldMessage, PROTOCOL_VERSION, hex_decode, hex_encode, read_message,
+            write_message,
         },
         state::ControlEndpoint,
     };
 
-    pub(crate) type ControlStream = tokio::net::TcpStream;
-    pub(crate) type StdControlStream = std::net::TcpStream;
+    pub(crate) type ControlStream = TcpStream;
 
     pub(crate) struct ControlListener {
-        inner: TokioTcpListener,
+        inner: TcpListener,
     }
 
     impl ControlListener {
-        pub(crate) async fn bind(
-            _state_dir: &Path,
-            _token: &str,
-        ) -> io::Result<(Self, ControlEndpoint)> {
+        pub(crate) fn bind(_state_dir: &Path, _token: &str) -> io::Result<(Self, ControlEndpoint)> {
             let listener = bind_public_listener(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
             let address = listener.local_addr()?;
             listener.set_nonblocking(true)?;
-            let inner = TokioTcpListener::from_std(listener)?;
-            Ok((Self { inner }, ControlEndpoint::Tcp { address }))
+            Ok((Self { inner: listener }, ControlEndpoint::Tcp { address }))
         }
 
-        pub(crate) async fn accept(&self) -> io::Result<ControlStream> {
-            self.inner.accept().await.map(|(stream, _)| stream)
+        pub(crate) fn accept(&self) -> io::Result<ControlStream> {
+            let (stream, _) = self.inner.accept()?;
+            stream.set_nonblocking(false)?;
+            Ok(stream)
         }
     }
 
-    pub(crate) async fn connect(endpoint: &ControlEndpoint) -> io::Result<ControlStream> {
+    pub(crate) fn connect(endpoint: &ControlEndpoint) -> io::Result<ControlStream> {
         let ControlEndpoint::Tcp { address } = endpoint;
-        match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(address)).await {
-            Ok(result) => result,
-            Err(_) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "timed out connecting to the active process",
-            )),
-        }
+        TcpStream::connect_timeout(address, CONNECT_TIMEOUT).map_err(|error| {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "timed out connecting to the active process",
+                )
+            } else {
+                error
+            }
+        })
     }
 
-    pub(crate) fn into_std(stream: ControlStream) -> io::Result<StdControlStream> {
-        let stream = stream.into_std()?;
-        stream.set_nonblocking(false)?;
-        Ok(stream)
-    }
-
-    pub(crate) fn from_std(stream: StdControlStream) -> io::Result<ControlStream> {
-        stream.set_nonblocking(true)?;
-        tokio::net::TcpStream::from_std(stream)
-    }
-
-    pub(crate) fn set_stream_timeouts(
-        stream: &StdControlStream,
-        timeout: Duration,
-    ) -> io::Result<()> {
+    pub(crate) fn set_stream_timeouts(stream: &ControlStream, timeout: Duration) -> io::Result<()> {
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))
     }
 
-    pub(crate) fn wait_for_peer(stream: &mut StdControlStream, duration: Duration) -> bool {
+    pub(crate) fn wait_for_peer(stream: &mut ControlStream, duration: Duration) -> bool {
         if duration.is_zero() {
             return true;
         }
@@ -762,14 +673,14 @@ mod imp {
     }
 
     pub(crate) fn send_listener(
-        stream: &mut StdControlStream,
+        stream: &mut ControlStream,
         listener: &TcpListener,
         peer_pid: u32,
         handoff_delay: Duration,
     ) -> io::Result<()> {
         let info = duplicate_socket(listener, peer_pid)?;
         let handoff_delay_ms = u64::try_from(handoff_delay.as_millis()).unwrap_or(u64::MAX);
-        write_message_blocking(
+        write_message(
             stream,
             &OldMessage::Listener {
                 info: Some(hex_encode(&info)),
@@ -779,10 +690,10 @@ mod imp {
     }
 
     pub(crate) fn recv_listener(
-        stream: &mut StdControlStream,
+        stream: &mut ControlStream,
         deadline: Instant,
     ) -> io::Result<(TcpListener, Duration)> {
-        match read_message_blocking_with_timeout::<_, OldMessage>(stream, deadline)? {
+        match read_message::<_, OldMessage>(stream, deadline)? {
             Some(OldMessage::Listener {
                 info: Some(info),
                 handoff_delay_ms,
@@ -816,7 +727,7 @@ mod imp {
         timeout: Duration,
     ) -> Probe {
         let ControlEndpoint::Tcp { address } = endpoint;
-        let mut stream = match std::net::TcpStream::connect_timeout(address, timeout) {
+        let mut stream = match TcpStream::connect_timeout(address, timeout) {
             Ok(stream) => stream,
             Err(error) => {
                 return if matches!(
@@ -825,6 +736,7 @@ mod imp {
                         | io::ErrorKind::ConnectionRefused
                         | io::ErrorKind::ConnectionReset
                         | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::TimedOut
                 ) || matches!(error.raw_os_error(), Some(10061 | 10054 | 10053))
                 {
                     Probe::Dead
@@ -833,12 +745,10 @@ mod imp {
                 };
             }
         };
-        if stream.set_read_timeout(Some(CONNECT_TIMEOUT)).is_err()
-            || stream.set_write_timeout(Some(CONNECT_TIMEOUT)).is_err()
-        {
+        if set_stream_timeouts(&stream, CONNECT_TIMEOUT).is_err() {
             return Probe::Unknown;
         }
-        if !stream_matches_pid(&stream, expected_pid) {
+        if connection_owner(&stream) != Some(expected_pid) {
             return Probe::Unknown;
         }
         let hello = Hello {
@@ -850,11 +760,11 @@ mod imp {
             new_token: "0".repeat(64),
             probe: true,
         };
-        if write_message_blocking(&mut stream, &hello).is_err() {
+        if write_message(&mut stream, &hello).is_err() {
             return Probe::Unknown;
         }
         let deadline = Instant::now() + CONNECT_TIMEOUT;
-        match read_message_blocking_with_timeout::<_, OldMessage>(&mut stream, deadline) {
+        match read_message::<_, OldMessage>(&mut stream, deadline) {
             Ok(Some(OldMessage::Alive {
                 token: actual_token,
                 epoch: actual_epoch,
@@ -863,52 +773,25 @@ mod imp {
         }
     }
 
-    fn stream_matches_pid(stream: &std::net::TcpStream, expected_pid: u32) -> bool {
+    fn connection_owner(stream: &ControlStream) -> Option<u32> {
         let (Ok(local), Ok(peer)) = (stream.local_addr(), stream.peer_addr()) else {
-            return false;
+            return None;
         };
         let (SocketAddr::V4(local), SocketAddr::V4(peer)) = (local, peer) else {
-            return false;
+            return None;
         };
-        let Some(server_pid) = tcp_owner_pid(
+        let remote_pid = tcp_owner_pid(
             peer.ip().octets(),
             peer.port(),
             local.ip().octets(),
             local.port(),
-        ) else {
-            return false;
-        };
-        if server_pid != expected_pid {
-            return false;
-        }
-        let Ok(current) = current_user_sid() else {
-            return false;
-        };
-        process_user_sid(server_pid).is_ok_and(|sid| sid == current)
+        )?;
+        let current = current_user_sid().ok()?;
+        (process_user_sid(remote_pid).ok()? == current).then_some(remote_pid)
     }
 
     pub(crate) fn connection_matches_pid(stream: &ControlStream, pid: u32) -> bool {
-        let (Ok(local), Ok(peer)) = (stream.local_addr(), stream.peer_addr()) else {
-            return false;
-        };
-        let (SocketAddr::V4(local), SocketAddr::V4(peer)) = (local, peer) else {
-            return false;
-        };
-        let Some(server_pid) = tcp_owner_pid(
-            peer.ip().octets(),
-            peer.port(),
-            local.ip().octets(),
-            local.port(),
-        ) else {
-            return false;
-        };
-        if server_pid != pid {
-            return false;
-        }
-        let Ok(current) = current_user_sid() else {
-            return false;
-        };
-        process_user_sid(server_pid).is_ok_and(|sid| sid == current)
+        connection_owner(stream) == Some(pid)
     }
 
     pub(crate) fn process_is_alive(pid: u32) -> bool {
@@ -927,40 +810,11 @@ mod imp {
         ok == 0 || code == 259
     }
 
-    fn token_user_sid(token: HANDLE) -> io::Result<Vec<u8>> {
+    fn token_sid(token: HANDLE, owner: bool) -> io::Result<Vec<u8>> {
+        let class = if owner { TokenOwner } else { TokenUser };
         let mut needed = 0u32;
         unsafe {
-            GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
-        }
-        if needed == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut buffer = vec![0u8; needed as usize];
-        let ok = unsafe {
-            GetTokenInformation(
-                token,
-                TokenUser,
-                buffer.as_mut_ptr().cast(),
-                needed,
-                &mut needed,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let user = unsafe { &*(buffer.as_ptr().cast::<TOKEN_USER>()) };
-        let sid = user.User.Sid;
-        let length = unsafe { GetLengthSid(sid) } as usize;
-        if length == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), length) }.to_vec())
-    }
-
-    fn token_owner_sid(token: HANDLE) -> io::Result<Vec<u8>> {
-        let mut needed = 0u32;
-        unsafe {
-            GetTokenInformation(token, TokenOwner, ptr::null_mut(), 0, &mut needed);
+            GetTokenInformation(token, class, ptr::null_mut(), 0, &mut needed);
         }
         if needed == 0 {
             return Err(io::Error::last_os_error());
@@ -969,7 +823,7 @@ mod imp {
         let ok = unsafe {
             GetTokenInformation(
                 token,
-                TokenOwner,
+                class,
                 buffer.as_mut_ptr().cast(),
                 needed,
                 &mut needed,
@@ -978,25 +832,13 @@ mod imp {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        let owner = unsafe { &*(buffer.as_ptr().cast::<TOKEN_OWNER>()) };
-        let sid = owner.Owner;
+        // Both TOKEN_USER and TOKEN_OWNER start with the SID pointer.
+        let sid = unsafe { ptr::read_unaligned(buffer.as_ptr().cast::<*mut std::ffi::c_void>()) };
         let length = unsafe { GetLengthSid(sid) } as usize;
         if length == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), length) }.to_vec())
-    }
-
-    fn current_owner_sid() -> io::Result<Vec<u8>> {
-        let mut token: HANDLE = ptr::null_mut();
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let result = token_owner_sid(token);
-        unsafe {
-            CloseHandle(token);
-        }
-        result
     }
 
     fn process_user_sid(pid: u32) -> io::Result<Vec<u8>> {
@@ -1013,7 +855,7 @@ mod imp {
         if ok == 0 {
             return Err(error);
         }
-        let result = token_user_sid(token);
+        let result = token_sid(token, false);
         unsafe {
             CloseHandle(token);
         }
@@ -1096,32 +938,18 @@ mod imp {
     }
 
     pub(crate) fn authenticated_peer_pid(stream: &ControlStream) -> Option<u32> {
-        let (Ok(local), Ok(peer)) = (stream.local_addr(), stream.peer_addr()) else {
-            return None;
-        };
-        let (SocketAddr::V4(local), SocketAddr::V4(peer)) = (local, peer) else {
-            return None;
-        };
-        let pid = tcp_owner_pid(
-            peer.ip().octets(),
-            peer.port(),
-            local.ip().octets(),
-            local.port(),
-        )?;
-        let current = current_user_sid().ok()?;
-        let sid = process_user_sid(pid).ok()?;
-        (sid == current).then_some(pid)
+        connection_owner(stream)
     }
 
     pub(crate) fn validate_peer_pid(authenticated: u32, claimed: u32) -> bool {
         authenticated != 0 && claimed != 0 && authenticated == claimed
     }
 
-    pub(crate) fn try_clone_stream(stream: &StdControlStream) -> io::Result<StdControlStream> {
+    pub(crate) fn try_clone_stream(stream: &ControlStream) -> io::Result<ControlStream> {
         stream.try_clone()
     }
 
-    pub(crate) fn shutdown_stream(stream: &StdControlStream) {
+    pub(crate) fn shutdown_stream(stream: &ControlStream) {
         let _ = stream.shutdown(std::net::Shutdown::Both);
     }
 
@@ -1195,26 +1023,7 @@ mod imp {
         Ok(())
     }
 
-    pub(crate) struct StateLock {
-        file: File,
-        overlapped: OVERLAPPED,
-    }
-
-    impl Drop for StateLock {
-        fn drop(&mut self) {
-            unsafe {
-                UnlockFileEx(
-                    self.file.as_raw_handle() as HANDLE,
-                    0,
-                    1,
-                    0,
-                    &mut self.overlapped,
-                );
-            }
-        }
-    }
-
-    pub(crate) fn lock_state_file(path: &Path) -> io::Result<StateLock> {
+    pub(crate) fn lock_state_file(path: &Path) -> io::Result<File> {
         if path.exists() {
             secure_private_path(path)?;
         }
@@ -1224,26 +1033,12 @@ mod imp {
             .create(true)
             .open(path)?;
         secure_private_path(path)?;
-        let mut overlapped: OVERLAPPED = unsafe { zeroed() };
-        let result = unsafe {
-            LockFileEx(
-                file.as_raw_handle() as HANDLE,
-                LOCKFILE_EXCLUSIVE_LOCK,
-                0,
-                1,
-                0,
-                &mut overlapped,
-            )
-        };
-        if result == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(StateLock { file, overlapped })
+        file.lock()?;
+        Ok(file)
     }
 
     pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-        let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
-        let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+        let (from, to) = (wide(from), wide(to));
         let result = unsafe {
             MoveFileExW(
                 from.as_ptr(),
@@ -1260,16 +1055,24 @@ mod imp {
         path.as_os_str().encode_wide().chain(Some(0)).collect()
     }
 
-    fn current_user_sid() -> io::Result<Vec<u8>> {
+    fn current_sid(owner: bool) -> io::Result<Vec<u8>> {
         let mut token: HANDLE = ptr::null_mut();
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        let result = token_user_sid(token);
+        let result = token_sid(token, owner);
         unsafe {
             CloseHandle(token);
         }
         result
+    }
+
+    fn current_user_sid() -> io::Result<Vec<u8>> {
+        current_sid(false)
+    }
+
+    fn current_owner_sid() -> io::Result<Vec<u8>> {
+        current_sid(true)
     }
 
     fn is_reparse_point(path: &Path) -> bool {
@@ -1419,6 +1222,3 @@ mod imp {
 compile_error!("ruse-restart supports Unix and Windows targets");
 
 pub(crate) use imp::*;
-// Convenience alias for code that only needs to name the endpoint type.
-#[allow(dead_code)]
-pub(crate) type Endpoint = ControlEndpoint;

@@ -11,12 +11,11 @@ categories.workspace = true
 
 [dependencies]
 getrandom.workspace = true
-ruse.workspace = true
 ruse-hyper.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 socket2.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
@@ -26,14 +25,13 @@ windows-sys.workspace = true
 
 [dev-dependencies]
 futures-util = { workspace = true, features = ["sink"] }
-serde = { workspace = true, features = ["derive"] }
+ruse.workspace = true
 specta = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = [
     "io-util",
     "macros",
     "net",
     "rt-multi-thread",
-    "sync",
     "time",
 ] }
 tokio-tungstenite = { workspace = true, features = ["connect"] }

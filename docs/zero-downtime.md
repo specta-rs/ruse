@@ -20,11 +20,12 @@ starts:
 3. Once ready, both processes accept from the same listening socket during a
    configurable handoff delay (2 seconds by default). If the new process crashes
    during this window, the old process stays active as the sole owner.
-4. After the delay the old process commits the handoff with a fenced discovery
-   record and the new process claims it; the old process stops accepting, drains
-   its existing connections according to the drain policy, and exits. Retired
-   processes do not keep consuming memory. If the old process dies before
-   commit, the new process takes ownership of the listener it already received.
+4. After the delay the old process sends a commit; the new process atomically
+   adopts ownership in the discovery file and confirms it. Once the old process
+   verifies the record it stops accepting, drains its existing connections
+   according to the drain policy, and exits. Retired processes do not keep
+   consuming memory. If the old process dies before commit, the new process
+   takes ownership of the listener it already received.
 
 Connections are served directly by `ruse-hyper`, not proxied, so streaming,
 SSE, WebSockets and keep-alive behave as usual. This works on Linux, macOS and
