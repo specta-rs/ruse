@@ -509,12 +509,15 @@ impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
 /// `take_tagged` (for declarations without typed headers) or by taking
 /// [`WithStatus`].
 ///
-/// `B` is any response body type accepted by [`Response`]: a plain JSON
-/// type, [`Json<T>`](crate::Json), [`Text`](crate::Text),
-/// [`Bytes`](crate::Bytes), [`Body`], and so on. The wrapper delegates
+/// The handler and client value wraps `B`'s value type: for a plain JSON
+/// type `T` or [`Json<T>`](crate::Json) it is `WithStatus<S, T>`; for
+/// [`Text`](crate::Text) it is `WithStatus<S, String>`; for
+/// [`Body`] it is `WithStatus<S, Body>`. With typed headers the value is
+/// `WithHeaders<WithStatus<S, B's value>, H>`. The wrapper delegates
 /// encoding, decoding and metadata to `B`, so the wire body and schema are
-/// identical to `B`'s. The status type `S` is not encoded in the body; it
-/// must match the enclosing declaration's status, which
+/// identical to `B`'s, and [`BodyMeta::value_type`](crate::BodyMeta::value_type)
+/// reports the underlying value type. The status type `S` is not encoded in
+/// the body; it must match the enclosing declaration's status, which
 /// [`response::Tagged`](Tagged) enforces.
 ///
 /// # Examples
@@ -564,6 +567,15 @@ impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
 ///
 /// type Wrong = Response<status::Code<200>, WithStatus<status::Code<404>, String>>;
 /// const BAD: Endpoint<Input, Wrong> = Endpoint::get("bad", "/bad");
+/// ```
+///
+/// A nested tag must match too:
+///
+/// ```compile_fail
+/// use ruse::{Endpoint, Input, WithStatus, response, status};
+///
+/// type Nested = response::Tagged<status::Code<200>, WithStatus<status::Code<404>, String>>;
+/// const BAD: Endpoint<Input, Nested> = Endpoint::get("bad", "/bad");
 /// ```
 pub struct WithStatus<S, B> {
     /// The body value.
@@ -840,7 +852,10 @@ impl ResponseBody for Body {
     }
 }
 
-impl<S: 'static, B: ResponseBody> ResponseBody for WithStatus<S, B> {
+impl<S: 'static, B: ResponseBody> ResponseBody for WithStatus<S, B>
+where
+    <B as ResponseBody>::StatusTag: MatchesStatus<S>,
+{
     type Value = WithStatus<S, B::Value>;
     type StatusTag = TaggedStatus<S>;
 

@@ -17,7 +17,9 @@ use crate::{
     codec::{self, DecodeSet, EncodeSet},
     encoded::Encoded,
     meta::BodyMeta,
-    response::{Declare, NoHeaders, Response, ResponseBody, WithHeaders, WithStatus},
+    response::{
+        Declare, MatchesStatus, NoHeaders, Response, ResponseBody, WithHeaders, WithStatus,
+    },
     union::{DecodeOutput, DecodeResponses, Errors, ResponseSet, Responses},
 };
 
@@ -86,7 +88,11 @@ impl DecodeBody for Body {
     }
 }
 
-impl<S: 'static, B: DecodeBody> DecodeBody for WithStatus<S, B> {
+impl<S: 'static, B> DecodeBody for WithStatus<S, B>
+where
+    B: DecodeBody,
+    <B as ResponseBody>::StatusTag: MatchesStatus<S>,
+{
     async fn decode(
         meta: BodyMeta,
         content_type: Option<&str>,

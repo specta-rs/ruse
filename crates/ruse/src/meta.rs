@@ -237,10 +237,10 @@ impl BodyMeta {
         }
     }
 
-    /// The [`TypeId`] of the value the handler receives or returns.
+    /// The [`TypeId`] of the underlying encoded body value.
     ///
-    /// This is the encoded type, not the declaration: `Xml<User>` and plain
-    /// `User` both have `User`'s.
+    /// This is not the declaration or wrappers: `Xml<User>`, `Json<User>`,
+    /// plain `User` and `WithStatus<S, User>` all report `User`'s.
     pub const fn value_type(self) -> TypeId {
         self.value_type
     }

@@ -151,19 +151,22 @@ so tests can build the same router.
   `Accepts<T, ..>` (by `Accept`), `Body` (stream), `Sse<T, E>`,
   `WebSocket<In, Out>` (as `response::SwitchingProtocols<..>` on a `GET`).
   `Json<serde_json::Value>` is supported for dynamic JSON bodies.
-  `response::Tagged<Status, Body, Headers>` lets the same body type appear at
-  several statuses; build values with `WithStatus::new` for `Responses::new`
-  or `Errors::new`.
+  `response::Tagged<Status, Body, Headers>` (`Headers` defaults to
+  `NoHeaders`) lets the same body type appear at several statuses. Build the
+  value with `WithStatus::new` and `Responses::new`/`Errors::new`; with typed
+  headers wrap it as `WithHeaders(WithStatus::new(body), headers)`. Read it
+  with `take_tagged`, or `take::<WithHeaders<WithStatus<S, B>, H>, _>()` when
+  headers are declared.
   Redirects use `response::Location` with `response::Redirect` / `Found<(), Location>`;
   `Responses::redirect(url)` and `Errors::redirect(url)` work on single redirect
   declarations.
 - **G** — `()`, a `GroupDef` type, or `With<G, (Mw1, Mw2)>` for
   endpoint-level middleware.
 
-Each body *type* may appear only once across `Out` and `Err`, and each status
-only once — `Responses::new(value)` picks the declaration by type. Use
-`response::Tagged<Status, Body>` when the same body shape is needed at
-several statuses.
+Each untagged body Rust type may appear only once across `Out` and `Err`,
+and each status only once — `Responses::new(value)` picks the declaration by
+type. Use `response::Tagged<Status, Body>` when the same body type is needed
+at several statuses.
 
 Builder methods (all `const fn`, metadata only): `.annotate(..)`,
 `.payload(Payload::new().max_size(..))`, `.responses(..)` / `.errors(..)`
