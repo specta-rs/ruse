@@ -64,9 +64,7 @@ pub(crate) fn prepare_state_dir(state_dir: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         fs::create_dir_all(state_dir)?;
-        platform::secure_private_path(state_dir)?;
-        platform::validate_private_path(state_dir)?;
-        platform::secure_state_dir_children(state_dir)?;
+        platform::ensure_private_path(state_dir)?;
     }
     #[cfg(not(any(unix, windows)))]
     fs::create_dir_all(state_dir)?;
@@ -134,7 +132,6 @@ fn with_lock<T>(path: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Result<T>
             "state file path has no parent directory",
         )
     })?;
-    prepare_state_dir(state_dir)?;
     let lock_path = state_dir.join(".lock");
     let _lock = platform::lock_state_file(&lock_path)?;
     f()
@@ -348,7 +345,7 @@ mod tests {
     fn state(dir: &Path, token_byte: u8, epoch: u64) -> StateFile {
         let token = char::from(token_byte).to_string().repeat(64);
         StateFile {
-            protocol: 6,
+            protocol: 7,
             public: "127.0.0.1:3000".parse().unwrap(),
             pid: std::process::id(),
             control: ControlEndpoint::Unix {

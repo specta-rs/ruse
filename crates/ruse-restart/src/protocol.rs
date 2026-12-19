@@ -5,22 +5,29 @@ use std::{
 
 use serde::{Serialize, de::DeserializeOwned};
 
-pub(crate) const PROTOCOL_VERSION: u32 = 6;
+pub(crate) const PROTOCOL_VERSION: u32 = 7;
 const MAX_MESSAGE_SIZE: usize = 64 * 1024;
 
 #[cfg(windows)]
 pub(crate) use crate::state::{hex_decode, hex_encode};
 
-/// First message from a new process to the active process.
+/// First message from a client process to the active process.
 #[derive(Debug, Serialize, serde::Deserialize)]
-pub(crate) struct Hello {
-    pub(crate) protocol: u32,
-    pub(crate) token: String,
-    pub(crate) epoch: u64,
-    pub(crate) pid: u32,
-    pub(crate) new_control: crate::state::ControlEndpoint,
-    pub(crate) new_token: String,
-    pub(crate) probe: bool,
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum Hello {
+    Probe {
+        protocol: u32,
+        token: String,
+        epoch: u64,
+        pid: u32,
+    },
+    Handoff {
+        protocol: u32,
+        token: String,
+        epoch: u64,
+        pid: u32,
+        new_token: String,
+    },
 }
 
 /// Messages from the active process to a replacement.

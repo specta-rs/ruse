@@ -1,13 +1,12 @@
-//! Platform-specific control transport and listening-socket handoff.
-//!
-//! On Unix the control channel is a Unix domain socket and the listening
-//! socket is passed with `SCM_RIGHTS`. On Windows control is loopback TCP and
-//! the socket is duplicated with `WSADuplicateSocket` into the new process.
-
-use std::time::Duration;
+use std::{
+    net::SocketAddr,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
+const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Probe {
@@ -16,6 +15,69 @@ pub(crate) enum Probe {
     Unknown,
 }
 
+pub(crate) fn is_stale_connection_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+    )
+}
+
+fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
+    let deadline = Instant::now() + LOCK_TIMEOUT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "timed out waiting for the state lock",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+}
+
+pub(crate) fn cleanup_stale_control_files(state_dir: &Path, candidates: &[SocketAddr]) {
+    let Ok(entries) = std::fs::read_dir(state_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Ok(Some(state)) = crate::state::read_state(&path) else {
+            continue;
+        };
+        if !candidates.contains(&state.public) || !validate_endpoint(&state.control, state_dir) {
+            continue;
+        }
+        if probe_control(
+            &state.control,
+            &state.token,
+            state.epoch,
+            state.pid,
+            CONNECT_TIMEOUT,
+        )
+        .0 != Probe::Dead
+        {
+            continue;
+        }
+        if crate::state::remove_stale_if_matches(&path, &state.token, state.epoch).unwrap_or(false)
+        {
+            remove_stale_endpoint(&state.control, state_dir, &state.token);
+        }
+    }
+    #[cfg(unix)]
+    cleanup_orphan_files(state_dir);
+}
 #[cfg(unix)]
 mod imp {
     use std::{
@@ -24,6 +86,7 @@ mod imp {
         mem::MaybeUninit,
         net::{SocketAddr, TcpListener},
         os::unix::{
+            ffi::OsStrExt as _,
             fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
             io::AsFd as _,
             net::{UnixListener, UnixStream},
@@ -60,6 +123,13 @@ mod imp {
         pub(crate) fn bind(state_dir: &Path, token: &str) -> io::Result<(Self, ControlEndpoint)> {
             let suffix = &token[..token.len().min(16)];
             let path = state_dir.join(format!("s-{suffix}.sock"));
+            let max_path = if cfg!(target_os = "linux") { 107 } else { 103 };
+            if path.as_os_str().as_bytes().len() > max_path {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the state directory is too long for a control socket path",
+                ));
+            }
             let listener = UnixListener::bind(&path)?;
             if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
                 .and_then(|()| listener.set_nonblocking(true))
@@ -310,46 +380,37 @@ mod imp {
         epoch: u64,
         _expected_pid: u32,
         timeout: Duration,
-    ) -> Probe {
+    ) -> (Probe, Option<ControlStream>) {
         let ControlEndpoint::Unix { path } = endpoint;
         let mut stream = match connect_unix(path, timeout) {
             Ok(stream) => stream,
             Err(error) => {
-                return if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionAborted
-                ) {
-                    Probe::Dead
+                return if super::is_stale_connection_error(&error) {
+                    (Probe::Dead, None)
                 } else {
-                    Probe::Unknown
+                    (Probe::Unknown, None)
                 };
             }
         };
         if set_stream_timeouts(&stream, CONNECT_TIMEOUT).is_err() {
-            return Probe::Unknown;
+            return (Probe::Unknown, None);
         }
-        let hello = Hello {
+        let hello = Hello::Probe {
             protocol: PROTOCOL_VERSION,
             token: token.to_owned(),
             epoch,
             pid: std::process::id(),
-            new_control: endpoint.clone(),
-            new_token: "0".repeat(64),
-            probe: true,
         };
         if write_message(&mut stream, &hello).is_err() {
-            return Probe::Unknown;
+            return (Probe::Unknown, None);
         }
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         match read_message::<_, OldMessage>(&mut stream, deadline) {
             Ok(Some(OldMessage::Alive {
                 token: actual_token,
                 epoch: actual_epoch,
-            })) if actual_token == token && actual_epoch == epoch => Probe::Alive,
-            _ => Probe::Unknown,
+            })) if actual_token == token && actual_epoch == epoch => (Probe::Alive, Some(stream)),
+            _ => (Probe::Unknown, None),
         }
     }
 
@@ -394,41 +455,12 @@ mod imp {
         Ok(socket.into())
     }
 
-    pub(crate) fn cleanup_stale_control_files(state_dir: &Path, candidates: &[SocketAddr]) {
+    pub(crate) fn cleanup_orphan_files(state_dir: &Path) {
         let uid = rustix::process::geteuid().as_raw();
         let Ok(entries) = fs::read_dir(state_dir) else {
             return;
         };
-        let entries: Vec<_> = entries.flatten().collect();
-        for entry in &entries {
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
-            let Ok(bytes) = fs::read(&path) else {
-                continue;
-            };
-            let Ok(state) = serde_json::from_slice::<crate::state::StateFile>(&bytes) else {
-                continue;
-            };
-            if candidates.contains(&state.public)
-                || probe_control(
-                    &state.control,
-                    &state.token,
-                    state.epoch,
-                    state.pid,
-                    CONNECT_TIMEOUT,
-                ) != Probe::Dead
-            {
-                continue;
-            }
-            if crate::state::remove_stale_if_matches(&path, &state.token, state.epoch)
-                .unwrap_or(false)
-            {
-                remove_stale_endpoint(&state.control, state_dir, &state.token);
-            }
-        }
-        for entry in entries {
+        for entry in entries.flatten() {
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
@@ -456,14 +488,7 @@ mod imp {
                     && metadata.file_type().is_socket()
                     && matches!(
                         UnixStream::connect(&path),
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::NotFound
-                                    | io::ErrorKind::ConnectionRefused
-                                    | io::ErrorKind::ConnectionReset
-                                    | io::ErrorKind::ConnectionAborted
-                            )
+                        Err(error) if super::is_stale_connection_error(&error)
                     )
                 {
                     let _ = fs::remove_file(&path);
@@ -473,7 +498,6 @@ mod imp {
             }
         }
     }
-
     pub(crate) fn remove_stale_endpoint(endpoint: &ControlEndpoint, state_dir: &Path, token: &str) {
         let ControlEndpoint::Unix { path } = endpoint;
         let Some(suffix) = token.get(..16) else {
@@ -492,7 +516,7 @@ mod imp {
         options.read(true).write(true).create(true);
         options.mode(0o600);
         let file = options.open(path)?;
-        file.lock()?;
+        super::lock_file(&file)?;
         Ok(file)
     }
 
@@ -725,51 +749,42 @@ mod imp {
         epoch: u64,
         expected_pid: u32,
         timeout: Duration,
-    ) -> Probe {
+    ) -> (Probe, Option<ControlStream>) {
         let ControlEndpoint::Tcp { address } = endpoint;
         let mut stream = match TcpStream::connect_timeout(address, timeout) {
             Ok(stream) => stream,
             Err(error) => {
-                return if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::TimedOut
-                ) || matches!(error.raw_os_error(), Some(10061 | 10054 | 10053))
+                return if super::is_stale_connection_error(&error)
+                    || matches!(error.raw_os_error(), Some(10061 | 10054 | 10053))
                 {
-                    Probe::Dead
+                    (Probe::Dead, None)
                 } else {
-                    Probe::Unknown
+                    (Probe::Unknown, None)
                 };
             }
         };
         if set_stream_timeouts(&stream, CONNECT_TIMEOUT).is_err() {
-            return Probe::Unknown;
+            return (Probe::Unknown, None);
         }
         if connection_owner(&stream) != Some(expected_pid) {
-            return Probe::Unknown;
+            return (Probe::Unknown, None);
         }
-        let hello = Hello {
+        let hello = Hello::Probe {
             protocol: PROTOCOL_VERSION,
             token: token.to_owned(),
             epoch,
             pid: std::process::id(),
-            new_control: endpoint.clone(),
-            new_token: "0".repeat(64),
-            probe: true,
         };
         if write_message(&mut stream, &hello).is_err() {
-            return Probe::Unknown;
+            return (Probe::Unknown, None);
         }
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         match read_message::<_, OldMessage>(&mut stream, deadline) {
             Ok(Some(OldMessage::Alive {
                 token: actual_token,
                 epoch: actual_epoch,
-            })) if actual_token == token && actual_epoch == epoch => Probe::Alive,
-            _ => Probe::Unknown,
+            })) if actual_token == token && actual_epoch == epoch => (Probe::Alive, Some(stream)),
+            _ => (Probe::Unknown, None),
         }
     }
 
@@ -978,33 +993,6 @@ mod imp {
         Ok(socket.into())
     }
 
-    pub(crate) fn cleanup_stale_control_files(state_dir: &Path, candidates: &[SocketAddr]) {
-        let Ok(entries) = std::fs::read_dir(state_dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
-            let Ok(Some(state)) = crate::state::read_state(&path) else {
-                continue;
-            };
-            if candidates.contains(&state.public)
-                || probe_control(
-                    &state.control,
-                    &state.token,
-                    state.epoch,
-                    state.pid,
-                    CONNECT_TIMEOUT,
-                ) != Probe::Dead
-            {
-                continue;
-            }
-            let _ = crate::state::remove_stale_if_matches(&path, &state.token, state.epoch);
-        }
-    }
-
     pub(crate) fn remove_stale_endpoint(
         _endpoint: &ControlEndpoint,
         _state_dir: &Path,
@@ -1012,28 +1000,25 @@ mod imp {
     ) {
     }
 
-    pub(crate) fn secure_state_dir_children(dir: &Path) -> io::Result<()> {
-        for entry in std::fs::read_dir(dir)? {
-            let path = entry?.path();
-            let metadata = std::fs::symlink_metadata(&path)?;
-            if metadata.file_type().is_file() {
-                secure_private_path(&path)?;
-            }
+    pub(crate) fn ensure_private_path(path: &Path) -> io::Result<()> {
+        if validate_private_path(path).is_ok() {
+            return Ok(());
         }
-        Ok(())
+        secure_private_path(path)?;
+        validate_private_path(path)
     }
 
     pub(crate) fn lock_state_file(path: &Path) -> io::Result<File> {
         if path.exists() {
-            secure_private_path(path)?;
+            ensure_private_path(path)?;
         }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .open(path)?;
-        secure_private_path(path)?;
-        file.lock()?;
+        ensure_private_path(path)?;
+        super::lock_file(&file)?;
         Ok(file)
     }
 
