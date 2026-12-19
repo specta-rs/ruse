@@ -46,7 +46,20 @@ specta-jsonschema = "0.0.7"
 insta = { version = "1", features = ["json"] }
 jsonschema = { version = "0.65", default-features = false }
 base64 = "0.23"
+getrandom = "0.3"
+rustix = { version = "1.1", features = ["net", "process"] }
 sha2 = "0.11"
+socket2 = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 

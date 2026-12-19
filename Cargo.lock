@@ -400,6 +400,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
 dependencies = [
  "futures-core",
+ "futures-sink",
 ]
 
 [[package]]
@@ -1498,6 +1499,7 @@ dependencies = [
 name = "ruse-hyper"
 version = "0.2.8"
 dependencies = [
+ "futures-channel",
  "futures-core",
  "futures-sink",
  "futures-util",
@@ -1529,6 +1531,24 @@ dependencies = [
  "specta-jsonschema",
  "specta-serde",
  "tokio",
+]
+
+[[package]]
+name = "ruse-restart"
+version = "0.2.8"
+dependencies = [
+ "futures-util",
+ "getrandom 0.3.4",
+ "ruse",
+ "ruse-hyper",
+ "rustix",
+ "serde",
+ "serde_json",
+ "socket2",
+ "specta",
+ "tokio",
+ "tokio-tungstenite",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

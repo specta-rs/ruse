@@ -15,12 +15,13 @@ websocket = ["dep:tokio-tungstenite"]
 
 [dependencies]
 ruse.workspace = true
-tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util.workspace = true
+futures-channel = { workspace = true, features = ["sink"] }
 futures-core.workspace = true
 futures-sink.workspace = true
-futures-util = { workspace = true, features = ["alloc"] }
+futures-util = { workspace = true, features = ["alloc", "sink"] }
 tokio-tungstenite = { workspace = true, optional = true }
 
 [dev-dependencies]

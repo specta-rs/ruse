@@ -124,26 +124,37 @@
 //!
 //! # Shutdown
 //!
-//! Once its listener is bound, [`serve`] runs until it is dropped; accept
-//! errors are retried rather than ending the server. There is no built-in
-//! graceful shutdown.
-//! To stop accepting connections, drop the future, for example by racing it
-//! against a signal with [`tokio::select!`](https://docs.rs/tokio/latest/tokio/macro.select.html):
+//! [`serve`] returns a `#[must_use]` [`Serve`] builder that starts when
+//! awaited. Once its listener is bound, it runs until its future is dropped or
+//! its graceful shutdown signal resolves; accept errors are retried rather than
+//! ending the server. Without a graceful shutdown signal, dropping the server
+//! only closes the listener and accepted connections keep running.
+//!
+//! Configure graceful shutdown on the builder with
+//! [`Serve::graceful_shutdown`], and bound draining with
+//! [`Serve::drain_options`] or the convenience methods
+//! [`Serve::upgrades`], [`Serve::connection_timeout`], and
+//! [`Serve::upgrade_close_grace`]:
 //!
 //! ```no_run
+//! # use std::time::Duration;
 //! # use ruse::Router;
-//! # async fn run(router: Router) {
-//! tokio::select! {
-//!     result = ruse_hyper::serve("0.0.0.0:3000", router) => result.unwrap(),
-//!     () = shutdown_signal() => {}
-//! }
+//! # use ruse_hyper::{DrainOptions, UpgradeDrain};
+//! # async fn run(router: Router, shutdown: impl std::future::Future<Output = ()> + Send + 'static) {
+//! ruse_hyper::serve("0.0.0.0:3000", router)
+//!     .graceful_shutdown(shutdown)
+//!     .upgrades(UpgradeDrain::Timeout(Duration::from_secs(10)))
+//!     .connection_timeout(Duration::from_secs(10))
+//!     .await
+//!     .unwrap();
 //! # }
-//! # async fn shutdown_signal() {}
 //! ```
 //!
-//! Dropping the future closes the listener. Connections that were already
-//! accepted live in the server's connection tasks and keep running until they
-//! finish or the runtime shuts down.
+//! Resolving the shutdown future stops accepting, lets in-progress requests
+//! finish, closes keep-alive connections after their current request, and waits
+//! for connections and upgraded `WebSocket` handlers to finish. Upgraded
+//! connections can instead be closed immediately or after a timeout with
+//! [`UpgradeDrain`].
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -153,4 +164,4 @@ mod serve;
 mod ws;
 
 pub use into_listener::IntoListener;
-pub use serve::{ServeError, serve};
+pub use serve::{DrainOptions, IntoServer, Serve, ServeError, ServerParts, UpgradeDrain, serve};

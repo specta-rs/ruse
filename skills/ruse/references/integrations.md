@@ -7,11 +7,35 @@ ruse_hyper::serve("0.0.0.0:3000", router).await?;          // &str, SocketAddr, 
 ruse_hyper::serve(tokio::net::TcpListener::bind(addr).await?, router).await?; // or a listener
 ```
 
-`serve` validates the router first (`ServeError::Validation`), then serves
-HTTP/1.1 with streaming bodies and WebSocket upgrades, and runs until an I/O
-error (`ServeError::Io`). There is no graceful shutdown: drop the future
-(for example in `tokio::select!`) to stop. Build the router however you like, including `async` setup, before
-calling it. Docs: <https://docs.rs/ruse-hyper>, <https://hyper.rs>.
+`serve` validates the router and binds the listener first (returning only
+`ServeError::Validation` or `ServeError::Io` on startup failure), then serves
+HTTP/1.1 with streaming bodies and WebSocket upgrades until the future is
+dropped; accept errors after binding are retried. Dropping the plain `serve`
+`serve` returns a `#[must_use]` builder/future: configure it with builder
+methods such as `.graceful_shutdown(shutdown_future)`, `.upgrades(...)`,
+`.connection_timeout(...)`, or `.drain_options(DrainOptions::new()...)` and
+await it to start. Without a graceful shutdown signal, dropping the future only
+closes the listener, while accepted connections keep running. Build the router
+however you like, including `async` setup, before calling it. Docs:
+<https://docs.rs/ruse-hyper>, <https://hyper.rs>.
+
+For zero-downtime restarts between builds, use the optional `ruse-restart`
+crate: no supervisor process or systemd integration is needed. In the app, pass
+`ruse_restart::handoff("0.0.0.0:3000")` as the listener to
+`ruse_hyper::serve(...)`; server options stay on the `ruse_hyper::Serve`
+builder. The active process owns the public listener directly and passes a
+duplicate to a new build when it starts (Unix `SCM_RIGHTS`, Windows
+`WSADuplicateSocket`). The new process only takes over after reporting ready;
+the old process stays available during a handoff delay (default 2s) so a
+new-build crash falls back to it, then drains and exits according to the
+`ruse_hyper` drain options. Configure restart options on the handoff source
+(`.state_dir(...)`, `.handoff_delay(...)`) and configure draining on the
+server builder (`.upgrades(...)`, `.connection_timeout(...)`, etc.).
+This is cross-platform and direct (not proxied), so streaming/SSE/WebSockets
+work as usual. See
+<https://github.com/specta-rs/ruse/blob/main/docs/zero-downtime.md> (SQLite can
+overlap old/new processes with WAL mode and a busy timeout; database locks are
+not handled by `ruse-restart`).
 
 ## Cloudflare Workers (`ruse-workers`)
 

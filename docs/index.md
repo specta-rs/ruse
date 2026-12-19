@@ -8,6 +8,7 @@ tours every concept and links to the other crates.
 ## Guides
 
 - [TypeScript clients](typescript.md)
+- [Zero-downtime restarts](zero-downtime.md)
 
 ## AI coding agents
 

@@ -4,6 +4,7 @@ use std::{
     future::Future,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    pin::Pin,
 };
 
 use tokio::net::TcpListener;
@@ -42,47 +43,48 @@ pub trait IntoListener {
     /// Returns the I/O error from binding, for example when the address is
     /// already in use. [`serve`](crate::serve) reports it as
     /// [`ServeError::Io`](crate::ServeError::Io).
-    fn into_listener(self) -> impl Future<Output = io::Result<TcpListener>> + Send;
+    fn into_listener(self) -> Pin<Box<dyn Future<Output = io::Result<TcpListener>> + Send>>;
 }
 
 impl IntoListener for &str {
-    async fn into_listener(self) -> io::Result<TcpListener> {
-        TcpListener::bind(self).await
+    fn into_listener(self) -> Pin<Box<dyn Future<Output = io::Result<TcpListener>> + Send>> {
+        let address = self.to_owned();
+        Box::pin(async move { TcpListener::bind(address).await })
     }
 }
 
 impl IntoListener for String {
-    async fn into_listener(self) -> io::Result<TcpListener> {
-        TcpListener::bind(self).await
+    fn into_listener(self) -> Pin<Box<dyn Future<Output = io::Result<TcpListener>> + Send>> {
+        Box::pin(async move { TcpListener::bind(self).await })
     }
 }
 
 impl IntoListener for (Ipv4Addr, u16) {
-    async fn into_listener(self) -> io::Result<TcpListener> {
-        TcpListener::bind(self).await
+    fn into_listener(self) -> Pin<Box<dyn Future<Output = io::Result<TcpListener>> + Send>> {
+        Box::pin(async move { TcpListener::bind(self).await })
     }
 }
 
 impl IntoListener for (Ipv6Addr, u16) {
-    async fn into_listener(self) -> io::Result<TcpListener> {
-        TcpListener::bind(self).await
+    fn into_listener(self) -> Pin<Box<dyn Future<Output = io::Result<TcpListener>> + Send>> {
+        Box::pin(async move { TcpListener::bind(self).await })
     }
 }
 
 impl IntoListener for (IpAddr, u16) {
-    async fn into_listener(self) -> io::Result<TcpListener> {
-        TcpListener::bind(self).await
+    fn into_listener(self) -> Pin<Box<dyn Future<Output = io::Result<TcpListener>> + Send>> {
+        Box::pin(async move { TcpListener::bind(self).await })
     }
 }
 
 impl IntoListener for SocketAddr {
-    async fn into_listener(self) -> io::Result<TcpListener> {
-        TcpListener::bind(self).await
+    fn into_listener(self) -> Pin<Box<dyn Future<Output = io::Result<TcpListener>> + Send>> {
+        Box::pin(async move { TcpListener::bind(self).await })
     }
 }
 
 impl IntoListener for TcpListener {
-    fn into_listener(self) -> impl Future<Output = io::Result<TcpListener>> + Send {
-        std::future::ready(Ok(self))
+    fn into_listener(self) -> Pin<Box<dyn Future<Output = io::Result<TcpListener>> + Send>> {
+        Box::pin(std::future::ready(Ok(self)))
     }
 }
