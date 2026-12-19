@@ -8,7 +8,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, TryLockError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -116,7 +116,7 @@ impl Handoff {
         self
     }
 
-    fn acquire(self) -> Result<PendingServer, RestartError> {
+    fn acquire(self, cancelled: Arc<AtomicBool>) -> Result<PendingServer, RestartError> {
         let candidates = (self.resolve)()?;
         if candidates.is_empty() {
             return Err(RestartError::Io(io::Error::new(
@@ -125,33 +125,51 @@ impl Handoff {
             )));
         }
         let state_dir = self.state_dir.unwrap_or_else(config::default_state_dir);
-        acquire_server(&candidates, state_dir, self.delay)
+        acquire_server(&candidates, state_dir, self.delay, cancelled)
     }
 }
 
 impl IntoServer for Handoff {
     fn into_server(self) -> Pin<Box<dyn Future<Output = io::Result<ServerParts>> + Send>> {
         Box::pin(async move {
-            let pending = tokio::task::spawn_blocking(move || self.acquire())
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let mut cancel_guard = CancelGuard {
+                flag: Arc::clone(&cancelled),
+                armed: true,
+            };
+            let pending = tokio::task::spawn_blocking(move || self.acquire(cancelled))
                 .await
                 .map_err(io::Error::other)?
                 .map_err(restart_io)?;
-            let listener = to_tokio_listener(pending.listener)?;
-            let cleanup_shared = Arc::clone(&pending.shared);
-            let guard = LifecycleGuard {
-                shared: pending.shared,
-            };
+            let (listener, lifecycle) = pending.into_lifecycle()?;
+            let LifecycleParts {
+                shared,
+                owner,
+                shutdown_rx,
+            } = lifecycle;
+            let cleanup_shared = Arc::clone(&shared);
+            let drain_shared = Arc::clone(&shared);
+            let guard = LifecycleGuard { shared };
+            cancel_guard.armed = false;
             Ok(ServerParts::new(listener)
-                .shutdown(shutdown_signal(pending.shutdown_rx))
+                .shutdown(shutdown_signal(shutdown_rx))
+                .on_drain(move || begin_shutdown(&drain_shared))
                 .cleanup(async move {
                     let _ = tokio::task::spawn_blocking(move || {
-                        cleanup_lifecycle(&cleanup_shared, &pending.owner);
+                        cleanup_lifecycle(&cleanup_shared, &owner);
                     })
                     .await;
                 })
                 .guard(guard))
         })
     }
+}
+
+fn cancelled_error() -> RestartError {
+    RestartError::Io(io::Error::new(
+        io::ErrorKind::Interrupted,
+        "restart startup was cancelled",
+    ))
 }
 
 fn restart_io(error: RestartError) -> io::Error {
@@ -179,13 +197,79 @@ fn state_call<T>(result: io::Result<T>) -> Result<T, RestartError> {
     result.map_err(state_error)
 }
 
-struct PendingServer {
-    listener: StdTcpListener,
+struct PendingParts {
+    listener: Option<StdTcpListener>,
     shared: Arc<ControlShared>,
     owner: StateOwner,
     shutdown_rx: watch::Receiver<bool>,
 }
 
+struct LifecycleParts {
+    shared: Arc<ControlShared>,
+    owner: StateOwner,
+    shutdown_rx: watch::Receiver<bool>,
+}
+
+struct PendingServer {
+    inner: Option<PendingParts>,
+}
+
+impl PendingServer {
+    fn new(
+        listener: StdTcpListener,
+        shared: Arc<ControlShared>,
+        owner: StateOwner,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            inner: Some(PendingParts {
+                listener: Some(listener),
+                shared,
+                owner,
+                shutdown_rx,
+            }),
+        }
+    }
+
+    fn into_lifecycle(mut self) -> io::Result<(tokio::net::TcpListener, LifecycleParts)> {
+        let listener = self
+            .inner
+            .as_mut()
+            .and_then(|parts| parts.listener.take())
+            .expect("pending server listener missing");
+        let listener = to_tokio_listener(listener)?;
+        let parts = self.inner.take().expect("pending server parts missing");
+        Ok((
+            listener,
+            LifecycleParts {
+                shared: parts.shared,
+                owner: parts.owner,
+                shutdown_rx: parts.shutdown_rx,
+            },
+        ))
+    }
+}
+
+impl Drop for PendingServer {
+    fn drop(&mut self) {
+        if let Some(parts) = self.inner.take() {
+            begin_shutdown(&parts.shared);
+        }
+    }
+}
+
+struct CancelGuard {
+    flag: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
 struct ActiveProcess {
     state: StateFile,
     path: PathBuf,
@@ -207,16 +291,26 @@ fn acquire_server(
     candidates: &[SocketAddr],
     state_dir: PathBuf,
     handoff_delay: Duration,
+    cancelled: Arc<AtomicBool>,
 ) -> Result<PendingServer, RestartError> {
     state::prepare_state_dir(&state_dir).map_err(state_error)?;
     platform::cleanup_stale_control_files(&state_dir, candidates);
 
     let deadline = Instant::now() + STARTUP_RETRY_TIMEOUT;
     loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(cancelled_error());
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         match find_active(&state_dir, candidates)? {
             Discovery::Active(active) => {
-                match take_over(active, state_dir.clone(), handoff_delay, deadline)? {
+                match take_over(
+                    active,
+                    state_dir.clone(),
+                    handoff_delay,
+                    deadline,
+                    Arc::clone(&cancelled),
+                )? {
                     Takeover::Done(server) => return Ok(server),
                     Takeover::Retry => {}
                 }
@@ -231,7 +325,14 @@ fn acquire_server(
             }
             Discovery::None { stale } => match bind_public_with_stale(&stale, candidates) {
                 Ok((listener, clone, public)) => {
-                    return start_fresh(listener, clone, public, state_dir, handoff_delay);
+                    return start_fresh(
+                        listener,
+                        clone,
+                        public,
+                        state_dir,
+                        handoff_delay,
+                        cancelled,
+                    );
                 }
                 Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
                     if remaining.is_zero() {
@@ -541,24 +642,26 @@ struct LifecycleGuard {
     shared: Arc<ControlShared>,
 }
 
+fn begin_shutdown(shared: &ControlShared) {
+    let _ = shared.shutdown.send_replace(true);
+    take_public_listener(shared);
+    let state = shared
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    platform::remove_stale_endpoint(&state.control, &shared.state_dir, &state.token);
+    shared.workers.shutdown_streams();
+}
+
 impl Drop for LifecycleGuard {
     fn drop(&mut self) {
-        let _ = self.shared.shutdown.send_replace(true);
-        take_public_listener(&self.shared);
-        let state = self
-            .shared
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        platform::remove_stale_endpoint(&state.control, &self.shared.state_dir, &state.token);
-        self.shared.workers.shutdown_streams();
+        begin_shutdown(&self.shared);
     }
 }
 
 fn cleanup_lifecycle(shared: &ControlShared, owner: &StateOwner) {
-    let _ = shared.shutdown.send_replace(true);
-    take_public_listener(shared);
+    begin_shutdown(shared);
     shared.workers.shutdown_and_join();
     state::remove_if_token(&owner.path, &owner.token);
 }
@@ -569,6 +672,7 @@ fn create_shared(
     state: StateFile,
     handoff_delay: Duration,
     state_dir: PathBuf,
+    cancelled: Arc<AtomicBool>,
 ) -> (Arc<ControlShared>, watch::Receiver<bool>) {
     let (shutdown, shutdown_rx) = watch::channel(false);
     let shared = Arc::new(ControlShared {
@@ -581,6 +685,7 @@ fn create_shared(
         handoff_delay,
         state_dir,
         workers: Workers::default(),
+        cancelled,
     });
     (shared, shutdown_rx)
 }
@@ -627,7 +732,11 @@ fn start_fresh(
     public: SocketAddr,
     state_dir: PathBuf,
     handoff_delay: Duration,
+    cancelled: Arc<AtomicBool>,
 ) -> Result<PendingServer, RestartError> {
+    if cancelled.load(Ordering::SeqCst) {
+        return Err(cancelled_error());
+    }
     let token = state::generate_token()?;
     let (control_listener, control_endpoint) = ControlListener::bind(&state_dir, &token)?;
     let state = StateFile {
@@ -640,14 +749,29 @@ fn start_fresh(
     };
     let path = state::state_path(&state_dir, public);
     state_call(state::write_state(&path, &state))?;
-    let (shared, shutdown_rx) = create_shared(clone, path.clone(), state, handoff_delay, state_dir);
-    start_control_workers(&shared, control_listener)?;
-    Ok(PendingServer {
+    if cancelled.load(Ordering::SeqCst) {
+        drop(control_listener);
+        let _ = state::remove_if_token(&path, &token);
+        return Err(cancelled_error());
+    }
+    let (shared, shutdown_rx) = create_shared(
+        clone,
+        path.clone(),
+        state,
+        handoff_delay,
+        state_dir,
+        cancelled,
+    );
+    if let Err(error) = start_control_workers(&shared, control_listener) {
+        let _ = state::remove_if_token(&path, &token);
+        return Err(error);
+    }
+    Ok(PendingServer::new(
         listener,
         shared,
-        owner: StateOwner { path, token },
+        StateOwner { path, token },
         shutdown_rx,
-    })
+    ))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -656,7 +780,11 @@ fn take_over(
     state_dir: PathBuf,
     handoff_delay: Duration,
     retry_deadline: Instant,
+    cancelled: Arc<AtomicBool>,
 ) -> Result<Takeover, RestartError> {
+    if cancelled.load(Ordering::SeqCst) {
+        return Err(cancelled_error());
+    }
     let remaining = retry_deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(RestartError::Protocol(
@@ -718,6 +846,10 @@ fn take_over(
         }
     };
 
+    if cancelled.load(Ordering::SeqCst) {
+        drop(control_listener);
+        return Err(cancelled_error());
+    }
     let public_clone = listener.try_clone()?;
     let (shared, shutdown_rx) = create_shared(
         public_clone,
@@ -725,8 +857,17 @@ fn take_over(
         initial_state.clone(),
         handoff_delay,
         state_dir,
+        cancelled,
     );
+    if shared.cancelled.load(Ordering::SeqCst) {
+        drop(control_listener);
+        return Err(cancelled_error());
+    }
     let ready_sent = write_message(&mut stream, &NewMessage::Ready).is_ok();
+    if shared.cancelled.load(Ordering::SeqCst) {
+        drop(control_listener);
+        return Err(cancelled_error());
+    }
     let owner_token = new_token.clone();
     let finish_shared = Arc::clone(&shared);
     let finish_path = state_path.clone();
@@ -750,15 +891,15 @@ fn take_over(
         let _ = shared.shutdown.send_replace(true);
         return Err(worker_error());
     }
-    Ok(Takeover::Done(PendingServer {
+    Ok(Takeover::Done(PendingServer::new(
         listener,
         shared,
-        owner: StateOwner {
+        StateOwner {
             path: state_path,
             token: owner_token,
         },
         shutdown_rx,
-    }))
+    )))
 }
 
 fn control_reachable(old: &StateFile) -> bool {
@@ -767,6 +908,10 @@ fn control_reachable(old: &StateFile) -> bool {
         Err(error) if is_stale_connection_error(&error) => false,
         Err(_) => true,
     }
+}
+
+fn shutting_down(shared: &ControlShared) -> bool {
+    *shared.shutdown.borrow() || shared.cancelled.load(Ordering::SeqCst)
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -798,7 +943,7 @@ fn finish_takeover(
     } else {
         None
     };
-    if *shared.shutdown.borrow() {
+    if shutting_down(shared) {
         return Err(RestartError::Protocol(
             "the process is shutting down".into(),
         ));
@@ -819,6 +964,11 @@ fn finish_takeover(
         token: new_token.to_owned(),
         epoch,
     };
+    if shutting_down(shared) {
+        return Err(RestartError::Protocol(
+            "the process is shutting down".into(),
+        ));
+    }
     let active_state = if precommit.is_some() {
         let adopted = state_call(state::adopt_state(
             state_path,
@@ -852,17 +1002,24 @@ fn finish_takeover(
             "the handoff was aborted or replaced by another process".into(),
         ));
     };
+    if shutting_down(shared) {
+        return Err(RestartError::Protocol(
+            "the process is shutting down".into(),
+        ));
+    }
     if precommit.is_some() {
         let _ = write_message(&mut stream, &NewMessage::Committed);
     }
     drop(stream);
-    let still_owned = state_call(state::is_owner(state_path, new_token, active_state.epoch))?;
-    if !still_owned {
-        return Err(RestartError::Protocol(
-            "the handoff was fenced before activation".into(),
-        ));
+    match state::is_owner(state_path, new_token, active_state.epoch) {
+        Ok(true) | Err(_) => {}
+        Ok(false) => {
+            return Err(RestartError::Protocol(
+                "the handoff was fenced before activation".into(),
+            ));
+        }
     }
-    if *shared.shutdown.borrow() {
+    if shutting_down(shared) {
         return Err(RestartError::Protocol(
             "the process is shutting down".into(),
         ));
@@ -925,6 +1082,7 @@ struct ControlShared {
     handoff_delay: Duration,
     state_dir: PathBuf,
     workers: Workers,
+    cancelled: Arc<AtomicBool>,
 }
 
 fn lock_public_listener(shared: &ControlShared) -> MutexGuard<'_, Option<StdTcpListener>> {

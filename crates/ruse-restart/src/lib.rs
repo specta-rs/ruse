@@ -141,9 +141,11 @@
 //! # Security
 //!
 //! Discovery files are validated as private to the current user on Unix and
-//! Windows, control endpoints are authenticated with the recorded token/epoch
-//! and peer process identity, and stale records are fenced and removed under
-//! the state lock.
+//! Windows. Control endpoints are authenticated with the recorded token/epoch
+//! and stale records are fenced and removed under the state lock. On Windows
+//! the peer process identity is checked as well; on Unix the state directory
+//! (0700), control socket (0600), and socket-owner permissions restrict access
+//! instead of peer credentials.
 //!
 //! # Errors
 //!

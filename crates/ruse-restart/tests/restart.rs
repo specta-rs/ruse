@@ -1048,3 +1048,110 @@ async fn replacement_waits_for_the_old_processes_handoff_delay() {
     new_worker.abort();
     let _ = new_worker.await;
 }
+
+#[tokio::test]
+async fn graceful_shutdown_releases_restart_listener_before_drain_finishes() {
+    let dir = TestDir::new();
+    let address = free_address();
+    let (router, started, release) = slow_router("old-graceful");
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let mut old_worker = tokio::spawn(
+        ruse_hyper::serve(
+            ruse_restart::handoff(address)
+                .state_dir(dir.path())
+                .handoff_delay(Duration::from_millis(30)),
+            router,
+        )
+        .graceful_shutdown(async move {
+            let _ = shutdown_rx.wait_for(|&value| value).await;
+        })
+        .drain_options(
+            DrainOptions::new()
+                .upgrades(UpgradeDrain::Immediate)
+                .connection_timeout(Duration::from_secs(5)),
+        ),
+    );
+    wait_version(address, "old-graceful").await;
+
+    let slow = tokio::spawn(get(address, "/slow"));
+    wait_flag(&started).await;
+    let _ = shutdown_tx.send(true);
+
+    timeout(Duration::from_secs(3), async {
+        while try_version(address, "old-graceful").await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("graceful shutdown must stop accepting new connections immediately");
+    assert!(
+        !old_worker.is_finished(),
+        "old process should still be draining"
+    );
+
+    let new_worker = tokio::spawn(server(
+        address,
+        version_router("new-while-draining"),
+        Config::new()
+            .state_dir(dir.path())
+            .handoff_delay(Duration::from_millis(30)),
+    ));
+    wait_version(address, "new-while-draining").await;
+
+    let _ = release.send(true);
+    let response = slow.await.unwrap().unwrap();
+    assert!(response.contains("old-graceful"), "{response}");
+    timeout(Duration::from_secs(5), &mut old_worker)
+        .await
+        .expect("old process exits after draining")
+        .unwrap()
+        .unwrap();
+
+    let response = get(address, "/version").await.unwrap();
+    assert!(response.contains("new-while-draining"), "{response}");
+    new_worker.abort();
+    let _ = new_worker.await;
+}
+
+#[tokio::test]
+async fn cancelling_startup_leaves_the_active_process_serving() {
+    use std::{
+        future::Future as _,
+        task::{Context, Poll},
+    };
+
+    let dir = TestDir::new();
+    let address = free_address();
+    let config = Config::new()
+        .state_dir(dir.path())
+        .handoff_delay(Duration::from_millis(40))
+        .drain_timeout(Duration::from_secs(2));
+    let mut old_worker = tokio::spawn(server(address, version_router("old"), config.clone()));
+    wait_version(address, "old").await;
+
+    {
+        let mut future = Box::pin(ruse_hyper::serve(
+            ruse_restart::handoff(address).state_dir(dir.path()),
+            version_router("cancelled"),
+        ));
+        let waker = futures_util::task::noop_waker_ref();
+        let mut context = Context::from_waker(waker);
+        assert!(matches!(future.as_mut().poll(&mut context), Poll::Pending));
+    }
+    sleep(Duration::from_millis(250)).await;
+    assert!(
+        try_version(address, "old").await,
+        "cancelling startup must leave the old process serving"
+    );
+    assert!(!old_worker.is_finished());
+
+    let new_worker = tokio::spawn(server(address, version_router("after"), config));
+    wait_version(address, "after").await;
+    timeout(Duration::from_secs(5), &mut old_worker)
+        .await
+        .expect("old exits after a later handoff")
+        .unwrap()
+        .unwrap();
+    new_worker.abort();
+    let _ = new_worker.await;
+}

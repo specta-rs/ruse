@@ -119,6 +119,7 @@ type RunningFuture = Pin<Box<dyn Future<Output = Result<(), ServeError>> + Send>
 pub struct ServerParts {
     listener: TcpListener,
     shutdown: Option<ShutdownFuture>,
+    on_drain: Option<Box<dyn FnOnce() + Send>>,
     cleanup: Option<CleanupFuture>,
     guard: Option<Box<dyn Any + Send>>,
 }
@@ -128,6 +129,7 @@ impl fmt::Debug for ServerParts {
         f.debug_struct("ServerParts")
             .field("listener", &self.listener)
             .field("shutdown", &self.shutdown.is_some())
+            .field("on_drain", &self.on_drain.is_some())
             .field("cleanup", &self.cleanup.is_some())
             .field("guard", &self.guard.is_some())
             .finish()
@@ -140,9 +142,21 @@ impl ServerParts {
         Self {
             listener,
             shutdown: None,
+            on_drain: None,
             cleanup: None,
             guard: None,
         }
+    }
+
+    /// Sets a callback invoked when graceful draining starts, before the
+    /// listener is dropped and existing connections drain.
+    #[must_use = "configured server parts must be passed to ruse_hyper::serve"]
+    pub fn on_drain<F>(mut self, callback: F) -> Self
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.on_drain = Some(Box::new(callback));
+        self
     }
 
     /// Adds a graceful-shutdown future. Resolving it starts a graceful drain,
@@ -221,7 +235,8 @@ impl<T: IntoListener> IntoServer for T {
 ///
 /// Without [`Serve::graceful_shutdown`], dropping the awaited server closes
 /// the listener while accepted connections keep running. With a shutdown
-/// future, resolving it starts a graceful drain.
+/// future, resolving it starts a graceful drain; dropping the server future
+/// while it is draining force-closes remaining connections.
 #[must_use = "servers do nothing unless you `.await` or poll them"]
 pub struct Serve {
     listener: Option<ServerFuture>,
@@ -399,8 +414,17 @@ impl Future for Serve {
                     };
                     let drain = this.drain;
                     let listener = parts.listener;
+                    let on_drain = parts.on_drain;
                     let cleanup = parts.cleanup;
                     let guard = parts.guard;
+                    let shutdown: Option<ShutdownFuture> = shutdown.map(|shutdown| {
+                        Box::pin(async move {
+                            shutdown.await;
+                            if let Some(on_drain) = on_drain {
+                                on_drain();
+                            }
+                        }) as ShutdownFuture
+                    });
                     this.running = Some(Box::pin(async move {
                         let _guard = guard;
                         let result = match shutdown {
