@@ -313,7 +313,7 @@ fn acquire_server(
                     Arc::clone(&cancelled),
                 )? {
                     Takeover::Done(server) => return Ok(server),
-                    Takeover::Retry => {}
+                    Takeover::Retry => thread::sleep(RETRY_INTERVAL),
                 }
             }
             Discovery::Pending => {
