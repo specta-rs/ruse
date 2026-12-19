@@ -12,7 +12,7 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use ruse::{Endpoint, Input, Request, Responses, Router, WebSocket, response};
-use ruse_restart::{Config, RestartError, WebSocketDrain, serve_with};
+use ruse_restart::{DrainOptions, RestartError, UpgradeDrain};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::{
@@ -46,6 +46,72 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[derive(Clone)]
+struct Config {
+    state_dir: Option<PathBuf>,
+    handoff_delay: Option<Duration>,
+    drain_timeout: Option<Duration>,
+    websocket_drain: Option<UpgradeDrain>,
+    websocket_close_grace: Option<Duration>,
+}
+
+impl Config {
+    fn new() -> Self {
+        Self {
+            state_dir: None,
+            handoff_delay: None,
+            drain_timeout: None,
+            websocket_drain: None,
+            websocket_close_grace: None,
+        }
+    }
+
+    fn state_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.state_dir = Some(path.into());
+        self
+    }
+
+    fn handoff_delay(mut self, delay: Duration) -> Self {
+        self.handoff_delay = Some(delay);
+        self
+    }
+
+    fn drain_timeout(mut self, timeout: Duration) -> Self {
+        self.drain_timeout = Some(timeout);
+        self
+    }
+
+    fn websocket_drain(mut self, drain: UpgradeDrain) -> Self {
+        self.websocket_drain = Some(drain);
+        self
+    }
+}
+
+fn server<A>(address: A, router: Router, config: Config) -> ruse_restart::Serve
+where
+    A: ToSocketAddrs + Send + 'static,
+{
+    let drain_timeout = config.drain_timeout.unwrap_or(Duration::from_secs(30));
+    let upgrades = config
+        .websocket_drain
+        .unwrap_or(UpgradeDrain::Timeout(drain_timeout));
+    let mut options = DrainOptions::new()
+        .upgrades(upgrades)
+        .connection_timeout(drain_timeout);
+    if let Some(grace) = config.websocket_close_grace {
+        options = options.upgrade_close_grace(grace);
+    }
+    let mut server =
+        ruse_restart::serve(address, router).configure(move |serve| serve.drain_options(options));
+    if let Some(state_dir) = config.state_dir {
+        server = server.state_dir(state_dir);
+    }
+    if let Some(delay) = config.handoff_delay {
+        server = server.handoff_delay(delay);
+    }
+    server
 }
 
 fn free_address() -> SocketAddr {
@@ -235,7 +301,7 @@ async fn starts_and_serves_without_any_existing_process() {
     let dir = TestDir::new();
     let config = Config::new().state_dir(dir.path());
     let address = free_address();
-    let worker = tokio::spawn(serve_with(address, version_router("one"), config));
+    let worker = tokio::spawn(server(address, version_router("one"), config));
     wait_version(address, "one").await;
     let response = get(address, "/version").await.unwrap();
     assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
@@ -254,7 +320,7 @@ async fn handoff_routes_new_connections_and_drains_old_ones() {
     let address = free_address();
 
     let (old_router, slow_started, release) = slow_router("old");
-    let mut old_worker = tokio::spawn(serve_with(address, old_router, config.clone()));
+    let mut old_worker = tokio::spawn(server(address, old_router, config.clone()));
     wait_version(address, "old").await;
 
     let mut in_flight = connect(address).await;
@@ -277,7 +343,7 @@ async fn handoff_routes_new_connections_and_drains_old_ones() {
         "{response}"
     );
 
-    let new_worker = tokio::spawn(serve_with(address, version_router("new"), config.clone()));
+    let new_worker = tokio::spawn(server(address, version_router("new"), config.clone()));
 
     // Once the idle connection closes, the old process has started draining.
     let mut byte = [0u8; 1];
@@ -307,7 +373,7 @@ async fn handoff_routes_new_connections_and_drains_old_ones() {
         .unwrap();
 
     // Replacing the second process removes it too.
-    let third_worker = tokio::spawn(serve_with(address, version_router("third"), config));
+    let third_worker = tokio::spawn(server(address, version_router("third"), config));
     wait_version(address, "third").await;
     timeout(Duration::from_secs(5), new_worker)
         .await
@@ -330,10 +396,10 @@ async fn falls_back_to_old_process_when_new_process_crashes_during_handoff() {
         .drain_timeout(Duration::from_secs(5));
     let address = free_address();
 
-    let mut old_worker = tokio::spawn(serve_with(address, version_router("old"), config.clone()));
+    let mut old_worker = tokio::spawn(server(address, version_router("old"), config.clone()));
     wait_version(address, "old").await;
 
-    let new_worker = tokio::spawn(serve_with(address, version_router("new"), config.clone()));
+    let new_worker = tokio::spawn(server(address, version_router("new"), config.clone()));
     wait_version(address, "new").await;
 
     // Simulate the new process crashing before the handoff commits.
@@ -345,7 +411,7 @@ async fn falls_back_to_old_process_when_new_process_crashes_during_handoff() {
     let response = get(address, "/version").await.unwrap();
     assert!(response.contains(r#"{"version":"old"}"#), "{response}");
 
-    let next_worker = tokio::spawn(serve_with(address, version_router("next"), config));
+    let next_worker = tokio::spawn(server(address, version_router("next"), config));
     wait_version(address, "next").await;
     timeout(Duration::from_secs(5), &mut old_worker)
         .await
@@ -367,7 +433,7 @@ async fn failed_new_process_before_registration_keeps_old_process_serving() {
         .handoff_delay(Duration::from_millis(30));
     let address = free_address();
 
-    let old_worker = tokio::spawn(serve_with(address, version_router("old"), config.clone()));
+    let old_worker = tokio::spawn(server(address, version_router("old"), config.clone()));
     wait_version(address, "old").await;
 
     let invalid = Router::new()
@@ -381,7 +447,7 @@ async fn failed_new_process_before_registration_keeps_old_process_serving() {
                 version: "two".into(),
             }))
         }));
-    let error = serve_with(address, invalid, config).await.unwrap_err();
+    let error = server(address, invalid, config).await.unwrap_err();
     assert!(matches!(error, RestartError::Validation(_)), "{error}");
 
     let response = get(address, "/version").await.unwrap();
@@ -402,7 +468,7 @@ async fn drain_timeout_force_closes_stuck_and_idle_http_connections() {
     let address = free_address();
 
     let (old_router, slow_started, _never_released) = slow_router("old");
-    let mut old_worker = tokio::spawn(serve_with(address, old_router, config.clone()));
+    let mut old_worker = tokio::spawn(server(address, old_router, config.clone()));
     wait_version(address, "old").await;
 
     // An idle accepted connection that never sends a request.
@@ -417,7 +483,7 @@ async fn drain_timeout_force_closes_stuck_and_idle_http_connections() {
         .unwrap();
     wait_flag(&slow_started).await;
 
-    let new_worker = tokio::spawn(serve_with(address, version_router("new"), config));
+    let new_worker = tokio::spawn(server(address, version_router("new"), config));
 
     timeout(Duration::from_secs(5), &mut old_worker)
         .await
@@ -455,14 +521,10 @@ async fn websocket_drain_immediate_holds_through_handoff_then_closes() {
         .state_dir(dir.path())
         .handoff_delay(Duration::from_millis(800))
         .drain_timeout(Duration::from_secs(5))
-        .websocket_drain(WebSocketDrain::Immediate);
+        .websocket_drain(UpgradeDrain::Immediate);
     let address = free_address();
 
-    let mut old_worker = tokio::spawn(serve_with(
-        address,
-        chat_router("old", "old:"),
-        config.clone(),
-    ));
+    let mut old_worker = tokio::spawn(server(address, chat_router("old", "old:"), config.clone()));
     wait_version(address, "old").await;
     let mut old_socket = connect_ws(address).await;
     old_socket
@@ -474,7 +536,7 @@ async fn websocket_drain_immediate_holds_through_handoff_then_closes() {
         Message::text(r#"{"text":"old:one"}"#)
     );
 
-    let new_worker = tokio::spawn(serve_with(address, chat_router("new", "new:"), config));
+    let new_worker = tokio::spawn(server(address, chat_router("new", "new:"), config));
     wait_version(address, "new").await;
 
     // Still in the handoff delay, so it is not dropped immediately.
@@ -508,14 +570,10 @@ async fn websocket_drain_timeout_holds_socket_then_closes_it() {
         .state_dir(dir.path())
         .handoff_delay(Duration::from_millis(30))
         .drain_timeout(Duration::from_secs(5))
-        .websocket_drain(WebSocketDrain::Timeout(Duration::from_millis(300)));
+        .websocket_drain(UpgradeDrain::Timeout(Duration::from_millis(300)));
     let address = free_address();
 
-    let mut old_worker = tokio::spawn(serve_with(
-        address,
-        chat_router("old", "old:"),
-        config.clone(),
-    ));
+    let mut old_worker = tokio::spawn(server(address, chat_router("old", "old:"), config.clone()));
     wait_version(address, "old").await;
     let mut old_socket = connect_ws(address).await;
     old_socket
@@ -527,7 +585,7 @@ async fn websocket_drain_timeout_holds_socket_then_closes_it() {
         Message::text(r#"{"text":"old:one"}"#)
     );
 
-    let new_worker = tokio::spawn(serve_with(address, chat_router("new", "new:"), config));
+    let new_worker = tokio::spawn(server(address, chat_router("new", "new:"), config));
     wait_version(address, "new").await;
 
     sleep(Duration::from_millis(100)).await;
@@ -559,14 +617,10 @@ async fn websocket_drain_until_closed_keeps_process_but_closes_idle_http() {
         .state_dir(dir.path())
         .handoff_delay(Duration::from_millis(30))
         .drain_timeout(Duration::from_millis(150))
-        .websocket_drain(WebSocketDrain::UntilClosed);
+        .websocket_drain(UpgradeDrain::Wait);
     let address = free_address();
 
-    let mut old_worker = tokio::spawn(serve_with(
-        address,
-        chat_router("old", "old:"),
-        config.clone(),
-    ));
+    let mut old_worker = tokio::spawn(server(address, chat_router("old", "old:"), config.clone()));
     wait_version(address, "old").await;
     let mut old_socket = connect_ws(address).await;
     old_socket
@@ -581,7 +635,7 @@ async fn websocket_drain_until_closed_keeps_process_but_closes_idle_http() {
     let mut idle = TcpStream::connect(address).await.unwrap();
     tokio::task::yield_now().await;
 
-    let new_worker = tokio::spawn(serve_with(address, chat_router("new", "new:"), config));
+    let new_worker = tokio::spawn(server(address, chat_router("new", "new:"), config));
     wait_version(address, "new").await;
 
     // Past the non-WebSocket drain timeout: the idle HTTP connection is
@@ -626,11 +680,7 @@ async fn default_websocket_drain_keeps_socket_then_closes_at_drain_timeout() {
         .drain_timeout(Duration::from_secs(1));
     let address = free_address();
 
-    let mut old_worker = tokio::spawn(serve_with(
-        address,
-        chat_router("old", "old:"),
-        config.clone(),
-    ));
+    let mut old_worker = tokio::spawn(server(address, chat_router("old", "old:"), config.clone()));
     wait_version(address, "old").await;
     let mut old_socket = connect_ws(address).await;
     old_socket
@@ -642,7 +692,7 @@ async fn default_websocket_drain_keeps_socket_then_closes_at_drain_timeout() {
         Message::text(r#"{"text":"old:one"}"#)
     );
 
-    let new_worker = tokio::spawn(serve_with(address, chat_router("new", "new:"), config));
+    let new_worker = tokio::spawn(server(address, chat_router("new", "new:"), config));
     wait_version(address, "new").await;
 
     old_socket
@@ -681,7 +731,7 @@ async fn reports_invalid_routers() {
                 version: "two".into(),
             }))
         }));
-    let error = serve_with(address, invalid, config).await.unwrap_err();
+    let error = server(address, invalid, config).await.unwrap_err();
     assert!(matches!(error, RestartError::Validation(_)), "{error}");
 }
 
@@ -694,11 +744,11 @@ async fn concurrent_replacements_are_rejected_without_duplicating_workers() {
         .drain_timeout(Duration::from_secs(2));
     let address = free_address();
 
-    let mut old_worker = tokio::spawn(serve_with(address, version_router("old"), config.clone()));
+    let mut old_worker = tokio::spawn(server(address, version_router("old"), config.clone()));
     wait_version(address, "old").await;
 
-    let mut first = tokio::spawn(serve_with(address, version_router("first"), config.clone()));
-    let mut second = tokio::spawn(serve_with(address, version_router("second"), config));
+    let mut first = tokio::spawn(server(address, version_router("first"), config.clone()));
+    let mut second = tokio::spawn(server(address, version_router("second"), config));
 
     let (winner, loser_result, winner_handle) = tokio::select! {
         result = &mut first => ("second", result, &mut second),
@@ -735,7 +785,7 @@ fn stale_discovery_and_control_socket_are_recovered() {
         .build()
         .unwrap();
     let (discovery, bytes, socket_path) = runtime.block_on(async {
-        let task = tokio::spawn(serve_with(
+        let task = tokio::spawn(server(
             address,
             version_router("old"),
             Config::new().state_dir(dir.path()),
@@ -772,7 +822,7 @@ fn stale_discovery_and_control_socket_are_recovered() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let task = tokio::spawn(serve_with(
+        let task = tokio::spawn(server(
             address,
             version_router("new"),
             Config::new().state_dir(dir.path()),
@@ -816,7 +866,7 @@ fn child_process_helper() {
         .build()
         .unwrap();
     runtime
-        .block_on(serve_with(
+        .block_on(server(
             address.parse::<SocketAddr>().unwrap(),
             version_router(version),
             config,
@@ -935,7 +985,7 @@ async fn malformed_or_insecure_discovery_file_returns_state_error() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&discovery, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let error = serve_with(
+    let error = server(
         address,
         version_router("malformed"),
         Config::new().state_dir(dir.path()),
@@ -952,7 +1002,7 @@ async fn malformed_or_insecure_discovery_file_returns_state_error() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::write(&discovery, b"{}").unwrap();
         std::fs::set_permissions(&discovery, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let error = serve_with(
+        let error = server(
             address,
             version_router("insecure"),
             Config::new().state_dir(dir.path()),
@@ -974,14 +1024,14 @@ async fn replacement_waits_for_the_old_processes_handoff_delay() {
         .state_dir(dir.path())
         .handoff_delay(Duration::from_millis(700))
         .drain_timeout(Duration::from_secs(2));
-    let mut old_worker = tokio::spawn(serve_with(address, version_router("old-delay"), old_config));
+    let mut old_worker = tokio::spawn(server(address, version_router("old-delay"), old_config));
     wait_version(address, "old-delay").await;
 
     let new_config = Config::new()
         .state_dir(dir.path())
         .handoff_delay(Duration::ZERO)
         .drain_timeout(Duration::from_secs(2));
-    let new_worker = tokio::spawn(serve_with(address, version_router("new-fast"), new_config));
+    let new_worker = tokio::spawn(server(address, version_router("new-fast"), new_config));
     wait_version(address, "new-fast").await;
     timeout(Duration::from_secs(5), &mut old_worker)
         .await

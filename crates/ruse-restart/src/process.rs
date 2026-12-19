@@ -9,6 +9,7 @@ use std::{
         Arc, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicU64, Ordering},
     },
+    task::{Context, Poll},
     thread::JoinHandle,
     time::{Duration, Instant as StdInstant},
 };
@@ -23,7 +24,8 @@ use tokio::{
 };
 
 use crate::{
-    Config, RestartError, WebSocketDrain,
+    RestartError,
+    config::{Config, DEFAULT_DRAIN_TIMEOUT, MAX_HANDOFF_DELAY},
     platform::{self, ControlListener, ControlStream, StdControlStream},
     protocol::{
         Hello, NewMessage, OldMessage, PROTOCOL_VERSION, read_message,
@@ -35,6 +37,67 @@ use crate::{
 const HANDOFF_WAIT_MARGIN: Duration = Duration::from_secs(30);
 const STARTUP_RETRY_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_HANDOFF_HANDLERS: usize = 4;
+
+type AddressFuture = Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send>>;
+type RunningFuture = Pin<Box<dyn Future<Output = Result<(), RestartError>> + Send>>;
+
+/// A restartable server builder returned by [`serve`].
+///
+/// The server does not start until this value is awaited. Restart-specific
+/// options are available as builder methods here, while any `ruse_hyper`
+/// server option is configured through [`Serve::configure`]:
+///
+/// ```no_run
+/// # use std::time::Duration;
+/// # use ruse::Router;
+/// # use ruse_restart::{DrainOptions, UpgradeDrain};
+/// # async fn run(router: Router) {
+/// ruse_restart::serve("0.0.0.0:3000", router)
+///     .handoff_delay(Duration::from_millis(500))
+///     .configure(|serve| {
+///         serve.drain_options(
+///             DrainOptions::new()
+///                 .upgrades(UpgradeDrain::Immediate)
+///                 .connection_timeout(Duration::from_secs(10)),
+///         )
+///     })
+///     .await
+///     .unwrap();
+/// # }
+/// ```
+#[must_use = "servers do nothing unless you `.await` or poll them"]
+pub struct Serve {
+    address: Option<AddressFuture>,
+    router: Option<Router>,
+    config: Option<Config>,
+    validated: bool,
+    running: Option<RunningFuture>,
+}
+
+impl std::fmt::Debug for Serve {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Serve")
+            .field(
+                "state_dir",
+                &self
+                    .config
+                    .as_ref()
+                    .and_then(|config| config.state_dir.as_ref()),
+            )
+            .field(
+                "handoff_delay",
+                &self.config.as_ref().map(|config| config.handoff_delay),
+            )
+            .field(
+                "configured",
+                &self
+                    .config
+                    .as_ref()
+                    .is_some_and(|config| config.configure.is_some()),
+            )
+            .finish_non_exhaustive()
+    }
+}
 
 /// Registers this Ruse app with the active build for `address`, or becomes the
 /// active build if none is running.
@@ -52,6 +115,10 @@ const MAX_HANDOFF_HANDLERS: usize = 4;
 /// takes ownership of the listener and discovery file. After the delay the old
 /// process drains and exits when its connections finish.
 ///
+/// The returned builder must be awaited to start the server. Use
+/// [`Serve::state_dir`], [`Serve::handoff_delay`], and [`Serve::configure`]
+/// to configure it.
+///
 /// ```no_run
 /// # use ruse::Router;
 /// # async fn router() -> Router { Router::new() }
@@ -66,30 +133,130 @@ const MAX_HANDOFF_HANDLERS: usize = 4;
 /// [`RestartError::Io`] if binding or connecting fails,
 /// [`RestartError::State`] if the discovery file is unsafe or invalid, and
 /// [`RestartError::Protocol`] if a handoff fails.
-pub async fn serve<A>(address: A, router: Router) -> Result<(), RestartError>
+pub fn serve<A>(address: A, router: Router) -> Serve
 where
-    A: ToSocketAddrs,
+    A: ToSocketAddrs + Send + 'static,
 {
-    serve_with(address, router, Config::default()).await
+    let address = Box::pin(async move {
+        let addresses = lookup_host(address).await?;
+        Ok::<_, io::Error>(addresses.collect())
+    });
+    Serve {
+        address: Some(address),
+        router: Some(router),
+        config: Some(Config::new()),
+        validated: false,
+        running: None,
+    }
 }
 
-/// Like [`serve`], with a custom [`Config`].
-///
-/// # Errors
-///
-/// Same as [`serve`].
-pub async fn serve_with<A>(address: A, router: Router, config: Config) -> Result<(), RestartError>
-where
-    A: ToSocketAddrs,
-{
-    router.validate()?;
-    let candidates: Vec<SocketAddr> = lookup_host(address).await?.collect();
-    if candidates.is_empty() {
-        return Err(RestartError::Io(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "address did not resolve",
-        )));
+impl Serve {
+    /// Sets where the active process writes its discovery file and control
+    /// endpoint.
+    ///
+    /// Old and new builds must use the same directory. The directory is
+    /// restricted to the current user.
+    #[must_use = "configured servers must be awaited or polled"]
+    pub fn state_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        if let Some(config) = self.config.as_mut() {
+            config.state_dir = Some(path.into());
+        }
+        self
     }
+
+    /// Sets how long a new process must stay connected after becoming ready
+    /// before the old process starts draining.
+    ///
+    /// During this window both processes serve from the same listening socket;
+    /// if the new process crashes or exits, the old process stays active as
+    /// the sole owner instead of draining. The active old process reports its
+    /// own delay in the handshake, so replacement processes may use a
+    /// different value.
+    #[must_use = "configured servers must be awaited or polled"]
+    pub fn handoff_delay(mut self, delay: Duration) -> Self {
+        if let Some(config) = self.config.as_mut() {
+            config.handoff_delay = delay.min(MAX_HANDOFF_DELAY);
+        }
+        self
+    }
+
+    /// Configures the underlying `ruse_hyper` server builder.
+    ///
+    /// This composes restart directly onto `ruse_hyper` server options: any
+    /// builder method available on [`ruse_hyper::Serve`] can be used here,
+    /// including future additions, without needing a restart-specific wrapper
+    /// method. The restart layer always installs its own graceful shutdown
+    /// signal after this closure runs.
+    pub fn configure<F>(mut self, configure: F) -> Self
+    where
+        F: FnOnce(ruse_hyper::Serve) -> ruse_hyper::Serve + Send + 'static,
+    {
+        if let Some(config) = self.config.as_mut() {
+            config.configure = Some(Box::new(configure));
+        }
+        self
+    }
+}
+
+impl Future for Serve {
+    type Output = Result<(), RestartError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.as_mut().get_mut();
+        if !this.validated {
+            this.validated = true;
+            if let Some(router) = this.router.as_ref()
+                && let Err(error) = router.validate()
+            {
+                this.address = None;
+                this.router = None;
+                this.config = None;
+                this.running = Some(Box::pin(std::future::ready(Err(RestartError::Validation(
+                    error,
+                )))));
+            }
+        }
+        if this.running.is_none() {
+            let address = this.address.as_mut().expect("address future missing");
+            match address.as_mut().poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(error)) => {
+                    this.address = None;
+                    this.router = None;
+                    this.config = None;
+                    this.running = Some(Box::pin(std::future::ready(Err(RestartError::Io(error)))));
+                }
+                Poll::Ready(Ok(candidates)) => {
+                    this.address = None;
+                    if candidates.is_empty() {
+                        this.router = None;
+                        this.config = None;
+                        this.running = Some(Box::pin(std::future::ready(Err(RestartError::Io(
+                            io::Error::new(io::ErrorKind::InvalidInput, "address did not resolve"),
+                        )))));
+                    } else {
+                        let router = this.router.take().expect("router missing");
+                        let config = this.config.take().expect("config missing");
+                        this.running = Some(Box::pin(async move {
+                            serve_candidates(candidates, router, config).await
+                        }));
+                    }
+                }
+            }
+        }
+        this.running
+            .as_mut()
+            .expect("server future missing")
+            .as_mut()
+            .poll(cx)
+    }
+}
+
+async fn serve_candidates(
+    candidates: Vec<SocketAddr>,
+    router: Router,
+    config: Config,
+) -> Result<(), RestartError> {
     let state_dir = config.state_dir_path();
     let prepare_dir = state_dir.clone();
     let cleanup_candidates = candidates.clone();
@@ -418,20 +585,21 @@ fn to_tokio_listener(listener: std::net::TcpListener) -> io::Result<TcpListener>
     TcpListener::from_std(listener)
 }
 
-fn drain_options(config: &Config) -> DrainOptions {
-    let upgrades = match config.websocket_drain {
-        None => UpgradeDrain::Timeout(config.drain_timeout),
-        Some(WebSocketDrain::Immediate) => UpgradeDrain::Immediate,
-        Some(WebSocketDrain::Timeout(timeout)) => UpgradeDrain::Timeout(timeout),
-        Some(WebSocketDrain::UntilClosed) => UpgradeDrain::Wait,
-    };
-    let mut options = DrainOptions::new()
-        .upgrades(upgrades)
-        .connection_timeout(config.drain_timeout);
-    if let Some(grace) = config.websocket_close_grace {
-        options = options.upgrade_close_grace(grace);
+fn build_server(
+    listener: TcpListener,
+    router: Router,
+    config: &mut Config,
+    shutdown_rx: watch::Receiver<bool>,
+) -> ruse_hyper::Serve {
+    let mut server = ruse_hyper::serve(listener, router).drain_options(
+        DrainOptions::new()
+            .upgrades(UpgradeDrain::Timeout(DEFAULT_DRAIN_TIMEOUT))
+            .connection_timeout(DEFAULT_DRAIN_TIMEOUT),
+    );
+    if let Some(configure) = config.configure.take() {
+        server = configure(server);
     }
-    options
+    server.graceful_shutdown(shutdown_signal(shutdown_rx))
 }
 
 async fn shutdown_signal(mut shutdown: watch::Receiver<bool>) {
@@ -456,7 +624,7 @@ async fn start_fresh(
     clone: std::net::TcpListener,
     public: SocketAddr,
     router: Router,
-    config: Config,
+    mut config: Config,
     state_dir: PathBuf,
 ) -> Result<(), RestartError> {
     let token = state::generate_token()?;
@@ -481,12 +649,7 @@ async fn start_fresh(
     .map_err(as_state_error)?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let listener = to_tokio_listener(listener)?;
-    let server = ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        shutdown_signal(shutdown_rx),
-        drain_options(&config),
-    );
+    let server = build_server(listener, router, &mut config, shutdown_rx);
     tokio::pin!(server);
     drive_active(
         server.as_mut(),
@@ -496,7 +659,7 @@ async fn start_fresh(
         path.clone(),
         StateOwner { path, token },
         shutdown_tx,
-        config,
+        config.handoff_delay,
         state_dir,
     )
     .await
@@ -506,7 +669,7 @@ async fn start_fresh(
 async fn take_over(
     mut active: ActiveProcess,
     router: Router,
-    config: Config,
+    mut config: Config,
     state_dir: PathBuf,
 ) -> Result<(), RestartError> {
     let retry_deadline = Instant::now() + STARTUP_RETRY_TIMEOUT;
@@ -674,12 +837,7 @@ async fn take_over(
         let public_clone = listener.try_clone()?;
         let listener = to_tokio_listener(listener)?;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let server = ruse_hyper::serve_with_graceful_shutdown_options(
-            listener,
-            router,
-            shutdown_signal(shutdown_rx),
-            drain_options(&config),
-        );
+        let server = build_server(listener, router, &mut config, shutdown_rx);
         tokio::pin!(server);
 
         let stream = platform::from_std(stream)?;
@@ -690,7 +848,7 @@ async fn take_over(
 
         let precommit: Option<u64> = if ready_sent {
             let wait = old_handoff_delay
-                .min(crate::config::MAX_HANDOFF_DELAY)
+                .min(MAX_HANDOFF_DELAY)
                 .saturating_add(HANDOFF_WAIT_MARGIN);
             let mut deadline = Box::pin(sleep_until(Instant::now() + wait));
             tokio::select! {
@@ -827,7 +985,7 @@ async fn take_over(
                 token: new_token,
             },
             shutdown_tx,
-            config,
+            config.handoff_delay,
             state_dir,
         )
         .await;
@@ -843,7 +1001,7 @@ async fn drive_active<F>(
     state_path: PathBuf,
     owner: StateOwner,
     shutdown_tx: watch::Sender<bool>,
-    config: Config,
+    handoff_delay: Duration,
     state_dir: PathBuf,
 ) -> Result<(), RestartError>
 where
@@ -856,7 +1014,7 @@ where
         shutdown: shutdown_tx.clone(),
         handoff: Mutex::new(HandoffState::Idle),
         handoff_generation: AtomicU64::new(0),
-        handoff_delay: config.handoff_delay,
+        handoff_delay,
         handlers: Mutex::new(HandlerRegistry::default()),
         preauth_tasks: Mutex::new(HashMap::new()),
         next_handler: AtomicU64::new(1),

@@ -51,13 +51,16 @@ async fn closes_idle_keep_alive_after_the_current_request() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown(
-        listener,
-        Router::new().with(Endpoint::<Input, (response::Ok<Value>,)>::get("ok", "/ok").handle(ok)),
-        async {
+    let server = tokio::spawn(
+        ruse_hyper::serve(
+            listener,
+            Router::new()
+                .with(Endpoint::<Input, (response::Ok<Value>,)>::get("ok", "/ok").handle(ok)),
+        )
+        .graceful_shutdown(async {
             let _ = signal.await;
-        },
-    ));
+        }),
+    );
 
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
@@ -113,13 +116,11 @@ async fn serves_in_flight_and_newly_accepted_requests_while_draining() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown(
-        listener,
-        router,
-        async {
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router).graceful_shutdown(async {
             let _ = signal.await;
-        },
-    ));
+        }),
+    );
 
     let mut in_flight = TcpStream::connect(address).await.unwrap();
     in_flight
@@ -240,14 +241,15 @@ async fn upgrade_timeout_fires_while_an_http_connection_is_still_open() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        async {
-            let _ = signal.await;
-        },
-        DrainOptions::new().upgrades(UpgradeDrain::Timeout(Duration::from_millis(100))),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router)
+            .graceful_shutdown(async {
+                let _ = signal.await;
+            })
+            .drain_options(
+                DrainOptions::new().upgrades(UpgradeDrain::Timeout(Duration::from_millis(100))),
+            ),
+    );
 
     let mut slow_connection = TcpStream::connect(address).await.unwrap();
     slow_connection
@@ -309,14 +311,13 @@ async fn connection_timeout_force_closes_a_stuck_http_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        async {
-            let _ = signal.await;
-        },
-        DrainOptions::new().connection_timeout(Duration::from_millis(100)),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router)
+            .graceful_shutdown(async {
+                let _ = signal.await;
+            })
+            .drain_options(DrainOptions::new().connection_timeout(Duration::from_millis(100))),
+    );
 
     let mut slow_connection = TcpStream::connect(address).await.unwrap();
     slow_connection
@@ -370,13 +371,11 @@ async fn cancelling_the_graceful_future_closes_connections() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown(
-        listener,
-        router,
-        async {
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router).graceful_shutdown(async {
             let _ = signal.await;
-        },
-    ));
+        }),
+    );
 
     let mut slow_connection = TcpStream::connect(address).await.unwrap();
     slow_connection
@@ -425,14 +424,13 @@ async fn draining_websocket_stops_sink_only_handler_with_close_frame() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        async {
-            let _ = signal.await;
-        },
-        DrainOptions::new().upgrades(UpgradeDrain::Immediate),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router)
+            .graceful_shutdown(async {
+                let _ = signal.await;
+            })
+            .drain_options(DrainOptions::new().upgrades(UpgradeDrain::Immediate)),
+    );
 
     let request = format!("ws://{address}/push")
         .into_client_request()
@@ -472,14 +470,13 @@ async fn wait_upgrade_drain_keeps_websocket_until_client_closes() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        async {
-            let _ = signal.await;
-        },
-        DrainOptions::new().upgrades(UpgradeDrain::Wait),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router)
+            .graceful_shutdown(async {
+                let _ = signal.await;
+            })
+            .drain_options(DrainOptions::new().upgrades(UpgradeDrain::Wait)),
+    );
 
     let mut socket = ws_echo(address).await;
     shutdown.send(()).unwrap();
@@ -531,14 +528,15 @@ async fn drain_does_not_corrupt_a_delayed_websocket_handshake() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        async {
-            let _ = signal.await;
-        },
-        DrainOptions::new().upgrades(UpgradeDrain::Timeout(Duration::from_secs(2))),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router)
+            .graceful_shutdown(async {
+                let _ = signal.await;
+            })
+            .drain_options(
+                DrainOptions::new().upgrades(UpgradeDrain::Timeout(Duration::from_secs(2))),
+            ),
+    );
 
     let request = format!("ws://{address}/ws-delayed")
         .into_client_request()
@@ -602,11 +600,9 @@ async fn cancelling_graceful_server_before_shutdown_closes_connections() {
         .with(Endpoint::<Input, (response::Ok<Value>,)>::get("slow", "/slow").handle(slow));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown(
-        listener,
-        router,
-        std::future::pending::<()>(),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router).graceful_shutdown(std::future::pending::<()>()),
+    );
 
     let mut connection = TcpStream::connect(address).await.unwrap();
     connection
@@ -642,16 +638,17 @@ async fn sleeping_websocket_handler_still_gets_a_close_frame_on_drain() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        async {
-            let _ = signal.await;
-        },
-        DrainOptions::new()
-            .upgrades(UpgradeDrain::Immediate)
-            .upgrade_close_grace(Duration::from_millis(50)),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router)
+            .graceful_shutdown(async {
+                let _ = signal.await;
+            })
+            .drain_options(
+                DrainOptions::new()
+                    .upgrades(UpgradeDrain::Immediate)
+                    .upgrade_close_grace(Duration::from_millis(50)),
+            ),
+    );
 
     let request = format!("ws://{address}/sleep")
         .into_client_request()
@@ -701,14 +698,13 @@ async fn draining_split_websocket_closes_both_halves() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        async {
-            let _ = signal.await;
-        },
-        DrainOptions::new().upgrades(UpgradeDrain::Immediate),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router)
+            .graceful_shutdown(async {
+                let _ = signal.await;
+            })
+            .drain_options(DrainOptions::new().upgrades(UpgradeDrain::Immediate)),
+    );
 
     let request = format!("ws://{address}/split")
         .into_client_request()
@@ -747,14 +743,15 @@ async fn cancelling_graceful_server_with_active_websocket_closes_it() {
     let router = ws_router();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        std::future::pending::<()>(),
-        DrainOptions::new()
-            .upgrades(UpgradeDrain::Wait)
-            .upgrade_close_grace(Duration::from_millis(100)),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router)
+            .graceful_shutdown(std::future::pending::<()>())
+            .drain_options(
+                DrainOptions::new()
+                    .upgrades(UpgradeDrain::Wait)
+                    .upgrade_close_grace(Duration::from_millis(100)),
+            ),
+    );
 
     let mut socket = ws_echo(address).await;
     server.abort();
@@ -813,16 +810,17 @@ async fn non_reading_client_does_not_block_drain() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        async {
-            let _ = signal.await;
-        },
-        DrainOptions::new()
-            .upgrades(UpgradeDrain::Immediate)
-            .upgrade_close_grace(Duration::from_millis(100)),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router)
+            .graceful_shutdown(async {
+                let _ = signal.await;
+            })
+            .drain_options(
+                DrainOptions::new()
+                    .upgrades(UpgradeDrain::Immediate)
+                    .upgrade_close_grace(Duration::from_millis(100)),
+            ),
+    );
 
     let request = format!("ws://{address}/firehose")
         .into_client_request()
@@ -1157,16 +1155,17 @@ async fn drain_during_continuous_send_still_sends_close_frame() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        async {
-            let _ = signal.await;
-        },
-        DrainOptions::new()
-            .upgrades(UpgradeDrain::Immediate)
-            .upgrade_close_grace(Duration::from_millis(500)),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router)
+            .graceful_shutdown(async {
+                let _ = signal.await;
+            })
+            .drain_options(
+                DrainOptions::new()
+                    .upgrades(UpgradeDrain::Immediate)
+                    .upgrade_close_grace(Duration::from_millis(500)),
+            ),
+    );
     let request = format!("ws://{address}/spam")
         .into_client_request()
         .unwrap();
@@ -1480,16 +1479,17 @@ async fn wait_drain_finishes_after_client_closes_with_sleeping_handler() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, signal) = oneshot::channel::<()>();
-    let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown_options(
-        listener,
-        router,
-        async {
-            let _ = signal.await;
-        },
-        DrainOptions::new()
-            .upgrades(UpgradeDrain::Wait)
-            .upgrade_close_grace(Duration::from_millis(100)),
-    ));
+    let server = tokio::spawn(
+        ruse_hyper::serve(listener, router)
+            .graceful_shutdown(async {
+                let _ = signal.await;
+            })
+            .drain_options(
+                DrainOptions::new()
+                    .upgrades(UpgradeDrain::Wait)
+                    .upgrade_close_grace(Duration::from_millis(100)),
+            ),
+    );
     let request = format!("ws://{address}/wait-sleep")
         .into_client_request()
         .unwrap();

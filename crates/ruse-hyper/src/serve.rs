@@ -10,7 +10,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    task::Poll,
+    task::{Context, Poll},
 };
 
 use futures_core::Stream;
@@ -109,19 +109,67 @@ impl From<io::Error> for ServeError {
     }
 }
 
-/// Validates `router` and serves it on `listener`.
+type ListenerFuture = Pin<Box<dyn Future<Output = io::Result<TcpListener>> + Send>>;
+type ShutdownFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+type RunningFuture = Pin<Box<dyn Future<Output = Result<(), ServeError>> + Send>>;
+
+/// A configured server builder returned by [`serve`].
+///
+/// The server does not start until this value is awaited. Configure it with
+/// builder methods before awaiting:
+///
+/// ```no_run
+/// # use std::time::Duration;
+/// # use ruse::Router;
+/// # use ruse_hyper::{DrainOptions, UpgradeDrain};
+/// # async fn run(router: Router, shutdown: impl std::future::Future<Output = ()> + Send + 'static) {
+/// ruse_hyper::serve("0.0.0.0:3000", router)
+///     .graceful_shutdown(shutdown)
+///     .drain_options(
+///         DrainOptions::new()
+///             .upgrades(UpgradeDrain::Immediate)
+///             .connection_timeout(Duration::from_secs(10)),
+///     )
+///     .await
+///     .unwrap();
+/// # }
+/// ```
+///
+/// Without [`Serve::graceful_shutdown`], dropping the awaited server closes
+/// the listener while accepted connections keep running. With a shutdown
+/// future, resolving it starts a graceful drain.
+#[must_use = "servers do nothing unless you `.await` or poll them"]
+pub struct Serve {
+    listener: Option<ListenerFuture>,
+    router: Option<Router>,
+    shutdown: Option<ShutdownFuture>,
+    drain: DrainOptions,
+    validated: bool,
+    running: Option<RunningFuture>,
+}
+
+impl fmt::Debug for Serve {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Serve")
+            .field("drain", &self.drain)
+            .field("graceful", &self.shutdown.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Validates `router` and returns a [`Serve`] builder for `listener`.
 ///
 /// The router is checked with [`Router::validate`] before the listener is
-/// bound, so an invalid router fails without opening a socket. Accepted
-/// connections are then served over HTTP/1.1 by Tokio tasks, batched into a
-/// small number of shards that grows with concurrency up to the runtime's
-/// worker count; see the [crate documentation](crate) for streaming,
-/// `WebSocket`s, the [`Timer`] and [`Spawner`] every request receives, and
-/// shutdown.
+/// polled, so an invalid router fails without opening a socket when the
+/// builder is awaited. Accepted connections are then served over HTTP/1.1 by
+/// Tokio tasks, batched into a small number of shards that grows with
+/// concurrency up to the runtime's worker count; see the
+/// [crate documentation](crate) for streaming, `WebSocket`s, the [`Timer`],
+/// the [`Spawner`], and shutdown.
 ///
-/// Call it from inside a Tokio runtime with the time driver enabled. Once the
-/// listener is bound the returned future never completes; drop it to stop
-/// accepting connections.
+/// Call it from inside a Tokio runtime with the time driver enabled and await
+/// the builder to start serving. The server runs until its future is dropped
+/// or its graceful shutdown signal resolves.
 ///
 /// A failed `accept` doesn't stop the server. A connection that was reset
 /// or aborted before it was accepted is skipped, and any other error, such as
@@ -141,70 +189,141 @@ impl From<io::Error> for ServeError {
 /// and [`ServeError::Io`] when the listener cannot be bound. Errors on an
 /// individual connection are not reported; that connection is closed and the
 /// server keeps running.
-pub async fn serve<L>(listener: L, router: Router) -> Result<(), ServeError>
+pub fn serve<L>(listener: L, router: Router) -> Serve
 where
     L: IntoListener,
 {
-    router.validate()?;
-    let listener = listener.into_listener().await?;
-    serve_listener(listener, router).await
+    Serve {
+        listener: Some(listener.into_listener()),
+        router: Some(router),
+        shutdown: None,
+        drain: DrainOptions::default(),
+        validated: false,
+        running: None,
+    }
 }
 
-/// Validates `router` and serves it on `listener` until `shutdown` completes,
-/// then drains existing connections gracefully.
-///
-/// The router is validated and the listener bound before `shutdown` is
-/// polled, just like [`serve`]. When `shutdown` resolves, the listener is
-/// closed and no new connections are accepted. Connections that are already
-/// being served are asked to close after their current request, and the
-/// returned future waits for them to finish before resolving. A connection
-/// that was accepted but has not sent a request yet is allowed to complete
-/// its first request before closing.
-///
-/// Upgraded `WebSocket` handlers and long-lived streaming responses are
-/// waited for too. Use [`serve_with_graceful_shutdown_options`] with
-/// [`DrainOptions::connection_timeout`] and [`UpgradeDrain::Timeout`] /
-/// [`UpgradeDrain::Immediate`] to bound them. A timeout around the `shutdown`
-/// future only delays when shutdown starts; it does not bound draining.
-/// Timing out or cancelling the returned server future does close remaining
-/// connections.
-///
-/// ```no_run
-/// # use ruse::Router;
-/// # async fn run(router: Router) {
-/// let (shutdown, signal) = tokio::sync::oneshot::channel::<()>();
-/// let server = tokio::spawn(ruse_hyper::serve_with_graceful_shutdown(
-///     "0.0.0.0:3000",
-///     router,
-///     async {
-///         let _ = signal.await;
-///     },
-/// ));
-/// // Later:
-/// let _ = shutdown.send(());
-/// server.await.unwrap().unwrap();
-/// # }
-/// ```
-///
-/// # Errors
-///
-/// Returns [`ServeError::Validation`] when the router is invalid,
-/// and [`ServeError::Io`] when the listener cannot be bound. Errors on an
-/// individual connection are not reported.
-pub async fn serve_with_graceful_shutdown<L, F>(
-    listener: L,
-    router: Router,
-    shutdown: F,
-) -> Result<(), ServeError>
-where
-    L: IntoListener,
-    F: Future<Output = ()> + Send,
-{
-    serve_with_graceful_shutdown_options(listener, router, shutdown, DrainOptions::default()).await
+impl Serve {
+    /// Resolves `shutdown` to drain the server gracefully.
+    ///
+    /// When `shutdown` resolves, the listener is closed and no new
+    /// connections are accepted. Connections that are already being served
+    /// are asked to close after their current request, and the server waits
+    /// for them to finish before resolving. A connection that was accepted
+    /// but has not sent a request yet is allowed to complete its first
+    /// request before closing.
+    ///
+    /// Upgraded `WebSocket` handlers and long-lived streaming responses are
+    /// waited for by default; use [`DrainOptions`] and [`Serve::drain_options`]
+    /// (or the convenience builder methods) to bound them. A timeout around
+    /// the `shutdown` future only delays when shutdown starts; it does not
+    /// bound draining. Timing out or cancelling the returned server future
+    /// does close remaining connections.
+    ///
+    /// ```no_run
+    /// # use ruse::Router;
+    /// # async fn run(router: Router) {
+    /// let (shutdown, signal) = tokio::sync::oneshot::channel::<()>();
+    /// let server = tokio::spawn(
+    ///     ruse_hyper::serve("0.0.0.0:3000", router).graceful_shutdown(async {
+    ///         let _ = signal.await;
+    ///     }),
+    /// );
+    /// // Later:
+    /// let _ = shutdown.send(());
+    /// server.await.unwrap().unwrap();
+    /// # }
+    /// ```
+    pub fn graceful_shutdown<F>(mut self, shutdown: F) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.shutdown = Some(Box::pin(shutdown));
+        self
+    }
+
+    /// Sets all drain options at once.
+    #[must_use = "configured servers and drain options must be used"]
+    pub fn drain_options(mut self, options: DrainOptions) -> Self {
+        self.drain = options;
+        self
+    }
+
+    /// Sets how upgraded connections such as `WebSocket`s drain.
+    #[must_use = "configured servers and drain options must be used"]
+    pub fn upgrades(mut self, upgrades: UpgradeDrain) -> Self {
+        self.drain.upgrades = upgrades;
+        self
+    }
+
+    /// Sets a hard timeout for non-upgraded connections after shutdown begins.
+    #[must_use = "configured servers and drain options must be used"]
+    pub fn connection_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.drain.connection_timeout = Some(timeout);
+        self
+    }
+
+    /// Sets how long a draining upgraded handler may run after its close
+    /// signal before it is cancelled.
+    #[must_use = "configured servers and drain options must be used"]
+    pub fn upgrade_close_grace(mut self, grace: std::time::Duration) -> Self {
+        self.drain.upgrade_close_grace = grace;
+        self
+    }
 }
 
-/// How upgraded connections (currently `WebSocket`s) are handled during
-/// [`serve_with_graceful_shutdown_options`].
+impl Future for Serve {
+    type Output = Result<(), ServeError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.as_mut().get_mut();
+        if !this.validated {
+            this.validated = true;
+            if let Some(router) = this.router.as_ref()
+                && let Err(error) = router.validate()
+            {
+                this.listener = None;
+                this.router = None;
+                this.running = Some(Box::pin(std::future::ready(Err(ServeError::Validation(
+                    error,
+                )))));
+            }
+        }
+        if this.running.is_none() {
+            let listener = this.listener.as_mut().expect("listener future missing");
+            match listener.as_mut().poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(error)) => {
+                    this.listener = None;
+                    this.router = None;
+                    this.running = Some(Box::pin(std::future::ready(Err(ServeError::Io(error)))));
+                }
+                Poll::Ready(Ok(listener)) => {
+                    this.listener = None;
+                    let router = this.router.take().expect("router missing");
+                    let shutdown = this.shutdown.take();
+                    let drain = this.drain;
+                    this.running = Some(Box::pin(async move {
+                        match shutdown {
+                            Some(shutdown) => {
+                                serve_listener_graceful(listener, router, shutdown, drain).await
+                            }
+                            None => serve_listener(listener, router).await,
+                        }
+                    }));
+                }
+            }
+        }
+        this.running
+            .as_mut()
+            .expect("server future missing")
+            .as_mut()
+            .poll(cx)
+    }
+}
+
+/// How upgraded connections (currently `WebSocket`s) are handled during a
+/// graceful drain configured on [`Serve`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum UpgradeDrain {
     /// Wait for upgraded connections to close on their own.
@@ -216,7 +335,7 @@ pub enum UpgradeDrain {
     Timeout(std::time::Duration),
 }
 
-/// Options for [`serve_with_graceful_shutdown_options`].
+/// Options for graceful draining configured on [`Serve`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DrainOptions {
     /// How to handle upgraded connections such as `WebSocket`s.
@@ -246,14 +365,14 @@ impl DrainOptions {
     }
 
     /// Sets how upgraded connections drain.
-    #[must_use]
+    #[must_use = "configured servers and drain options must be used"]
     pub fn upgrades(mut self, upgrades: UpgradeDrain) -> Self {
         self.upgrades = upgrades;
         self
     }
 
     /// Sets a hard timeout for non-upgraded connections after shutdown begins.
-    #[must_use]
+    #[must_use = "configured servers and drain options must be used"]
     pub fn connection_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.connection_timeout = Some(timeout);
         self
@@ -261,35 +380,11 @@ impl DrainOptions {
 
     /// Sets how long a draining upgraded handler may run after its close
     /// signal before it is cancelled.
-    #[must_use]
+    #[must_use = "configured servers and drain options must be used"]
     pub fn upgrade_close_grace(mut self, grace: std::time::Duration) -> Self {
         self.upgrade_close_grace = grace;
         self
     }
-}
-
-/// Like [`serve_with_graceful_shutdown`], with control over drain behaviour.
-///
-/// When `shutdown` resolves, `options.upgrades` controls upgraded connections
-/// (such as `WebSocket`s) and `options.connection_timeout` optionally closes
-/// any remaining non-upgraded connections after the timeout.
-///
-/// # Errors
-///
-/// Same as [`serve_with_graceful_shutdown`].
-pub async fn serve_with_graceful_shutdown_options<L, F>(
-    listener: L,
-    router: Router,
-    shutdown: F,
-    options: DrainOptions,
-) -> Result<(), ServeError>
-where
-    L: IntoListener,
-    F: Future<Output = ()> + Send,
-{
-    router.validate()?;
-    let listener = listener.into_listener().await?;
-    serve_listener_graceful(listener, router, shutdown, options).await
 }
 
 async fn serve_listener(listener: TcpListener, router: Router) -> Result<(), ServeError> {

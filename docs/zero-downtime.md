@@ -47,63 +47,72 @@ one is still running. The new process takes the listener and becomes active; the
 old process drains and exits. When `serve` resolves, the app's `main` can return
 to end the retired process (any cleanup after `.await` runs then).
 
-Use `Config` for tuning:
+Configure the returned builder before awaiting it. Restart-specific
+options are methods on the builder; `ruse_hyper` server options are composed
+through `configure` so every current and future `ruse_hyper::Serve` builder
+method is available without being duplicated by `ruse-restart`:
 
 ```rust
 use std::time::Duration;
-use ruse_restart::{Config, WebSocketDrain};
+use ruse_restart::{DrainOptions, UpgradeDrain};
 
-let config = Config::new()
+ruse_restart::serve("0.0.0.0:3000", router)
     .state_dir("/run/my-app")
     .handoff_delay(Duration::from_millis(500))
-    .drain_timeout(Duration::from_secs(10))
-    .websocket_drain(WebSocketDrain::Timeout(Duration::from_secs(30)));
-ruse_restart::serve_with("0.0.0.0:3000", router, config).await.unwrap();
+    .configure(|serve| {
+        serve.drain_options(
+            DrainOptions::new()
+                .upgrades(UpgradeDrain::Timeout(Duration::from_secs(30)))
+                .connection_timeout(Duration::from_secs(10)),
+        )
+    })
+    .await
+    .unwrap();
 ```
+
+`ruse_restart::serve` returns a `#[must_use]` future: nothing starts until it
+is awaited (or spawned/polled).
+
+Restart-specific options:
 
 - `state_dir`: directory shared by old and new builds for discovery files and
   the Unix control socket. Defaults to `ruse-restart` in `XDG_RUNTIME_DIR`,
   `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix, under
   `LOCALAPPDATA` on Windows, or a per-user fallback in the system temporary
-  directory. On Unix
-  it is created/verified as owner-only (0700), and discovery files are
-  owner-only (0600). On Windows the state directory receives a protected
-  owner-only DACL and discovery files are validated before use. Keep the path
-  short on Unix because Unix socket paths have a small length limit.
+  directory. On Unix it is created/verified as owner-only (0700), and discovery
+  files are owner-only (0600). On Windows the state directory receives a
+  protected owner-only DACL and discovery files are validated before use. Keep
+  the path short on Unix because Unix socket paths have a small length limit.
 - `handoff_delay`: how long a new process must stay connected after reporting
   ready before the old one commits and starts draining (default 2 seconds).
   During this window both processes serve from the shared listener; if the new
   process crashes, the old one stays active, and if the old process dies, the
-  new one takes over ownership.
-- `drain_timeout`: hard timeout for non-WebSocket connections after drain
-  starts (default 30 seconds). Also the default WebSocket timeout when no
-  WebSocket policy is configured. The active old process reports its own
-  `handoff_delay` in the listener handshake, so old and new builds may use
-  different handoff delays; each process's delay governs when it later acts
-  as the old process.
-- `websocket_drain`: WebSocket behavior when their process is replaced.
-- `websocket_close_grace`: how long a draining WebSocket handler may take to
-  flush a close frame and finish after its drain timeout before it is
-  cancelled (default 250 milliseconds).
+  new one takes over ownership. The active old process reports its own delay in
+  the listener handshake, so builds may use different values.
+
+By default `ruse-restart` applies a 30-second connection timeout and a
+30-second WebSocket timeout through `DrainOptions`. Override those, or any
+other server setting, in `configure`.
 
 ## WebSocket drain policy
 
 Existing WebSockets are kept through the handoff delay. Configure what happens
-when the old process starts draining with `Config::websocket_drain`:
+when the old process starts draining through the underlying server builder,
+for example `.configure(|serve| serve.upgrades(UpgradeDrain::Immediate))`.
+The available `UpgradeDrain` policies are:
 
-- Unset (default): keep WebSockets until `drain_timeout`, then close them.
-- `WebSocketDrain::Immediate`: close existing WebSockets as soon as draining
+- `UpgradeDrain::Wait`: wait for existing WebSockets to close on their own.
+- `UpgradeDrain::Immediate`: close existing WebSockets as soon as draining
   starts.
-- `WebSocketDrain::Timeout(duration)`: keep WebSockets for that duration after
+- `UpgradeDrain::Timeout(duration)`: keep WebSockets for that duration after
   draining starts, then close them.
-- `WebSocketDrain::UntilClosed`: keep the old process alive until every
-  WebSocket client disconnects. Non-WebSocket connections still respect
-  `drain_timeout`, so a stuck HTTP request, SSE stream, or idle connection does
-  not keep the old process alive indefinitely.
 
-The WebSocket timeout is independent of `drain_timeout` for HTTP connections:
-an HTTP connection open past `drain_timeout` does not delay closing WebSockets
-at their configured timeout.
+Non-WebSocket connections are bounded independently with
+`connection_timeout`. The WebSocket timeout is independent of the HTTP
+connection timeout: an HTTP connection open past its timeout does not delay
+closing WebSockets at their configured timeout. `upgrade_close_grace` controls
+how long a draining WebSocket handler may take to flush a close frame after its
+drain timeout.
 
 ## SQLite and other databases
 
@@ -124,11 +133,21 @@ process starts.
 
 ## Draining details
 
-`ruse_hyper::serve_with_graceful_shutdown` provides the graceful drain used by
-restartable apps and is also available directly. Its
-`serve_with_graceful_shutdown_options` variant accepts `DrainOptions` with an
-`UpgradeDrain` policy (`Wait`, `Immediate`, or `Timeout`) and an optional hard
-`connection_timeout` for non-upgraded connections. On drain, keep-alive
-connections close after their current request, in-flight requests finish, and
-`connection_timeout` force-closes any non-upgraded connections still open at
-the deadline. Upgraded WebSocket handlers follow `UpgradeDrain` independently.
+Graceful shutdown lives in `ruse-hyper` and is usable without restarts:
+configure it on the `ruse_hyper::serve` builder. `ruse-restart` uses the same
+builder primitives and attaches its own shutdown signal after the `configure`
+closure runs.
+
+```rust
+ruse_hyper::serve("0.0.0.0:3000", router)
+    .graceful_shutdown(async { /* resolve when shutdown begins */ })
+    .upgrades(UpgradeDrain::Immediate)
+    .connection_timeout(Duration::from_secs(10))
+    .await
+    .unwrap();
+```
+
+On drain, keep-alive connections close after their current request, in-flight
+requests finish, and `connection_timeout` force-closes any non-upgraded
+connections still open at the deadline. Upgraded WebSocket handlers follow
+`UpgradeDrain` independently.

@@ -16,8 +16,8 @@
 //!    it for a duplicate of the public listener. Until the new process reports
 //!    ready, the old process keeps serving all connections; if the new process
 //!    fails or crashes before ready, the old process is unaffected.
-//! 3. Once ready, both processes serve from the same listening socket for
-//!    [`Config::handoff_delay`] (2 seconds by default). If the new process
+//! 3. Once ready, both processes serve from the same listening socket for the
+//!    old process's handoff delay (2 seconds by default). If the new process
 //!    crashes during this window, the old process stays active instead of
 //!    draining.
 //! 4. After the delay the old process atomically commits the handoff: the
@@ -28,7 +28,9 @@
 //!    ownership of the already-handed-over listener.
 //!
 //! Connections are served by `ruse-hyper` directly, not proxied, so streaming,
-//! server-sent events, `WebSocket`s, and keep-alive behave normally.
+//! server-sent events, `WebSocket`s, and keep-alive behave normally. Graceful
+//! shutdown itself lives in `ruse-hyper` and can be used without restarts
+//! through [`ruse_hyper::serve`] and [`ruse_hyper::Serve::graceful_shutdown`].
 //!
 //! # Quick start
 //!
@@ -44,6 +46,35 @@
 //!
 //! Start the new build while the old one is still running. The app's main
 //! normally returns after [`serve`] resolves, which ends the retired process.
+//!
+//! # Configuration
+//!
+//! [`serve`] returns a [`Serve`] builder; nothing starts until it is awaited.
+//! Restart-specific options are builder methods on [`Serve`]. Server options
+//! from `ruse_hyper` are composed through [`Serve::configure`], so every
+//! current and future [`ruse_hyper::Serve`] builder option is available
+//! without being duplicated here:
+//!
+//! ```no_run
+//! # use std::time::Duration;
+//! # use ruse::Router;
+//! # use ruse_restart::{DrainOptions, UpgradeDrain};
+//! # async fn run(router: Router) {
+//! ruse_restart::serve("0.0.0.0:3000", router)
+//!     .state_dir("/run/my-app")
+//!     .handoff_delay(Duration::from_millis(500))
+//!     .configure(|serve| {
+//!         serve
+//!             .upgrades(UpgradeDrain::Immediate)
+//!             .connection_timeout(Duration::from_secs(10))
+//!     })
+//!     .await
+//!     .unwrap();
+//! # }
+//! ```
+//!
+//! The restart layer installs its own graceful shutdown signal after the
+//! configuration closure runs.
 //!
 //! # Database locks, including SQLite
 //!
@@ -65,31 +96,35 @@
 //!
 //! # Draining
 //!
-//! When the old process drains, keep-alive connections close after their
-//! current request and in-flight requests finish. Non-WebSocket connections
-//! that are still open after [`Config::drain_timeout`] (30 seconds by default)
-//! are force-closed. Existing `WebSocket`s are controlled separately by
-//! [`Config::websocket_drain`]:
+//! By default, restartables drain with non-WebSocket connections force-closed
+//! after 30 seconds and `WebSockets` given a 30-second timeout; this is just a
+//! [`DrainOptions`] applied to the underlying server. Configure the underlying
+//! [`ruse_hyper::Serve`] through [`Serve::configure`] to change the upgrade
+//! policy, connection timeout, or close grace for this or future options.
 //!
-//! - unset: follow `drain_timeout`;
-//! - [`WebSocketDrain::Immediate`]: close as soon as draining starts;
-//! - [`WebSocketDrain::Timeout`]: keep for that duration after draining starts;
-//! - [`WebSocketDrain::UntilClosed`]: keep the old process alive until every
-//!   WebSocket client disconnects, while non-WebSocket connections still
-//!   respect `drain_timeout`.
+//! - [`UpgradeDrain::Wait`]: wait for upgraded connections to close on their own.
+//! - [`UpgradeDrain::Immediate`]: close upgraded connections when draining starts.
+//! - [`UpgradeDrain::Timeout`]: close upgraded connections after a delay.
 //!
-//! # Discovery
+//! Restart-specific configuration:
 //!
-//! The active process stores its control endpoint and a random token in a
-//! discovery file named for the public socket address under the state
-//! directory ([`Config::state_dir`] or `ruse-restart` in `XDG_RUNTIME_DIR`,
-//! `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix, under
-//! `LOCALAPPDATA` on Windows, or a per-user fallback in the system temporary
-//! directory).
-//! Both builds must use the same state directory. On Unix the directory and
-//! discovery files are restricted to the current user (0700 / 0600); on
-//! Windows they receive a protected owner-only DACL and discovery files are
-//! validated before use.
+//! - [`Serve::state_dir`]: shared state directory for discovery files and the
+//!   Unix control socket. Defaults to `ruse-restart` in `XDG_RUNTIME_DIR`,
+//!   `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix, under
+//!   `LOCALAPPDATA` on Windows, or a per-user fallback in the system temporary
+//!   directory. Both builds must use the same directory. On Unix it is
+//!   restricted to the current user (0700 / 0600); on Windows it receives a
+//!   protected owner-only DACL.
+//! - [`Serve::handoff_delay`]: how long a replacement stays healthy before the
+//!   old process starts draining (default 2 seconds). The active old process
+//!   reports its own delay in the handshake, so builds may differ.
+//!
+//! # Security
+//!
+//! Discovery files are validated as private to the current user on Unix and
+//! Windows, control endpoints are authenticated with the recorded token/epoch
+//! and peer process identity, and stale records are fenced and removed under
+//! the state lock.
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -104,8 +139,8 @@ use std::{fmt, io};
 use ruse::ValidationError;
 use ruse_hyper::ServeError;
 
-pub use config::{Config, WebSocketDrain};
-pub use process::{serve, serve_with};
+pub use process::{Serve, serve};
+pub use ruse_hyper::{DrainOptions, UpgradeDrain};
 
 /// A failure from starting a restartable app.
 #[derive(Debug)]
