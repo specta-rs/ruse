@@ -6,6 +6,7 @@ use ruse::{
     Cookie, Endpoint, Errors, Input, ResponseExt, Responses, Router, StatusCode, WithHeaders,
     client::{Args, ClientError},
     response,
+    status::{Code, RedirectStatus},
 };
 
 type RedirectApi = Endpoint<Input, response::Redirect>;
@@ -15,10 +16,12 @@ type FoundApi = Endpoint<Input, response::Found<(), response::Location>>;
 const OLD: FoundApi = Endpoint::get("old", "/old");
 
 type RestrictedApi = Endpoint<Input, response::Ok<String>, response::Redirect>;
-
-#[allow(dead_code)]
-type MixedApi = Endpoint<Input, (response::Redirect, response::Ok<String>)>;
 const RESTRICTED: RestrictedApi = Endpoint::get("restricted", "/restricted");
+
+type MixedApi = Endpoint<Input, (response::Redirect, response::Ok<String>)>;
+
+type PermanentApi = Endpoint<Input, response::PermanentRedirect<(), response::Location>>;
+const MOVED: PermanentApi = Endpoint::get("moved", "/moved");
 
 #[tokio::test]
 async fn redirects_set_location_and_extra_headers() {
@@ -77,19 +80,32 @@ async fn redirect_can_be_a_declared_error() {
     assert_eq!(location.location, "/login");
 }
 
-#[test]
-fn redirect_value_works_in_other_declarations() {
-    let response: Responses<response::Redirect> = Responses::new(response::redirect("/manual"));
-    let _ = response;
-    let _: Option<response::Redirect<302>> = None;
-}
-
 #[tokio::test]
-async fn redirect_helper_works_in_a_response_tuple() {
+async fn redirect_value_works_in_a_tuple_response_set() {
     let router = Router::new().with(
-        MixedApi::get("mixed", "/mixed").handle(|_req| async { Ok(Responses::redirect("/next")) }),
+        MixedApi::get("mixed", "/mixed")
+            .handle(|_req| async { Ok(Responses::new(response::redirect("/next"))) }),
     );
     let response = ruse::test::TestRequest::get(&router, "/mixed").send().await;
     assert_eq!(response.status, StatusCode::SEE_OTHER);
     assert_eq!(response.header("location"), Some("/next"));
+}
+
+#[tokio::test]
+async fn every_redirect_status_uses_the_helper() {
+    let router =
+        Router::new().with(MOVED.handle(|_req| async { Ok(Responses::redirect("/docs/v2")) }));
+    let response = ruse::test::TestRequest::get(&router, "/moved").send().await;
+    assert_eq!(response.status, StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(response.header("location"), Some("/docs/v2"));
+}
+
+#[test]
+fn redirect_statuses_are_the_standard_codes() {
+    fn assert_redirect<S: RedirectStatus>() {}
+    assert_redirect::<Code<301>>();
+    assert_redirect::<Code<302>>();
+    assert_redirect::<Code<303>>();
+    assert_redirect::<Code<307>>();
+    assert_redirect::<Code<308>>();
 }

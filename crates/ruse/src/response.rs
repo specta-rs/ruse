@@ -939,8 +939,13 @@ pub type GatewayTimeout<B = (), H = NoHeaders> = Response<status::Code<504>, B, 
 ///
 /// The field is named `location`, so it is sent and decoded as the
 /// `Location` header. Use it with a redirect status in
-/// [`response::Redirect`](Redirect), or construct it directly with
-/// [`Location::new`](Self::new) when a handler needs a different status.
+/// [`response::Redirect`](Redirect), or with any other status that carries
+/// a `Location` header.
+///
+/// [`Responses::redirect`](crate::Responses::redirect) and
+/// [`Errors::redirect`](crate::Errors::redirect) only accept a declaration
+/// whose status implements [`RedirectStatus`](crate::status::RedirectStatus),
+/// so a non-redirect `Location` response can't be mistaken for a redirect.
 ///
 /// # Examples
 ///
@@ -995,9 +1000,18 @@ impl From<String> for Location {
 /// `Redirect<302>` or `Found<(), Location>`, when the endpoint needs
 /// it.
 ///
-/// The body is `()`, so the response has no body or content type. Return
-/// it with [`Responses::redirect`](crate::Responses::redirect) (or
-/// [`Errors::redirect`](crate::Errors::redirect) for a declared error).
+/// The body is `()`, so the response has no body or content type. For a
+/// single redirect declaration, return it with
+/// [`Responses::redirect`](crate::Responses::redirect) or
+/// [`Errors::redirect`](crate::Errors::redirect). In a tuple of several
+/// declarations, return [`response::redirect`](redirect) with
+/// [`Responses::new`](crate::Responses::new) or
+/// [`Errors::new`](crate::Errors::new); that still checks the value
+/// against the declared response set.
+///
+/// Only redirect statuses implement
+/// [`RedirectStatus`](crate::status::RedirectStatus), so the redirect
+/// helper rejects a declaration such as `Redirect<200>`.
 ///
 /// # Examples
 ///
@@ -1021,10 +1035,13 @@ pub type Redirect<const STATUS: u16 = 303> = Response<status::Code<STATUS>, (), 
 
 /// Builds the value a redirect declaration takes.
 ///
-/// The value has a `()` body and a [`Location`] header. Use it with
-/// [`Responses::new`](crate::Responses::new), or with
-/// [`Responses::redirect`](crate::Responses::redirect) when the endpoint
-/// declares a redirect response.
+/// The value has a `()` body and a [`Location`] header. [`Responses::new`](crate::Responses::new)
+/// and [`Errors::new`](crate::Errors::new) only accept it when the
+/// endpoint declares a matching response, so the declaration still chooses
+/// the status and a non-declared value is a compile error. Prefer
+/// [`Responses::redirect`](crate::Responses::redirect) for a single
+/// redirect declaration; this value helper is for a redirect inside a tuple
+/// or merged response set.
 ///
 /// # Examples
 ///

@@ -846,35 +846,42 @@ impl<L: ResponseSet> Responses<L> {
     /// A raw response the schema doesn't describe.
     ///
     /// The encoder sends `response` unchanged, apart from the extra headers
-    /// added with [`ResponseExt`]. Use it for a redirect, a proxy response or
-    /// any other response whose shape isn't one of the endpoint's
-    /// declarations. `OpenAPI` still documents only the declarations, and a
-    /// typed client that gets a status no declaration covers returns
+    /// added with [`ResponseExt`]. This bypasses the typed contract: use a
+    /// declared response whenever one fits, such as [`crate::response::Redirect`]
+    /// for redirects, [`Json`](crate::Json) for JSON, [`Bytes`](crate::Bytes)
+    /// for binary bodies or [`crate::response::NoContent`] for an empty
+    /// response. Keep `raw` for a response whose status or shape really
+    /// isn't known to the endpoint, such as a proxy.
+    ///
+    /// `OpenAPI` still documents only the declarations, and a typed client
+    /// that gets a status no declaration covers returns
     /// [`ClientError::Unexpected`](crate::client::ClientError::Unexpected);
     /// read it with [`Endpoint::call_raw`](crate::Endpoint::call_raw).
     ///
     /// # Examples
     ///
-    /// ```
-    /// use ruse::{Body, Endpoint, Responses, Router, client::Args, Input};
+    /// A proxy response with an upstream status and body:
     ///
-    /// const OLD_DOCS: Endpoint = Endpoint::get("oldDocs", "/docs/v1");
+    /// ```
+    /// use ruse::{Body, Endpoint, Responses, Router, client::Args, Input, StatusCode};
+    ///
+    /// const PROXY: Endpoint<Input> = Endpoint::get("proxy", "/proxy");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
-    /// let router = Router::new().with(OLD_DOCS.handle(|_req| async {
-    ///     let redirect = http::Response::builder()
-    ///         .status(http::StatusCode::PERMANENT_REDIRECT)
-    ///         .header(http::header::LOCATION, "/docs/v2")
-    ///         .body(Body::empty())
+    /// let router = Router::new().with(PROXY.handle(|_req| async {
+    ///     let upstream = http::Response::builder()
+    ///         .status(StatusCode::ACCEPTED)
+    ///         .header(http::header::CONTENT_TYPE, "text/plain")
+    ///         .body(Body::from("queued upstream"))
     ///         .unwrap();
-    ///     Ok(Responses::raw(redirect))
+    ///     Ok(Responses::raw(upstream))
     /// }));
     /// let client = ruse::test::client(router);
     ///
-    /// let response = OLD_DOCS.call_raw(&client, Args::default()).await.unwrap();
-    /// assert_eq!(response.status(), 308);
-    /// assert_eq!(response.headers()["location"], "/docs/v2");
+    /// let response = PROXY.call_raw(&client, Args::default()).await.unwrap();
+    /// assert_eq!(response.status(), 202);
+    /// assert_eq!(response.headers()["content-type"], "text/plain");
     /// # }
     /// ```
     #[inline]
@@ -1010,13 +1017,38 @@ impl Responses<()> {
     }
 }
 
-impl<L: ResponseSet> Responses<L> {
+impl<S> Responses<Response<S, (), Location>>
+where
+    S: crate::status::RedirectStatus + 'static,
+    Response<S, (), Location>: ResponseSet + Contains<WithHeaders<(), Location>, At<0>>,
+{
     /// Builds a redirect reply with a [`Location`] header.
     ///
-    /// The endpoint's declared status (for example [`response::Redirect`]
-    /// or [`response::Found`]) chooses the redirect code, and the other
-    /// redirect headers, such as cookies or `Cache-Control`, can be added
-    /// with [`ResponseExt`].
+    /// The endpoint's single redirect declaration
+    /// ([`response::Redirect`](crate::response::Redirect)) or one of the
+    /// redirect status aliases with [`Location`] chooses the status. The
+    /// other redirect headers, such as cookies or `Cache-Control`, can be
+    /// added with [`ResponseExt`].
+    ///
+    /// The helper is only available when the endpoint's response set is one
+    /// redirect declaration whose status implements
+    /// [`RedirectStatus`](crate::status::RedirectStatus). A tuple response
+    /// set uses [`Responses::new`] with [`response::redirect`](crate::response::redirect)
+    /// instead, which still checks the value against the declarations.
+    ///
+    /// A non-redirect declaration that happens to have a `Location` header
+    /// is rejected:
+    ///
+    /// ```compile_fail
+    /// use ruse::{response, Endpoint, Input, Responses};
+    ///
+    /// const NOT_A_REDIRECT: Endpoint<Input, response::Ok<(), response::Location>> =
+    ///     Endpoint::get("notRedirect", "/not-redirect");
+    ///
+    /// fn handler(_req: ruse::RequestOf<NOT_A_REDIRECT>) -> ruse::ReplyOf<NOT_A_REDIRECT> {
+    ///     Ok(Responses::redirect("/dashboard"))
+    /// }
+    /// ```
     ///
     /// # Examples
     ///
@@ -1038,19 +1070,23 @@ impl<L: ResponseSet> Responses<L> {
     /// # }
     /// ```
     #[inline]
-    pub fn redirect<I>(location: impl Into<String>) -> Self
-    where
-        L: Contains<WithHeaders<(), Location>, I>,
-    {
+    pub fn redirect(location: impl Into<String>) -> Self {
         Self::new(crate::response::redirect(location))
     }
 }
 
-impl<L: ResponseSet> Errors<L> {
+impl<S> Errors<Response<S, (), Location>>
+where
+    S: crate::status::RedirectStatus + 'static,
+    Response<S, (), Location>: ResponseSet + Contains<WithHeaders<(), Location>, At<0>>,
+{
     /// Builds a declared redirect error reply with a [`Location`] header.
     ///
-    /// Works like [`Responses::redirect`] for an endpoint whose [`Err`]
-    /// includes the redirect declaration.
+    /// Works like [`Responses::redirect`] when the endpoint's `Err` is a
+    /// single redirect declaration. In a tuple or merged error set, use
+    /// [`Errors::new`] with [`response::redirect`](crate::response::redirect).
+    ///
+    /// # Examples
     ///
     /// ```
     /// use ruse::{client::Args, response, Endpoint, Errors, Input, Router};
@@ -1070,10 +1106,7 @@ impl<L: ResponseSet> Errors<L> {
     /// # }
     /// ```
     #[inline]
-    pub fn redirect<I>(location: impl Into<String>) -> Self
-    where
-        L: Contains<WithHeaders<(), Location>, I>,
-    {
+    pub fn redirect(location: impl Into<String>) -> Self {
         Self::new(crate::response::redirect(location))
     }
 }

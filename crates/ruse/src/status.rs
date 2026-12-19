@@ -116,6 +116,28 @@ impl<const N: u16> Status for Code<N> {
     };
 }
 
+/// A status code that redirects to another URL.
+///
+/// Implemented for `301`, `302`, `303`, `307` and `308`. The redirect
+/// helpers, [`Responses::redirect`](crate::Responses::redirect) and
+/// [`Errors::redirect`](crate::Errors::redirect), require it, so they are
+/// only available when the endpoint declares a redirect status. Implement it
+/// on your own [`Status`] type if its `CODE` is one of those statuses.
+///
+/// ```
+/// use ruse::status::{Code, RedirectStatus};
+///
+/// fn assert_redirect<S: RedirectStatus>() {}
+/// assert_redirect::<Code<303>>();
+/// ```
+pub trait RedirectStatus: Status {}
+
+impl RedirectStatus for Code<301> {}
+impl RedirectStatus for Code<302> {}
+impl RedirectStatus for Code<303> {}
+impl RedirectStatus for Code<307> {}
+impl RedirectStatus for Code<308> {}
+
 /// The status comes from the body's [`HttpStatus`] impl.
 ///
 /// Used through the [`response::Of<B>`](crate::response::Of) alias, which
