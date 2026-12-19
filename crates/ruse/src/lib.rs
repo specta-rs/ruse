@@ -298,7 +298,8 @@
 //! and [`ruse_hyper::serve`](https://docs.rs/ruse-hyper/latest/ruse_hyper/fn.serve.html),
 //! `ruse_openapi::generate` and [`test::client`] call it for you: path
 //! parameters match the `Path` type's fields, no payload on bodyless methods,
-//! no status or body type declared twice, no duplicate routes or identifiers,
+//! no status or handed-over value type declared twice, no duplicate routes or
+//! identifiers,
 //! valid prefixes and headers. Each failure is a [`ValidationError`] with a
 //! [`ValidationErrorKind`].
 //!

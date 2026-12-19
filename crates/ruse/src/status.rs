@@ -131,11 +131,12 @@ mod redirect_sealed {
 /// helpers, [`Responses::redirect`](crate::Responses::redirect) and
 /// [`Errors::redirect`](crate::Errors::redirect), require it, so they are
 /// only available for those statuses. The trait is sealed: a custom
-/// [`Status`] type with a redirect code can still declare a
-/// [`response::Redirect`](crate::response::Redirect) and return it with
+/// [`Status`] type with a redirect code can still declare
+/// `Response<MyStatus, (), response::Location>` and return it with
 /// [`Responses::new`](crate::Responses::new) or
 /// [`Errors::new`](crate::Errors::new), but it can't use the redirect
-/// helpers.
+/// helpers or the [`response::Redirect`](crate::response::Redirect) alias,
+/// which names `status::Code<303>`.
 ///
 /// ```
 /// use ruse::status::{Code, RedirectStatus};

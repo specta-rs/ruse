@@ -25,7 +25,7 @@ ruse = "0.2"
 ruse-hyper = "0.2"                                                  # Tokio + hyper server
 ruse-openapi = { version = "0.2", features = ["scalar-bundled"] }   # OpenAPI + /docs UI
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"                                                    # for Json<serde_json::Value> / parse_value
+serde_json = "1"                                                    # for Json<serde_json::Value>
 specta = { version = "2.0.0-rc.29", features = ["derive"] }         # same version ruse uses
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
@@ -156,11 +156,13 @@ so tests can build the same router.
   `Json<serde_json::Value>` is supported for dynamic JSON bodies.
   `response::Tagged<Status, Body, Headers>` (`Headers` defaults to
   `NoHeaders`) lets the same body type appear at several statuses. Build the
-  value with `WithStatus::new` and `Responses::new`/`Errors::new`; with typed
-  headers wrap it as `WithHeaders(WithStatus::new(body), headers)`. Read it
-  with `take_tagged`, or
-  `take::<WithHeaders<WithStatus<S, B's value>, H>, _>()` when headers are
-  declared. In both, `B` is the body value type: `T` for `Json<T>`, `String`
+  value with `WithStatus::<Code<...>, _>::new(body)` (naming the status when
+  several tagged declarations share a value type) and
+  `Responses::new`/`Errors::new`; with typed headers wrap it as
+  `WithHeaders(WithStatus::<Code<...>, _>::new(body), headers)`. Read it
+  with `take_tagged::<Code<...>, BodyValue, _>()`, or
+  `take::<WithHeaders<WithStatus<Code<...>, BodyValue>, H>, _>()` with
+  headers. `BodyValue` is the body's value type: `T` for `Json<T>`, `String`
   for the default `Text`, `bytes::Bytes` for `Bytes`, `Body` for `Body`.
   Redirects use `response::Location` with `response::Redirect` / `Found<(), Location>`;
   `Responses::redirect(url)` and `Errors::redirect(url)` work on single redirect

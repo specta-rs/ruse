@@ -119,9 +119,11 @@ use crate::{
 /// `S` is the status (a [`status::Code<N>`](crate::status::Code),
 /// [`status::Of`] or your own
 /// [`Status`](crate::status::Status)), `B` the body and `H` the typed
-/// headers, [`NoHeaders`] by default. The handler supplies a `B` value, or a
-/// [`WithHeaders<B, H>`] when the declaration has headers. The body type also
-/// picks the encoding; see the [module docs](self).
+/// headers, [`NoHeaders`] by default. The handler supplies the body's value
+/// type (`B` for plain JSON, `T` for [`Json<T>`](crate::Json), and
+/// [`WithStatus`] for a [`Tagged`] body), or
+/// [`WithHeaders`] with that value when the declaration has headers. The
+/// body type also picks the encoding; see the [module docs](self).
 ///
 /// Most declarations use the aliases in this module, such as
 /// [`response::Ok<User>`](Ok) or [`response::Of<UserNotFound>`](Of), rather
@@ -499,7 +501,7 @@ impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
 /// A body tagged with its response status type.
 ///
 /// A response set matches values by their handed-over type: a body's value
-/// type, or `WithHeaders<`value`, H>` with typed headers. Without a tag,
+/// type, or `WithHeaders<value, H>` with typed headers. Without a tag,
 /// two declarations with the same handed-over type make
 /// [`Responses::new`](crate::Responses::new) ambiguous and fail validation
 /// with [`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody).
@@ -517,7 +519,8 @@ impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
 /// the default [`Text`](crate::Text) (`Text<String>`) it is
 /// `WithStatus<S, String>`, and `Text<T>` wraps `T`; for
 /// [`Body`] it is `WithStatus<S, Body>`. With typed headers wrap that
-/// value using [`WithHeaders`]: `WithHeaders<WithStatus<S, B::Value>, H>`.
+/// value using [`WithHeaders`], for example `WithHeaders<WithStatus<S, T>, H>`
+/// for `Tagged<S, Json<T>, H>`.
 /// The wrapper delegates encoding, decoding and metadata to `B`, so the
 /// wire body and schema are identical to `B`'s, and
 /// [`BodyMeta::value_type`](crate::BodyMeta::value_type) reports the underlying
@@ -1102,8 +1105,12 @@ pub type Of<B, H = NoHeaders> = Response<status::Of, B, H>;
 /// or [`Body`]. Build the handler value with [`WithStatus::new`](WithStatus::new)
 /// and [`Responses::new`](crate::Responses::new) or
 /// [`Errors::new`](crate::Errors::new), wrapping `B`'s value type (for example
-/// `T` for `Json<T>`). Read it back with `take_tagged` for a declaration
-/// without typed headers, or take `WithHeaders<WithStatus<S, B's value>, H>`
+/// `T` for `Json<T>`). Name the status when several tagged declarations
+/// share a value type, e.g. `WithStatus::<Code<202>, _>::new(value)`; with
+/// typed headers wrap it as
+/// `WithHeaders(WithStatus::<Code<201>, _>::new(value), headers)`.
+/// Read it back with `take_tagged` for a declaration without typed headers,
+/// or take `WithHeaders<WithStatus<S, T>, H>` for a body like `Json<T>`
 /// when `H` is not [`NoHeaders`].
 ///
 /// The status tag must match the declaration's status; a mismatched

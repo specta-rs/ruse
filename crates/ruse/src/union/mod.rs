@@ -37,8 +37,10 @@ use crate::{
 /// The declaration at position `I` in the tuple `Self` takes values of type
 /// `T`.
 ///
-/// `Response<S, B>` takes `B`, so `response::Ok<User>` takes `User`.
-/// `Response<S, B, H>` with headers takes `WithHeaders<B, H>`.
+/// `Response<S, B>` hands over the body's value type: `B` for plain
+/// JSON, `T` for `Json<T>`, and `WithStatus<S, T>` for a
+/// [`Tagged`](crate::response::Tagged) body. `Response<S, B, H>` with
+/// headers hands over `WithHeaders<value, H>`.
 ///
 /// The implementations live in `tuples.rs`, one per position for tuples up
 /// to 16 elements, matching the value against the declaration's
