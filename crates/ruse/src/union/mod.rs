@@ -31,7 +31,7 @@ use crate::{
     body::Body,
     cookie::Cookie,
     meta::ResponseMeta,
-    response::{Declare, Response},
+    response::{Declare, Location, Response, WithHeaders},
 };
 
 /// The declaration at position `I` in the tuple `Self` takes values of type
@@ -1007,6 +1007,74 @@ impl Responses<()> {
             },
             _marker: PhantomData,
         }
+    }
+}
+
+impl<L: ResponseSet> Responses<L> {
+    /// Builds a redirect reply with a [`Location`] header.
+    ///
+    /// The endpoint's declared status (for example [`response::Redirect`]
+    /// or [`response::Found`]) chooses the redirect code, and the other
+    /// redirect headers, such as cookies or `Cache-Control`, can be added
+    /// with [`ResponseExt`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{client::Args, response, Endpoint, Input, Responses, Router, StatusCode};
+    ///
+    /// const NEXT: Endpoint<Input, response::Found<(), response::Location>> =
+    ///     Endpoint::get("next", "/next");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(NEXT.handle(|_req| async {
+    ///     Ok(Responses::redirect("/dashboard"))
+    /// }));
+    /// let client = ruse::test::client(router);
+    /// let response = NEXT.call_raw(&client, Args::default()).await.unwrap();
+    /// assert_eq!(response.status(), StatusCode::FOUND);
+    /// assert_eq!(response.headers()["location"], "/dashboard");
+    /// # }
+    /// ```
+    #[inline]
+    pub fn redirect<I>(location: impl Into<String>) -> Self
+    where
+        L: Contains<WithHeaders<(), Location>, I>,
+    {
+        Self::new(crate::response::redirect(location))
+    }
+}
+
+impl<L: ResponseSet> Errors<L> {
+    /// Builds a declared redirect error reply with a [`Location`] header.
+    ///
+    /// Works like [`Responses::redirect`] for an endpoint whose [`Err`]
+    /// includes the redirect declaration.
+    ///
+    /// ```
+    /// use ruse::{client::Args, response, Endpoint, Errors, Input, Router};
+    ///
+    /// const RESTRICTED: Endpoint<Input, response::Ok<String>, response::Redirect> =
+    ///     Endpoint::get("restricted", "/restricted");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(RESTRICTED.handle(|_req| async {
+    ///     Err(Errors::redirect("/login"))
+    /// }));
+    /// let client = ruse::test::client(router);
+    /// let response = RESTRICTED.call_raw(&client, Args::default()).await.unwrap();
+    /// assert_eq!(response.status(), 303);
+    /// assert_eq!(response.headers()["location"], "/login");
+    /// # }
+    /// ```
+    #[inline]
+    pub fn redirect<I>(location: impl Into<String>) -> Self
+    where
+        L: Contains<WithHeaders<(), Location>, I>,
+    {
+        Self::new(crate::response::redirect(location))
     }
 }
 

@@ -99,7 +99,7 @@ use std::{
 };
 
 use http::{HeaderName, HeaderValue, StatusCode, header};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use specta::{Type, Types, datatype::DataType};
 
 use crate::{
@@ -908,5 +908,135 @@ pub type NotFound<B = (), H = NoHeaders> = Response<status::Code<404>, B, H>;
 pub type Conflict<B = (), H = NoHeaders> = Response<status::Code<409>, B, H>;
 /// `422 Unprocessable Entity`.
 pub type UnprocessableEntity<B = (), H = NoHeaders> = Response<status::Code<422>, B, H>;
+/// `301 Moved Permanently`.
+pub type MovedPermanently<B = (), H = NoHeaders> = Response<status::Code<301>, B, H>;
+/// `302 Found`.
+pub type Found<B = (), H = NoHeaders> = Response<status::Code<302>, B, H>;
+/// `303 See Other`.
+pub type SeeOther<B = (), H = NoHeaders> = Response<status::Code<303>, B, H>;
+/// `307 Temporary Redirect`.
+pub type TemporaryRedirect<B = (), H = NoHeaders> = Response<status::Code<307>, B, H>;
+/// `308 Permanent Redirect`.
+pub type PermanentRedirect<B = (), H = NoHeaders> = Response<status::Code<308>, B, H>;
+/// `405 Method Not Allowed`.
+pub type MethodNotAllowed<B = (), H = NoHeaders> = Response<status::Code<405>, B, H>;
+/// `410 Gone`.
+pub type Gone<B = (), H = NoHeaders> = Response<status::Code<410>, B, H>;
+/// `413 Payload Too Large`.
+pub type PayloadTooLarge<B = (), H = NoHeaders> = Response<status::Code<413>, B, H>;
+/// `415 Unsupported Media Type`.
+pub type UnsupportedMediaType<B = (), H = NoHeaders> = Response<status::Code<415>, B, H>;
+/// `429 Too Many Requests`.
+pub type TooManyRequests<B = (), H = NoHeaders> = Response<status::Code<429>, B, H>;
+/// `502 Bad Gateway`.
+pub type BadGateway<B = (), H = NoHeaders> = Response<status::Code<502>, B, H>;
+/// `503 Service Unavailable`.
+pub type ServiceUnavailable<B = (), H = NoHeaders> = Response<status::Code<503>, B, H>;
+/// `504 Gateway Timeout`.
+pub type GatewayTimeout<B = (), H = NoHeaders> = Response<status::Code<504>, B, H>;
+
+/// The standard `Location` response header.
+///
+/// The field is named `location`, so it is sent and decoded as the
+/// `Location` header. Use it with a redirect status in
+/// [`response::Redirect`](Redirect), or construct it directly with
+/// [`Location::new`](Self::new) when a handler needs a different status.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{response, Endpoint, Input, Responses, Router, StatusCode};
+///
+/// const NEXT: Endpoint<Input, response::Redirect> = Endpoint::get("next", "/next");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new().with(NEXT.handle(|_req| async {
+///     Ok(Responses::redirect("/dashboard"))
+/// }));
+/// let response = router
+///     .handle(http::Request::get("/next").body(ruse::Body::empty()).unwrap())
+///     .await;
+/// assert_eq!(response.status(), StatusCode::SEE_OTHER);
+/// assert_eq!(response.headers()["location"], "/dashboard");
+/// # }
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Location {
+    /// The URL to redirect to.
+    pub location: String,
+}
+
+impl Location {
+    /// Builds a `Location` header value.
+    pub fn new(location: impl Into<String>) -> Self {
+        Self {
+            location: location.into(),
+        }
+    }
+}
+
+impl From<&str> for Location {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<String> for Location {
+    fn from(value: String) -> Self {
+        Self { location: value }
+    }
+}
+
+/// A redirect response with a typed [`Location`] header.
+///
+/// `STATUS` defaults to `303 See Other`, the redirect that turns a
+/// `POST` into a `GET`. Name another redirect status, such as
+/// `Redirect<302>` or `Found<(), Location>`, when the endpoint needs
+/// it.
+///
+/// The body is `()`, so the response has no body or content type. Return
+/// it with [`Responses::redirect`](crate::Responses::redirect) (or
+/// [`Errors::redirect`](crate::Errors::redirect) for a declared error).
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{response, Endpoint, Responses, Router, client::Args, Input};
+///
+/// const NEXT: Endpoint<Input, response::Redirect> = Endpoint::get("next", "/next");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new().with(NEXT.handle(|_req| async {
+///     Ok(Responses::redirect("/dashboard"))
+/// }));
+/// let client = ruse::test::client(router);
+/// let response = NEXT.call_raw(&client, Args::default()).await.unwrap();
+/// assert_eq!(response.status(), 303);
+/// assert_eq!(response.headers()["location"], "/dashboard");
+/// # }
+/// ```
+pub type Redirect<const STATUS: u16 = 303> = Response<status::Code<STATUS>, (), Location>;
+
+/// Builds the value a redirect declaration takes.
+///
+/// The value has a `()` body and a [`Location`] header. Use it with
+/// [`Responses::new`](crate::Responses::new), or with
+/// [`Responses::redirect`](crate::Responses::redirect) when the endpoint
+/// declares a redirect response.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{response, Responses};
+///
+/// let response: Responses<response::Redirect> = Responses::new(response::redirect("/next"));
+/// # let _ = response;
+/// ```
+pub fn redirect(location: impl Into<String>) -> WithHeaders<(), Location> {
+    WithHeaders((), Location::new(location))
+}
+
 /// `500 Internal Server Error`.
 pub type InternalServerError<B = (), H = NoHeaders> = Response<status::Code<500>, B, H>;
