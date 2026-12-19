@@ -95,6 +95,7 @@
 use std::{
     any::{Any, TypeId},
     fmt,
+    hash::{Hash, Hasher},
     marker::PhantomData,
 };
 
@@ -493,6 +494,138 @@ impl<T: Serialize, H> Serialize for WithHeaders<T, H> {
     }
 }
 
+/// A body tagged with its response status type.
+///
+/// A response set can't declare the same body type at two statuses, because
+/// [`Responses::new`](crate::Responses::new) and [`Errors::new`](crate::Errors::new) pick the declaration by the
+/// value's type. `WithStatus<S, B>` keeps the body `B` on the wire and in
+/// the schema, but gives each declared status a distinct Rust type. Use the
+/// [`response::Tagged`](Tagged) alias to declare it, build it with
+/// [`WithStatus::new`](Self::new) and [`Responses::new`](crate::Responses::new) or
+/// [`Errors::new`](crate::Errors::new), and read it back with
+/// `take_tagged` or by taking [`WithStatus`].
+///
+/// It serializes, deserializes and documents exactly as `B`. The status type
+/// `S` is not encoded in the body; the response declaration supplies the
+/// status itself.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Endpoint, Errors, Input, WithStatus, response, status};
+/// use serde::{Deserialize, Serialize};
+/// use specta::Type;
+///
+/// #[derive(Debug, PartialEq, Deserialize, Serialize, Type)]
+/// struct Problem {
+///     detail: String,
+/// }
+///
+/// type Api = Endpoint<
+///     Input,
+///     response::Ok<()>,
+///     (
+///         response::Tagged<status::Code<400>, Problem>,
+///         response::Tagged<status::Code<404>, Problem>,
+///     ),
+/// >;
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = ruse::Router::new().with(Api::get("get", "/get").handle(|_req| async {
+///     Err(Errors::new(WithStatus::<status::Code<404>, _>::new(Problem {
+///         detail: "missing".into(),
+///     })))
+/// }));
+/// let client = ruse::test::client(router);
+/// let Err(ruse::client::ClientError::Declared(errors)) = Api::get("get", "/get")
+///     .call(&client, ruse::client::Args::default())
+///     .await
+/// else {
+///     panic!("expected the declared 404");
+/// };
+/// let body = errors.take_tagged::<status::Code<404>, Problem, _>().unwrap();
+/// assert_eq!(body.detail, "missing");
+/// # }
+/// ```
+pub struct WithStatus<S, B> {
+    /// The body value.
+    pub body: B,
+    status: PhantomData<fn() -> S>,
+}
+
+impl<S, B> WithStatus<S, B> {
+    /// Tags `body` with status `S`.
+    pub const fn new(body: B) -> Self {
+        Self {
+            body,
+            status: PhantomData,
+        }
+    }
+
+    /// Returns the body, dropping the status tag.
+    pub fn into_inner(self) -> B {
+        self.body
+    }
+}
+
+impl<S, B: Clone> Clone for WithStatus<S, B> {
+    fn clone(&self) -> Self {
+        Self::new(self.body.clone())
+    }
+}
+
+impl<S, B: Copy> Copy for WithStatus<S, B> {}
+
+impl<S, B: fmt::Debug> fmt::Debug for WithStatus<S, B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WithStatus")
+            .field("body", &self.body)
+            .finish()
+    }
+}
+
+impl<S, B: PartialEq> PartialEq for WithStatus<S, B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.body == other.body
+    }
+}
+
+impl<S, B: Eq> Eq for WithStatus<S, B> {}
+
+impl<S, B: Hash> Hash for WithStatus<S, B> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.body.hash(state);
+    }
+}
+
+impl<S, B: Default> Default for WithStatus<S, B> {
+    fn default() -> Self {
+        Self::new(B::default())
+    }
+}
+
+impl<S, B: Type> Type for WithStatus<S, B> {
+    fn definition(types: &mut Types) -> DataType {
+        B::definition(types)
+    }
+}
+
+impl<S, B: Serialize> Serialize for WithStatus<S, B> {
+    fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
+        self.body.serialize(serializer)
+    }
+}
+
+impl<'de, S, B: Deserialize<'de>> Deserialize<'de> for WithStatus<S, B> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        B::deserialize(deserializer).map(Self::new)
+    }
+}
+
 /// Builds the value a [`no_content`](Response::no_content) declaration takes
 /// when a client decodes it.
 ///
@@ -873,6 +1006,17 @@ where
 /// const GET_USER: Endpoint<Input, response::Of<User>> = Endpoint::get("getUser", "/users");
 /// ```
 pub type Of<B, H = NoHeaders> = Response<status::Of, B, H>;
+/// A response whose body is tagged with its status type.
+///
+/// This lets the same body type `B` be declared at more than one status in
+/// an endpoint's response set: `Tagged<Code<400>, Problem>` and
+/// `Tagged<Code<409>, Problem>` have distinct handler and client types while
+/// both encode and document as `Problem`.
+///
+/// Build it with [`WithStatus::new`](WithStatus::new) and
+/// [`Responses::new`](crate::Responses::new) or [`Errors::new`](crate::Errors::new);
+/// read it back with `take_tagged` or by taking [`WithStatus`].
+pub type Tagged<S, B, H = NoHeaders> = Response<S, WithStatus<S, B>, H>;
 /// `101 Switching Protocols`, for a [`WebSocket`](crate::ws::WebSocket).
 pub type SwitchingProtocols<B, H = NoHeaders> = Response<status::Code<101>, B, H>;
 /// `200 OK`.

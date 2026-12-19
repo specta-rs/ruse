@@ -31,7 +31,7 @@ use crate::{
     body::Body,
     cookie::Cookie,
     meta::ResponseMeta,
-    response::{Declare, Location, Response, WithHeaders},
+    response::{Declare, Location, Response, WithHeaders, WithStatus},
 };
 
 /// The declaration at position `I` in the tuple `Self` takes values of type
@@ -981,6 +981,21 @@ impl<L: ResponseSet> Responses<L> {
             }),
         }
     }
+
+    /// Takes a tagged response and returns its body.
+    ///
+    /// This is [`take`](Self::take) for a
+    /// [`response::Tagged`](crate::response::Tagged) declaration, dropping the
+    /// status tag from the returned value.
+    #[inline]
+    pub fn take_tagged<S, B, I>(self) -> Result<B, Self>
+    where
+        WithStatus<S, B>: 'static,
+        L: Contains<WithStatus<S, B>, I>,
+    {
+        self.take::<WithStatus<S, B>, I>()
+            .map(WithStatus::into_inner)
+    }
 }
 
 impl Responses<()> {
@@ -1273,6 +1288,21 @@ impl<L: ResponseSet> Errors<L> {
                 _marker: PhantomData,
             }),
         }
+    }
+
+    /// Takes a tagged error and returns its body.
+    ///
+    /// This is [`take`](Self::take) for a
+    /// [`response::Tagged`](crate::response::Tagged) declaration, dropping the
+    /// status tag from the returned value.
+    #[inline]
+    pub fn take_tagged<S, B, I>(self) -> Result<B, Self>
+    where
+        WithStatus<S, B>: 'static,
+        L: Contains<WithStatus<S, B>, I>,
+    {
+        self.take::<WithStatus<S, B>, I>()
+            .map(WithStatus::into_inner)
     }
 }
 

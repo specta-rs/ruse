@@ -450,7 +450,7 @@ pub use middleware::{
 pub use multipart::{File, Multipart, MultipartStream};
 pub use one_of::OneOf;
 pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
-pub use response::{NoHeaders, Response, WithHeaders};
+pub use response::{NoHeaders, Response, WithHeaders, WithStatus};
 pub use router::Router;
 pub use spawner::Spawner;
 pub use sse::{Event, Sse};
