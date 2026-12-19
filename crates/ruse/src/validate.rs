@@ -64,9 +64,10 @@ pub enum ValidationErrorKind {
     /// An endpoint declares the same status code twice, across its responses
     /// and errors.
     DuplicateStatus,
-    /// An endpoint declares the same body type twice, so a value can't pick
-    /// its declaration. Usually this already fails to compile at
-    /// [`Responses::new`](crate::Responses::new); wrap one of them in its own
+    /// An endpoint declares the same handed-over value type twice, so a value
+    /// can't pick its declaration. Usually this already fails to compile at
+    /// [`Responses::new`](crate::Responses::new); wrap one with
+    /// [`response::Tagged`](crate::response::Tagged) or give one its own value
     /// type.
     DuplicateBody,
     /// Two endpoints share a method and path.
@@ -80,7 +81,7 @@ pub enum ValidationErrorKind {
     /// so a request can't pick between them.
     AmbiguousPayload,
     /// An `on_decode_error` replacement has the same status as a declared
-    /// response or error with a different body type, so the status would
+    /// response or error with a different body value type, so the status would
     /// document two shapes.
     DecodeErrorStatus,
     /// An `on_decode_error` replacement isn't declared in the endpoint's
@@ -121,7 +122,7 @@ impl fmt::Display for ValidationErrorKind {
             Self::PartShape => "request part type is not a flat struct",
             Self::PayloadOnBodyless => "bodyless method declares a payload",
             Self::DuplicateStatus => "duplicate status code",
-            Self::DuplicateBody => "duplicate body type",
+            Self::DuplicateBody => "duplicate handed-over value type",
             Self::DuplicateRoute => "duplicate route",
             Self::DuplicateIdentifier => "duplicate identifier",
             Self::UnsupportedBody => "unsupported body",
@@ -413,7 +414,7 @@ fn validate_responses(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> 
             return Err(ValidationError::new(
                 ValidationErrorKind::DuplicateBody,
                 format!(
-                    "{} declares the same body type more than once",
+                    "{} declares the same handed-over value type more than once",
                     route(endpoint)
                 ),
             ));
@@ -428,7 +429,7 @@ fn validate_responses(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> 
 ///
 /// The replacement is a response the server can send, so a client has to be
 /// able to recognise it: the endpoint's `Err` declarations must include one
-/// with the replacement's status and body type. It is then an ordinary
+/// with the replacement's status and body value type. It is then an ordinary
 /// declared error for both clients.
 fn validate_decode_error(
     endpoint: &ErasedEndpoint,
@@ -447,7 +448,7 @@ fn validate_decode_error(
         return Err(ValidationError::new(
             ValidationErrorKind::DecodeErrorStatus,
             format!(
-                "{} replaces the decode error with status {}, but also declares that status for a different body",
+                "{} replaces the decode error with status {}, but also declares that status for a different body value type",
                 route(endpoint),
                 declared.status().as_u16()
             ),
@@ -461,7 +462,7 @@ fn validate_decode_error(
     Err(ValidationError::new(
         ValidationErrorKind::UndeclaredDecodeError,
         format!(
-            "{} replaces the decode error with status {}, but its `Err` declarations have no response with that status and body type",
+            "{} replaces the decode error with status {}, but its `Err` declarations have no response with that status and body value type",
             route(endpoint),
             replacement_status.as_u16()
         ),

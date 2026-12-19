@@ -59,7 +59,7 @@ use specta::{Type, Types, datatype::DataType};
 use crate::{
     body::{Body, BoxError},
     meta::{BodyKind, BodyMeta, Format, MediaType, Schema},
-    response::{EncodeCx, EncodeError, Encoding, ResponseBody, content_type},
+    response::{EncodeCx, EncodeError, Encoding, ResponseBody, Untagged, content_type},
     timer::Timer,
 };
 
@@ -427,6 +427,7 @@ where
     E: Type + Serialize + Send + 'static,
 {
     type Value = Self;
+    type StatusTag = Untagged;
 
     fn meta() -> BodyMeta {
         let failure = (std::any::TypeId::of::<E>() != std::any::TypeId::of::<NoFailure>())

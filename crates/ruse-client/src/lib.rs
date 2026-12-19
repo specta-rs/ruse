@@ -131,6 +131,10 @@
 //!
 //! On `wasm32`, reqwest uses the browser's `fetch`; streamed request bodies
 //! are buffered first because a `fetch` body can't be fed chunk by chunk.
+//! Browser `fetch` follows redirects and exposes no redirect policy, so
+//! declared redirect responses are followed on `wasm32`; native targets use
+//! [`ReqwestTransport::default`](crate::ReqwestTransport) without redirect
+//! following.
 //!
 //! # Response size
 //!
@@ -158,6 +162,15 @@ pub use ruse::client::{
 /// reported as [`ClientError::Transport`]; any HTTP status is passed on for the
 /// client to decode.
 ///
+/// On native targets, [`ReqwestTransport::default`] disables redirect
+/// following, so a declared redirect response reaches the typed client with
+/// its status and `Location` header instead of being followed. A client passed
+/// to [`ReqwestTransport::new`] / [`client_with`] uses that client's own
+/// redirect policy; set `reqwest::redirect::Policy::none()` when it calls
+/// endpoints that declare redirect responses. On browser `wasm32`, `fetch`
+/// follows redirects and reqwest exposes no redirect policy, so declared
+/// redirects are followed there.
+///
 /// [`client`] and [`client_with`] build a [`Client`] around one. Build it
 /// yourself when you want to set more on the [`Client`] first:
 ///
@@ -175,9 +188,11 @@ pub struct ReqwestTransport {
 impl ReqwestTransport {
     /// Wraps a reqwest client.
     ///
-    /// Configure timeouts, proxies and connection limits on the
-    /// [`reqwest::Client`], and use one transport for every call.
-    /// [`ReqwestTransport::default`] wraps `reqwest::Client::new()`.
+    /// Configure timeouts, proxies, redirect policy and connection limits on
+    /// the [`reqwest::Client`], and use one transport for every call.
+    /// [`ReqwestTransport::default`] wraps a reqwest client with redirect
+    /// following disabled on native targets; browser `wasm32` has no reqwest
+    /// redirect policy.
     pub fn new(client: reqwest::Client) -> Self {
         Self { client }
     }
@@ -198,7 +213,14 @@ impl ReqwestTransport {
 
 impl Default for ReqwestTransport {
     fn default() -> Self {
-        Self::new(reqwest::Client::new())
+        #[cfg(not(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none"))))]
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("the default reqwest client builds");
+        #[cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")))]
+        let client = reqwest::Client::new();
+        Self::new(client)
     }
 }
 
@@ -282,7 +304,10 @@ pub fn client(base_url: impl Into<String>) -> Client<ReqwestTransport> {
 ///
 /// Use it to share one connection pool with other code, or to configure
 /// timeouts, proxies, default headers or TLS on the
-/// [`reqwest::Client`]:
+/// [`reqwest::Client`]. The supplied client keeps its own redirect policy;
+/// set `reqwest::redirect::Policy::none()` on native targets to receive
+/// declared redirect responses (browser `wasm32` uses `fetch`'s redirect
+/// handling):
 ///
 /// ```
 /// let reqwest = reqwest::Client::builder()

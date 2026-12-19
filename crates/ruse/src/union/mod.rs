@@ -31,14 +31,16 @@ use crate::{
     body::Body,
     cookie::Cookie,
     meta::ResponseMeta,
-    response::{Declare, Response},
+    response::{Declare, Location, Response, WithHeaders, WithStatus},
 };
 
 /// The declaration at position `I` in the tuple `Self` takes values of type
 /// `T`.
 ///
-/// `Response<S, B>` takes `B`, so `response::Ok<User>` takes `User`.
-/// `Response<S, B, H>` with headers takes `WithHeaders<B, H>`.
+/// `Response<S, B>` hands over the body's value type: `B` for plain
+/// JSON, `T` for `Json<T>`, and `WithStatus<S, T>` for a
+/// [`Tagged`](crate::response::Tagged) body. `Response<S, B, H>` with
+/// headers hands over `WithHeaders<value, H>`.
 ///
 /// The implementations live in `tuples.rs`, one per position for tuples up
 /// to 16 elements, matching the value against the declaration's
@@ -70,12 +72,16 @@ use crate::{
 /// let _ = Responses::<response::Ok<User>>::new(Other);
 /// ```
 ///
-/// A body type declared twice, such as `(response::Ok<User>,
+/// The same handed-over type declared twice, such as `(response::Ok<User>,
 /// response::Created<User>)`, makes the value ambiguous: "type annotations
-/// needed … cannot infer type of the type parameter `I`". The status can't
-/// be told apart from the value, so declare a distinct type for each status
-/// (router validation also rejects this as
-/// [`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody)):
+/// needed … cannot infer type of the type parameter `I`". A declaration's
+/// handed-over type is the body's value type (or `WithHeaders<value, H>`
+/// with typed headers); different body declarations such as `Ok<Json<User>>`
+/// and `Created<User>` still hand over the same `User`. Use
+/// [`response::Tagged`](crate::response::Tagged) to distinguish statuses:
+/// `Tagged<Code<200>, User>` and `Tagged<Code<201>, User>` hand over
+/// distinct types. Without a tag, router validation rejects the duplicate as
+/// [`DuplicateBody`](crate::ValidationErrorKind::DuplicateBody):
 ///
 /// ```compile_fail,E0283
 /// # use ruse::{Responses, response, Input};
@@ -88,7 +94,7 @@ use crate::{
 #[diagnostic::on_unimplemented(
     message = "`{T}` is not a declared response or error of this endpoint",
     label = "not declared",
-    note = "a response declared with headers takes `WithHeaders(body, headers)`"
+    note = "a response declared with headers takes `WithHeaders(body, headers)`; a Tagged body takes `WithStatus::<Status, _>::new(body)`"
 )]
 pub trait Contains<T, I> {
     #[doc(hidden)]
@@ -828,6 +834,9 @@ impl<L: ResponseSet> Responses<L> {
     /// declared, or is declared twice, fails to compile; see [`Contains`]. A
     /// declaration with typed headers takes
     /// [`WithHeaders(body, headers)`](crate::WithHeaders), not the bare body.
+    /// The body's value type is what it takes: `T` for `Json<T>`, or
+    /// [`WithStatus`](crate::WithStatus) for a
+    /// [`response::Tagged`](crate::response::Tagged) declaration.
     #[inline]
     pub fn new<T, I>(value: T) -> Self
     where
@@ -846,35 +855,42 @@ impl<L: ResponseSet> Responses<L> {
     /// A raw response the schema doesn't describe.
     ///
     /// The encoder sends `response` unchanged, apart from the extra headers
-    /// added with [`ResponseExt`]. Use it for a redirect, a proxy response or
-    /// any other response whose shape isn't one of the endpoint's
-    /// declarations. `OpenAPI` still documents only the declarations, and a
-    /// typed client that gets a status no declaration covers returns
+    /// added with [`ResponseExt`]. This bypasses the typed contract: use a
+    /// declared response whenever one fits, such as [`crate::response::Redirect`]
+    /// for redirects, [`Json`](crate::Json) for JSON, [`Bytes`](crate::Bytes)
+    /// for binary bodies or [`crate::response::NoContent`] for an empty
+    /// response. Keep `raw` for a response whose status or shape really
+    /// isn't known to the endpoint, such as a proxy.
+    ///
+    /// `OpenAPI` still documents only the declarations, and a typed client
+    /// that gets a status no declaration covers returns
     /// [`ClientError::Unexpected`](crate::client::ClientError::Unexpected);
     /// read it with [`Endpoint::call_raw`](crate::Endpoint::call_raw).
     ///
     /// # Examples
     ///
-    /// ```
-    /// use ruse::{Body, Endpoint, Responses, Router, client::Args, Input};
+    /// A proxy response with an upstream status and body:
     ///
-    /// const OLD_DOCS: Endpoint = Endpoint::get("oldDocs", "/docs/v1");
+    /// ```
+    /// use ruse::{Body, Endpoint, Responses, Router, client::Args, Input, StatusCode};
+    ///
+    /// const PROXY: Endpoint<Input> = Endpoint::get("proxy", "/proxy");
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
-    /// let router = Router::new().with(OLD_DOCS.handle(|_req| async {
-    ///     let redirect = http::Response::builder()
-    ///         .status(http::StatusCode::PERMANENT_REDIRECT)
-    ///         .header(http::header::LOCATION, "/docs/v2")
-    ///         .body(Body::empty())
+    /// let router = Router::new().with(PROXY.handle(|_req| async {
+    ///     let upstream = http::Response::builder()
+    ///         .status(StatusCode::ACCEPTED)
+    ///         .header(http::header::CONTENT_TYPE, "text/plain")
+    ///         .body(Body::from("queued upstream"))
     ///         .unwrap();
-    ///     Ok(Responses::raw(redirect))
+    ///     Ok(Responses::raw(upstream))
     /// }));
     /// let client = ruse::test::client(router);
     ///
-    /// let response = OLD_DOCS.call_raw(&client, Args::default()).await.unwrap();
-    /// assert_eq!(response.status(), 308);
-    /// assert_eq!(response.headers()["location"], "/docs/v2");
+    /// let response = PROXY.call_raw(&client, Args::default()).await.unwrap();
+    /// assert_eq!(response.status(), 202);
+    /// assert_eq!(response.headers()["content-type"], "text/plain");
     /// # }
     /// ```
     #[inline]
@@ -974,6 +990,26 @@ impl<L: ResponseSet> Responses<L> {
             }),
         }
     }
+
+    /// Takes a tagged response and returns its body.
+    ///
+    /// This is [`take`](Self::take) for a
+    /// [`response::Tagged`](crate::response::Tagged) declaration without typed
+    /// headers, dropping the status tag from the returned value. `B` is the
+    /// body's value type: `T` for `Json<T>`, `String` for the default
+    /// `Text`, [`bytes::Bytes`](crate::bytes::Bytes) for `Bytes`, and
+    /// [`Body`](crate::Body) for `Body`. For a tagged declaration with
+    /// headers, take `WithHeaders<WithStatus<S, B>, H>` with
+    /// [`take`](Self::take) instead.
+    #[inline]
+    pub fn take_tagged<S, B, I>(self) -> Result<B, Self>
+    where
+        WithStatus<S, B>: 'static,
+        L: Contains<WithStatus<S, B>, I>,
+    {
+        self.take::<WithStatus<S, B>, I>()
+            .map(WithStatus::into_inner)
+    }
 }
 
 impl Responses<()> {
@@ -1007,6 +1043,105 @@ impl Responses<()> {
             },
             _marker: PhantomData,
         }
+    }
+}
+
+impl<S> Responses<Response<S, (), Location>>
+where
+    S: crate::status::RedirectStatus + 'static,
+    Response<S, (), Location>: ResponseSet + Contains<WithHeaders<(), Location>, At<0>>,
+{
+    /// Builds a redirect reply with a [`Location`] header.
+    ///
+    /// The endpoint's single untagged redirect declaration
+    /// ([`response::Redirect`](crate::response::Redirect)) or one of the
+    /// redirect status aliases with [`Location`] chooses the status. The
+    /// other redirect headers, such as cookies or `Cache-Control`, can be
+    /// added with [`ResponseExt`].
+    ///
+    /// The helper is only available when the endpoint's response set is one
+    /// untagged `Response<S, (), Location>` whose status implements
+    /// [`RedirectStatus`](crate::status::RedirectStatus). A tuple response
+    /// set uses [`Responses::new`] with [`response::redirect`](crate::response::redirect)
+    /// instead, which still checks the value against the declarations. A single
+    /// [`response::Tagged`](crate::response::Tagged) redirect uses
+    /// `WithHeaders(WithStatus::<S, _>::new(()), Location::new(url))` with
+    /// [`Responses::new`].
+    ///
+    /// A non-redirect declaration that happens to have a `Location` header
+    /// is rejected:
+    ///
+    /// ```compile_fail
+    /// use ruse::{response, Endpoint, Input, Responses};
+    ///
+    /// const NOT_A_REDIRECT: Endpoint<Input, response::Ok<(), response::Location>> =
+    ///     Endpoint::get("notRedirect", "/not-redirect");
+    ///
+    /// fn handler(_req: ruse::RequestOf<NOT_A_REDIRECT>) -> ruse::ReplyOf<NOT_A_REDIRECT> {
+    ///     Ok(Responses::redirect("/dashboard"))
+    /// }
+    /// ```
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{client::Args, response, Endpoint, Input, Responses, Router, StatusCode};
+    ///
+    /// const NEXT: Endpoint<Input, response::Found<(), response::Location>> =
+    ///     Endpoint::get("next", "/next");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(NEXT.handle(|_req| async {
+    ///     Ok(Responses::redirect("/dashboard"))
+    /// }));
+    /// let client = ruse::test::client(router);
+    /// let response = NEXT.call_raw(&client, Args::default()).await.unwrap();
+    /// assert_eq!(response.status(), StatusCode::FOUND);
+    /// assert_eq!(response.headers()["location"], "/dashboard");
+    /// # }
+    /// ```
+    #[inline]
+    pub fn redirect(location: impl Into<String>) -> Self {
+        Self::new(crate::response::redirect(location))
+    }
+}
+
+impl<S> Errors<Response<S, (), Location>>
+where
+    S: crate::status::RedirectStatus + 'static,
+    Response<S, (), Location>: ResponseSet + Contains<WithHeaders<(), Location>, At<0>>,
+{
+    /// Builds a declared redirect error reply with a [`Location`] header.
+    ///
+    /// Works like [`Responses::redirect`] when the endpoint's `Err` is a
+    /// single untagged redirect declaration. In a tuple or merged error set, use
+    /// [`Errors::new`] with [`response::redirect`](crate::response::redirect);
+    /// a tagged redirect uses
+    /// `WithHeaders(WithStatus::<S, _>::new(()), Location::new(url))`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{client::Args, response, Endpoint, Errors, Input, Router};
+    ///
+    /// const RESTRICTED: Endpoint<Input, response::Ok<String>, response::Redirect> =
+    ///     Endpoint::get("restricted", "/restricted");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(RESTRICTED.handle(|_req| async {
+    ///     Err(Errors::redirect("/login"))
+    /// }));
+    /// let client = ruse::test::client(router);
+    /// let response = RESTRICTED.call_raw(&client, Args::default()).await.unwrap();
+    /// assert_eq!(response.status(), 303);
+    /// assert_eq!(response.headers()["location"], "/login");
+    /// # }
+    /// ```
+    #[inline]
+    pub fn redirect(location: impl Into<String>) -> Self {
+        Self::new(crate::response::redirect(location))
     }
 }
 
@@ -1078,6 +1213,8 @@ impl<L: ResponseSet> Errors<L> {
     /// Exactly one declaration in `L` must take `T`. A type that isn't
     /// declared, or is declared twice, fails to compile with "`T` is not a
     /// declared response or error of this endpoint"; see [`Contains`].
+    /// A [`response::Tagged`](crate::response::Tagged) declaration takes
+    /// [`WithStatus`](crate::WithStatus).
     #[inline]
     pub fn new<T, I>(value: T) -> Self
     where
@@ -1172,6 +1309,26 @@ impl<L: ResponseSet> Errors<L> {
                 _marker: PhantomData,
             }),
         }
+    }
+
+    /// Takes a tagged error and returns its body.
+    ///
+    /// This is [`take`](Self::take) for a
+    /// [`response::Tagged`](crate::response::Tagged) declaration without typed
+    /// headers, dropping the status tag from the returned value. `B` is the
+    /// body's value type: `T` for `Json<T>`, `String` for the default
+    /// `Text`, [`bytes::Bytes`](crate::bytes::Bytes) for `Bytes`, and
+    /// [`Body`](crate::Body) for `Body`. For a tagged declaration with
+    /// headers, take `WithHeaders<WithStatus<S, B>, H>` with
+    /// [`take`](Self::take) instead.
+    #[inline]
+    pub fn take_tagged<S, B, I>(self) -> Result<B, Self>
+    where
+        WithStatus<S, B>: 'static,
+        L: Contains<WithStatus<S, B>, I>,
+    {
+        self.take::<WithStatus<S, B>, I>()
+            .map(WithStatus::into_inner)
     }
 }
 

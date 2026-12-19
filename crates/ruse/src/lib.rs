@@ -232,9 +232,11 @@
 //! [`Reply<Out, Err>`](Reply), which is
 //! `Result<Responses<Out>, Errors<Err>>`:
 //!
-//! - [`Responses::new`] and [`Errors::new`] accept a value of any declared
-//!   body type and nothing else; [`Responses::empty`] answers an endpoint
-//!   without `Out`;
+//! - [`Responses::new`] and [`Errors::new`] accept a declared response's
+//!   handed-over value — the body's value type (`T` for `Json<T>`), or
+//!   [`WithStatus`] for a [`Tagged`](response::Tagged) body, wrapped in
+//!   [`WithHeaders`] when the declaration has typed headers — and nothing
+//!   else; [`Responses::empty`] answers an endpoint without `Out`;
 //! - [`Declared::declared`] converts a `Result<T, E>` whose `E` is a declared
 //!   error, so `?` works;
 //! - `req.path`, `req.query`, `req.headers` and `req.payload` are the decoded
@@ -298,7 +300,8 @@
 //! and [`ruse_hyper::serve`](https://docs.rs/ruse-hyper/latest/ruse_hyper/fn.serve.html),
 //! `ruse_openapi::generate` and [`test::client`] call it for you: path
 //! parameters match the `Path` type's fields, no payload on bodyless methods,
-//! no status or body type declared twice, no duplicate routes or identifiers,
+//! no status or handed-over value type declared twice, no duplicate routes or
+//! identifiers,
 //! valid prefixes and headers. Each failure is a [`ValidationError`] with a
 //! [`ValidationErrorKind`].
 //!
@@ -450,7 +453,7 @@ pub use middleware::{
 pub use multipart::{File, Multipart, MultipartStream};
 pub use one_of::OneOf;
 pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
-pub use response::{NoHeaders, Response, WithHeaders};
+pub use response::{NoHeaders, Response, WithHeaders, WithStatus};
 pub use router::Router;
 pub use spawner::Spawner;
 pub use sse::{Event, Sse};

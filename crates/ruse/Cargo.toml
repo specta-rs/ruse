@@ -30,7 +30,7 @@ multer = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-specta = { workspace = true, features = ["bytes1", "derive"] }
+specta = { workspace = true, features = ["bytes1", "derive", "serde_json1"] }
 specta-serde.workspace = true
 
 [dev-dependencies]
