@@ -8,6 +8,10 @@
 //! duplicated with `WSADuplicateSocket`. The same code works on Linux, macOS
 //! and Windows, and is easy to embed in any app binary.
 //!
+//! Restart support is provided as a listener source for [`ruse_hyper::serve`],
+//! so `ruse-hyper`'s server builder remains the single owner of every server
+//! option and graceful-shutdown behavior.
+//!
 //! # How a restart works
 //!
 //! 1. The first process binds the public listener, creates a local control
@@ -22,10 +26,10 @@
 //!    draining.
 //! 4. After the delay the old process atomically commits the handoff: the
 //!    discovery file records a fenced offer, the new process claims it, and
-//!    the old process stops accepting, drains its existing connections
-//!    according to the drain policy, and exits so its process memory is
-//!    released. If the old process dies before commit, the new process takes
-//!    ownership of the already-handed-over listener.
+//!    the old process stops accepting, drains its existing connections, and
+//!    exits so its process memory is released. If the old process dies before
+//!    commit, the new process takes ownership of the already-handed-over
+//!    listener.
 //!
 //! Connections are served by `ruse-hyper` directly, not proxied, so streaming,
 //! server-sent events, `WebSocket`s, and keep-alive behave normally. Graceful
@@ -34,47 +38,87 @@
 //!
 //! # Quick start
 //!
-//! Replace `ruse_hyper::serve` with [`serve`] and run the app normally:
+//! Pass [`handoff`] as the listener to `ruse_hyper::serve` and run the app
+//! normally:
 //!
 //! ```no_run
 //! # use ruse::Router;
 //! # async fn router() -> Router { Router::new() }
 //! # async fn run() {
-//! ruse_restart::serve("0.0.0.0:3000", router().await).await.unwrap();
+//! ruse_hyper::serve(
+//!     ruse_restart::handoff("0.0.0.0:3000"),
+//!     router().await,
+//! )
+//! .await
+//! .unwrap();
 //! # }
 //! ```
 //!
 //! Start the new build while the old one is still running. The app's main
-//! normally returns after [`serve`] resolves, which ends the retired process.
+//! normally returns after the server future resolves, which ends the retired
+//! process.
 //!
 //! # Configuration
 //!
-//! [`serve`] returns a [`Serve`] builder; nothing starts until it is awaited.
-//! Restart-specific options are builder methods on [`Serve`]. Server options
-//! from `ruse_hyper` are composed through [`Serve::configure`], so every
-//! current and future [`ruse_hyper::Serve`] builder option is available
-//! without being duplicated here:
+//! Restart-specific options are builder methods on [`Handoff`]. Server options
+//! are unchanged builder methods on [`ruse_hyper::Serve`], so any new server
+//! option is automatically available without being duplicated here:
 //!
 //! ```no_run
 //! # use std::time::Duration;
 //! # use ruse::Router;
-//! # use ruse_restart::{DrainOptions, UpgradeDrain};
+//! # use ruse_hyper::UpgradeDrain;
 //! # async fn run(router: Router) {
-//! ruse_restart::serve("0.0.0.0:3000", router)
-//!     .state_dir("/run/my-app")
-//!     .handoff_delay(Duration::from_millis(500))
-//!     .configure(|serve| {
-//!         serve
-//!             .upgrades(UpgradeDrain::Immediate)
-//!             .connection_timeout(Duration::from_secs(10))
-//!     })
+//! ruse_hyper::serve(
+//!     ruse_restart::handoff("0.0.0.0:3000")
+//!         .state_dir("/run/my-app")
+//!         .handoff_delay(Duration::from_millis(500)),
+//!     router,
+//! )
+//! .upgrades(UpgradeDrain::Immediate)
+//! .connection_timeout(Duration::from_secs(10))
+//! .await
+//! .unwrap();
+//! # }
+//! ```
+//!
+//! Restart-specific configuration:
+//!
+//! - [`Handoff::state_dir`]: shared state directory for discovery files and the
+//!   Unix control socket. Defaults to `ruse-restart` in `XDG_RUNTIME_DIR`,
+//!   `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix, under
+//!   `LOCALAPPDATA` on Windows, or a per-user fallback in the system temporary
+//!   directory. Both builds must use the same directory. On Unix it is
+//!   restricted to the current user (0700 / 0600); on Windows it receives a
+//!   protected owner-only DACL.
+//! - [`Handoff::handoff_delay`]: how long a replacement stays healthy before
+//!   the old process starts draining (default 2 seconds). The active old
+//!   process reports its own delay in the handshake, so builds may differ.
+//!
+//! # Draining
+//!
+//! Draining is configured entirely on the [`ruse_hyper::Serve`] builder via
+//! [`ruse_hyper::DrainOptions`] or its convenience methods. There are no
+//! restart-specific drain options. For example:
+//!
+//! ```no_run
+//! # use std::time::Duration;
+//! # use ruse::Router;
+//! # use ruse_hyper::UpgradeDrain;
+//! # async fn run(router: Router) {
+//! ruse_hyper::serve(ruse_restart::handoff("0.0.0.0:3000"), router)
+//!     .upgrades(UpgradeDrain::Timeout(Duration::from_secs(10)))
+//!     .connection_timeout(Duration::from_secs(10))
 //!     .await
 //!     .unwrap();
 //! # }
 //! ```
 //!
-//! The restart layer installs its own graceful shutdown signal after the
-//! configuration closure runs.
+//! The restart lifecycle triggers the server's graceful drain when a handoff
+//! commits. The `ruse_hyper` builder defaults apply unless overridden:
+//! `UpgradeDrain::Wait` for upgraded connections and no hard connection
+//! timeout. Set a drain timeout appropriate for the app when bounded exits are
+//! wanted.
 //!
 //! # Database locks, including SQLite
 //!
@@ -94,37 +138,19 @@
 //! overlapping processes (or the old process must release the lock before the
 //! new one starts).
 //!
-//! # Draining
-//!
-//! By default, restartables drain with non-WebSocket connections force-closed
-//! after 30 seconds and `WebSockets` given a 30-second timeout; this is just a
-//! [`DrainOptions`] applied to the underlying server. Configure the underlying
-//! [`ruse_hyper::Serve`] through [`Serve::configure`] to change the upgrade
-//! policy, connection timeout, or close grace for this or future options.
-//!
-//! - [`UpgradeDrain::Wait`]: wait for upgraded connections to close on their own.
-//! - [`UpgradeDrain::Immediate`]: close upgraded connections when draining starts.
-//! - [`UpgradeDrain::Timeout`]: close upgraded connections after a delay.
-//!
-//! Restart-specific configuration:
-//!
-//! - [`Serve::state_dir`]: shared state directory for discovery files and the
-//!   Unix control socket. Defaults to `ruse-restart` in `XDG_RUNTIME_DIR`,
-//!   `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix, under
-//!   `LOCALAPPDATA` on Windows, or a per-user fallback in the system temporary
-//!   directory. Both builds must use the same directory. On Unix it is
-//!   restricted to the current user (0700 / 0600); on Windows it receives a
-//!   protected owner-only DACL.
-//! - [`Serve::handoff_delay`]: how long a replacement stays healthy before the
-//!   old process starts draining (default 2 seconds). The active old process
-//!   reports its own delay in the handshake, so builds may differ.
-//!
 //! # Security
 //!
 //! Discovery files are validated as private to the current user on Unix and
 //! Windows, control endpoints are authenticated with the recorded token/epoch
 //! and peer process identity, and stale records are fenced and removed under
 //! the state lock.
+//!
+//! # Errors
+//!
+//! `ruse_hyper::serve` returns [`ruse_hyper::ServeError`]: router validation
+//! failures are [`ServeError::Validation`],
+//! while listener/handoff failures are `ServeError::Io` (restart-specific
+//! failures are wrapped as [`RestartError`] inside the I/O error source).
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -139,7 +165,7 @@ use std::{fmt, io};
 use ruse::ValidationError;
 use ruse_hyper::ServeError;
 
-pub use process::{Serve, serve};
+pub use process::{Handoff, handoff};
 pub use ruse_hyper::{DrainOptions, UpgradeDrain};
 
 /// A failure from starting a restartable app.

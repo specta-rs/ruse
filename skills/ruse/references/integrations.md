@@ -20,17 +20,17 @@ however you like, including `async` setup, before calling it. Docs:
 <https://docs.rs/ruse-hyper>, <https://hyper.rs>.
 
 For zero-downtime restarts between builds, use the optional `ruse-restart`
-crate: no supervisor process or systemd integration is needed. In the app, call
-`ruse_restart::serve("0.0.0.0:3000", router).await?` instead of
-`ruse_hyper::serve`. The active process owns the public listener directly and
-passes a duplicate to a new build when it starts (Unix `SCM_RIGHTS`, Windows
+crate: no supervisor process or systemd integration is needed. In the app, pass
+`ruse_restart::handoff("0.0.0.0:3000")` as the listener to
+`ruse_hyper::serve(...)`; server options stay on the `ruse_hyper::Serve`
+builder. The active process owns the public listener directly and passes a
+duplicate to a new build when it starts (Unix `SCM_RIGHTS`, Windows
 `WSADuplicateSocket`). The new process only takes over after reporting ready;
 the old process stays available during a handoff delay (default 2s) so a
-new-build crash falls back to it, then drains and exits (default 30s timeout).
-Configure restart options on the returned `ruse_restart::serve` builder
-(`.state_dir(...)`, `.handoff_delay(...)`) and compose `ruse_hyper` server
-options through `.configure(|serve| serve.upgrades(UpgradeDrain::Immediate)...)`;
-the restart layer attaches its own graceful shutdown signal after that closure.
+new-build crash falls back to it, then drains and exits according to the
+`ruse_hyper` drain options. Configure restart options on the handoff source
+(`.state_dir(...)`, `.handoff_delay(...)`) and configure draining on the
+server builder (`.upgrades(...)`, `.connection_timeout(...)`, etc.).
 This is cross-platform and direct (not proxied), so streaming/SSE/WebSockets
 work as usual. See
 <https://github.com/specta-rs/ruse/blob/main/docs/zero-downtime.md> (SQLite can

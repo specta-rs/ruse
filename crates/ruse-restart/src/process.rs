@@ -9,13 +9,11 @@ use std::{
         Arc, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicU64, Ordering},
     },
-    task::{Context, Poll},
     thread::JoinHandle,
     time::{Duration, Instant as StdInstant},
 };
 
-use ruse::Router;
-use ruse_hyper::{DrainOptions, ServeError, UpgradeDrain};
+use ruse_hyper::{IntoServer, ServerParts};
 use tokio::{
     io::BufReader,
     net::{TcpListener, ToSocketAddrs, lookup_host},
@@ -25,7 +23,7 @@ use tokio::{
 
 use crate::{
     RestartError,
-    config::{Config, DEFAULT_DRAIN_TIMEOUT, MAX_HANDOFF_DELAY},
+    config::{self, MAX_HANDOFF_DELAY},
     platform::{self, ControlListener, ControlStream, StdControlStream},
     protocol::{
         Hello, NewMessage, OldMessage, PROTOCOL_VERSION, read_message,
@@ -39,101 +37,51 @@ const STARTUP_RETRY_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_HANDOFF_HANDLERS: usize = 4;
 
 type AddressFuture = Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send>>;
-type RunningFuture = Pin<Box<dyn Future<Output = Result<(), RestartError>> + Send>>;
+type TokioTask = tokio::task::JoinHandle<()>;
 
-/// A restartable server builder returned by [`serve`].
+/// A restart handoff listener source for [`ruse_hyper::serve`].
 ///
-/// The server does not start until this value is awaited. Restart-specific
-/// options are available as builder methods here, while any `ruse_hyper`
-/// server option is configured through [`Serve::configure`]:
+/// Pass this as the listener argument to `ruse_hyper::serve`; the server
+/// builder continues to own every server option and graceful shutdown behavior:
 ///
 /// ```no_run
 /// # use std::time::Duration;
 /// # use ruse::Router;
-/// # use ruse_restart::{DrainOptions, UpgradeDrain};
 /// # async fn run(router: Router) {
-/// ruse_restart::serve("0.0.0.0:3000", router)
-///     .handoff_delay(Duration::from_millis(500))
-///     .configure(|serve| {
-///         serve.drain_options(
-///             DrainOptions::new()
-///                 .upgrades(UpgradeDrain::Immediate)
-///                 .connection_timeout(Duration::from_secs(10)),
-///         )
-///     })
-///     .await
-///     .unwrap();
+/// ruse_hyper::serve(
+///     ruse_restart::handoff("0.0.0.0:3000")
+///         .state_dir("/run/my-app")
+///         .handoff_delay(Duration::from_millis(500)),
+///     router,
+/// )
+/// .upgrades(ruse_hyper::UpgradeDrain::Immediate)
+/// .await
+/// .unwrap();
 /// # }
 /// ```
-#[must_use = "servers do nothing unless you `.await` or poll them"]
-pub struct Serve {
-    address: Option<AddressFuture>,
-    router: Option<Router>,
-    config: Option<Config>,
-    validated: bool,
-    running: Option<RunningFuture>,
+#[must_use = "a restart handoff source must be passed to ruse_hyper::serve"]
+pub struct Handoff {
+    address: AddressFuture,
+    state_dir: Option<PathBuf>,
+    delay: Duration,
 }
 
-impl std::fmt::Debug for Serve {
+impl std::fmt::Debug for Handoff {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Serve")
-            .field(
-                "state_dir",
-                &self
-                    .config
-                    .as_ref()
-                    .and_then(|config| config.state_dir.as_ref()),
-            )
-            .field(
-                "handoff_delay",
-                &self.config.as_ref().map(|config| config.handoff_delay),
-            )
-            .field(
-                "configured",
-                &self
-                    .config
-                    .as_ref()
-                    .is_some_and(|config| config.configure.is_some()),
-            )
+        f.debug_struct("Handoff")
+            .field("state_dir", &self.state_dir)
+            .field("handoff_delay", &self.delay)
             .finish_non_exhaustive()
     }
 }
 
-/// Registers this Ruse app with the active build for `address`, or becomes the
-/// active build if none is running.
+/// Creates a restart handoff listener source for `address`.
 ///
-/// `address` is the public listen address. The active process owns the public
-/// listener and leaves a discovery file for replacements; a new process that
-/// finds it receives a duplicate of the listening socket directly from the
-/// active process. No supervisor process is needed.
-///
-/// The router is validated before anything else. If a replacement fails before
-/// it is ready, the active process keeps serving. Once ready, both processes
-/// serve from the same listening socket during the handoff delay; if the new
-/// process crashes in that window, the old process remains active and keeps
-/// serving. If the old process dies before the handoff commits, the new process
-/// takes ownership of the listener and discovery file. After the delay the old
-/// process drains and exits when its connections finish.
-///
-/// The returned builder must be awaited to start the server. Use
-/// [`Serve::state_dir`], [`Serve::handoff_delay`], and [`Serve::configure`]
-/// to configure it.
-///
-/// ```no_run
-/// # use ruse::Router;
-/// # async fn router() -> Router { Router::new() }
-/// # async fn run() {
-/// ruse_restart::serve("0.0.0.0:3000", router().await).await.unwrap();
-/// # }
-/// ```
-///
-/// # Errors
-///
-/// Returns [`RestartError::Validation`] if the router is invalid,
-/// [`RestartError::Io`] if binding or connecting fails,
-/// [`RestartError::State`] if the discovery file is unsafe or invalid, and
-/// [`RestartError::Protocol`] if a handoff fails.
-pub fn serve<A>(address: A, router: Router) -> Serve
+/// The returned value is configured with [`Handoff::state_dir`] and
+/// [`Handoff::handoff_delay`], then passed as the listener to
+/// [`ruse_hyper::serve`]. Server options such as draining are configured on
+/// the `ruse_hyper::Serve` builder itself.
+pub fn handoff<A>(address: A) -> Handoff
 where
     A: ToSocketAddrs + Send + 'static,
 {
@@ -141,26 +89,22 @@ where
         let addresses = lookup_host(address).await?;
         Ok::<_, io::Error>(addresses.collect())
     });
-    Serve {
-        address: Some(address),
-        router: Some(router),
-        config: Some(Config::new()),
-        validated: false,
-        running: None,
+    Handoff {
+        address,
+        state_dir: None,
+        delay: config::DEFAULT_HANDOFF_DELAY,
     }
 }
 
-impl Serve {
+impl Handoff {
     /// Sets where the active process writes its discovery file and control
     /// endpoint.
     ///
     /// Old and new builds must use the same directory. The directory is
     /// restricted to the current user.
-    #[must_use = "configured servers must be awaited or polled"]
+    #[must_use = "configured handoff sources must be passed to ruse_hyper::serve"]
     pub fn state_dir(mut self, path: impl Into<PathBuf>) -> Self {
-        if let Some(config) = self.config.as_mut() {
-            config.state_dir = Some(path.into());
-        }
+        self.state_dir = Some(path.into());
         self
     }
 
@@ -172,92 +116,48 @@ impl Serve {
     /// the sole owner instead of draining. The active old process reports its
     /// own delay in the handshake, so replacement processes may use a
     /// different value.
-    #[must_use = "configured servers must be awaited or polled"]
+    #[must_use = "configured handoff sources must be passed to ruse_hyper::serve"]
     pub fn handoff_delay(mut self, delay: Duration) -> Self {
-        if let Some(config) = self.config.as_mut() {
-            config.handoff_delay = delay.min(MAX_HANDOFF_DELAY);
-        }
-        self
-    }
-
-    /// Configures the underlying `ruse_hyper` server builder.
-    ///
-    /// This composes restart directly onto `ruse_hyper` server options: any
-    /// builder method available on [`ruse_hyper::Serve`] can be used here,
-    /// including future additions, without needing a restart-specific wrapper
-    /// method. The restart layer always installs its own graceful shutdown
-    /// signal after this closure runs.
-    pub fn configure<F>(mut self, configure: F) -> Self
-    where
-        F: FnOnce(ruse_hyper::Serve) -> ruse_hyper::Serve + Send + 'static,
-    {
-        if let Some(config) = self.config.as_mut() {
-            config.configure = Some(Box::new(configure));
-        }
+        self.delay = delay.min(MAX_HANDOFF_DELAY);
         self
     }
 }
 
-impl Future for Serve {
-    type Output = Result<(), RestartError>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.as_mut().get_mut();
-        if !this.validated {
-            this.validated = true;
-            if let Some(router) = this.router.as_ref()
-                && let Err(error) = router.validate()
-            {
-                this.address = None;
-                this.router = None;
-                this.config = None;
-                this.running = Some(Box::pin(std::future::ready(Err(RestartError::Validation(
-                    error,
-                )))));
+impl IntoServer for Handoff {
+    fn into_server(self) -> Pin<Box<dyn Future<Output = io::Result<ServerParts>> + Send>> {
+        Box::pin(async move {
+            let candidates = self.address.await?;
+            if candidates.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "address did not resolve",
+                ));
             }
-        }
-        if this.running.is_none() {
-            let address = this.address.as_mut().expect("address future missing");
-            match address.as_mut().poll(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(error)) => {
-                    this.address = None;
-                    this.router = None;
-                    this.config = None;
-                    this.running = Some(Box::pin(std::future::ready(Err(RestartError::Io(error)))));
-                }
-                Poll::Ready(Ok(candidates)) => {
-                    this.address = None;
-                    if candidates.is_empty() {
-                        this.router = None;
-                        this.config = None;
-                        this.running = Some(Box::pin(std::future::ready(Err(RestartError::Io(
-                            io::Error::new(io::ErrorKind::InvalidInput, "address did not resolve"),
-                        )))));
-                    } else {
-                        let router = this.router.take().expect("router missing");
-                        let config = this.config.take().expect("config missing");
-                        this.running = Some(Box::pin(async move {
-                            serve_candidates(candidates, router, config).await
-                        }));
-                    }
-                }
-            }
-        }
-        this.running
-            .as_mut()
-            .expect("server future missing")
-            .as_mut()
-            .poll(cx)
+            let state_dir = self.state_dir.unwrap_or_else(config::default_state_dir);
+            acquire_server(candidates, state_dir, self.delay)
+                .await
+                .map_err(restart_io)
+        })
     }
 }
 
-async fn serve_candidates(
+fn restart_io(error: RestartError) -> io::Error {
+    match error {
+        RestartError::Io(error) => error,
+        error @ (RestartError::Validation(_) | RestartError::State(_)) => {
+            io::Error::new(io::ErrorKind::InvalidData, error)
+        }
+        error @ RestartError::Protocol(_) => {
+            io::Error::new(io::ErrorKind::ConnectionAborted, error)
+        }
+    }
+}
+
+async fn acquire_server(
     candidates: Vec<SocketAddr>,
-    router: Router,
-    config: Config,
-) -> Result<(), RestartError> {
-    let state_dir = config.state_dir_path();
+    state_dir: PathBuf,
+    handoff_delay: Duration,
+) -> Result<ServerParts, RestartError> {
     let prepare_dir = state_dir.clone();
     let cleanup_candidates = candidates.clone();
     state_task(move || {
@@ -268,13 +168,11 @@ async fn serve_candidates(
     .await
     .map_err(as_state_error)?;
 
-    let mut router = Some(router);
     let deadline = Instant::now() + STARTUP_RETRY_TIMEOUT;
     loop {
         match find_active(&state_dir, &candidates).await? {
             Discovery::Active(active) => {
-                let router = router.take().expect("router is only used once");
-                return Box::pin(take_over(active, router, config, state_dir)).await;
+                return Box::pin(take_over(active, state_dir, handoff_delay)).await;
             }
             Discovery::Pending => {
                 if Instant::now() >= deadline {
@@ -286,11 +184,7 @@ async fn serve_candidates(
             }
             Discovery::None { stale } => match bind_public_with_stale(&stale, &candidates) {
                 Ok((listener, clone, public)) => {
-                    let router = router.take().expect("router is only used once");
-                    return Box::pin(start_fresh(
-                        listener, clone, public, router, config, state_dir,
-                    ))
-                    .await;
+                    return start_fresh(listener, clone, public, state_dir, handoff_delay).await;
                 }
                 Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
                     if Instant::now() >= deadline {
@@ -303,7 +197,6 @@ async fn serve_candidates(
         }
     }
 }
-
 async fn state_task<T, F>(task: F) -> Result<T, RestartError>
 where
     F: FnOnce() -> io::Result<T> + Send + 'static,
@@ -585,21 +478,138 @@ fn to_tokio_listener(listener: std::net::TcpListener) -> io::Result<TcpListener>
     TcpListener::from_std(listener)
 }
 
-fn build_server(
-    listener: TcpListener,
-    router: Router,
-    config: &mut Config,
-    shutdown_rx: watch::Receiver<bool>,
-) -> ruse_hyper::Serve {
-    let mut server = ruse_hyper::serve(listener, router).drain_options(
-        DrainOptions::new()
-            .upgrades(UpgradeDrain::Timeout(DEFAULT_DRAIN_TIMEOUT))
-            .connection_timeout(DEFAULT_DRAIN_TIMEOUT),
-    );
-    if let Some(configure) = config.configure.take() {
-        server = configure(server);
+#[derive(Clone, Default)]
+struct TaskSet {
+    tasks: Arc<Mutex<Vec<TokioTask>>>,
+}
+
+impl TaskSet {
+    fn new() -> Self {
+        Self::default()
     }
-    server.graceful_shutdown(shutdown_signal(shutdown_rx))
+
+    fn push(&self, task: TokioTask) {
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
+    }
+
+    fn take(&self) -> Vec<TokioTask> {
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *tasks)
+    }
+
+    fn abort_all(&self) {
+        for task in self.take() {
+            task.abort();
+        }
+    }
+
+    async fn abort_and_join(&self) {
+        let tasks = self.take();
+        for task in &tasks {
+            task.abort();
+        }
+        for task in tasks {
+            let _ = task.await;
+        }
+    }
+}
+
+struct LifecycleGuard {
+    shared: Arc<ControlShared>,
+    tasks: TaskSet,
+}
+
+impl Drop for LifecycleGuard {
+    fn drop(&mut self) {
+        let _ = self.shared.shutdown.send_replace(true);
+        take_public_listener(&self.shared);
+        let streams = {
+            let mut registry = self
+                .shared
+                .handlers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            registry.closed = true;
+            registry
+                .streams
+                .drain()
+                .map(|(_, stream)| stream)
+                .collect::<Vec<_>>()
+        };
+        for stream in &streams {
+            platform::shutdown_stream(stream);
+        }
+        let preauth = {
+            let mut tasks = self
+                .shared
+                .preauth_tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *tasks)
+        };
+        for (_, handle) in preauth {
+            handle.abort();
+        }
+        self.tasks.abort_all();
+    }
+}
+
+async fn cleanup_lifecycle(shared: Arc<ControlShared>, tasks: TaskSet, owner: StateOwner) {
+    let _ = shared.shutdown.send_replace(true);
+    take_public_listener(&shared);
+    stop_handlers(Arc::clone(&shared)).await;
+    tasks.abort_and_join().await;
+    cleanup_owner(owner).await;
+}
+
+fn create_shared(
+    public_clone: std::net::TcpListener,
+    state_path: PathBuf,
+    state: StateFile,
+    handoff_delay: Duration,
+    state_dir: PathBuf,
+) -> (Arc<ControlShared>, watch::Receiver<bool>) {
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let shared = Arc::new(ControlShared {
+        public_listener: Mutex::new(Some(public_clone)),
+        state_path,
+        state: Mutex::new(state),
+        shutdown: shutdown_tx,
+        handoff: Mutex::new(HandoffState::Idle),
+        handoff_generation: AtomicU64::new(0),
+        handoff_delay,
+        handlers: Mutex::new(HandlerRegistry::default()),
+        preauth_tasks: Mutex::new(HashMap::new()),
+        next_handler: AtomicU64::new(1),
+        state_dir,
+    });
+    (shared, shutdown_rx)
+}
+
+fn build_parts(
+    listener: TcpListener,
+    shared: Arc<ControlShared>,
+    tasks: TaskSet,
+    owner: StateOwner,
+    shutdown_rx: watch::Receiver<bool>,
+) -> ServerParts {
+    let cleanup_shared = Arc::clone(&shared);
+    let cleanup_tasks = tasks.clone();
+    let guard = LifecycleGuard { shared, tasks };
+    ServerParts::new(listener)
+        .shutdown(shutdown_signal(shutdown_rx))
+        .cleanup(async move {
+            cleanup_lifecycle(cleanup_shared, cleanup_tasks, owner).await;
+        })
+        .guard(guard)
 }
 
 async fn shutdown_signal(mut shutdown: watch::Receiver<bool>) {
@@ -623,10 +633,9 @@ async fn start_fresh(
     listener: std::net::TcpListener,
     clone: std::net::TcpListener,
     public: SocketAddr,
-    router: Router,
-    mut config: Config,
     state_dir: PathBuf,
-) -> Result<(), RestartError> {
+    handoff_delay: Duration,
+) -> Result<ServerParts, RestartError> {
     let token = state::generate_token()?;
     let (control_listener, control_endpoint) = ControlListener::bind(&state_dir, &token).await?;
     let state = StateFile {
@@ -647,31 +656,29 @@ async fn start_fresh(
     })
     .await
     .map_err(as_state_error)?;
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let listener = to_tokio_listener(listener)?;
-    let server = build_server(listener, router, &mut config, shutdown_rx);
-    tokio::pin!(server);
-    drive_active(
-        server.as_mut(),
-        clone,
+    let (shared, shutdown_rx) = create_shared(clone, path.clone(), state, handoff_delay, state_dir);
+    let tasks = TaskSet::new();
+    tasks.push(tokio::spawn(control_accept_loop(
+        Arc::clone(&shared),
         control_listener,
-        state,
-        path.clone(),
+    )));
+    tasks.push(tokio::spawn(ownership_monitor(Arc::clone(&shared))));
+    Ok(build_parts(
+        listener,
+        shared,
+        tasks,
         StateOwner { path, token },
-        shutdown_tx,
-        config.handoff_delay,
-        state_dir,
-    )
-    .await
+        shutdown_rx,
+    ))
 }
 
 #[allow(clippy::too_many_lines)]
 async fn take_over(
     mut active: ActiveProcess,
-    router: Router,
-    mut config: Config,
     state_dir: PathBuf,
-) -> Result<(), RestartError> {
+    handoff_delay: Duration,
+) -> Result<ServerParts, RestartError> {
     let retry_deadline = Instant::now() + STARTUP_RETRY_TIMEOUT;
     'takeover: loop {
         if Instant::now() >= retry_deadline {
@@ -815,9 +822,13 @@ async fn take_over(
                         Discovery::None { stale } => {
                             match bind_public_with_stale(&stale, &[old_state.public]) {
                                 Ok((listener, clone, public)) => {
-                                    return Box::pin(start_fresh(
-                                        listener, clone, public, router, config, state_dir,
-                                    ))
+                                    return start_fresh(
+                                        listener,
+                                        clone,
+                                        public,
+                                        state_dir,
+                                        handoff_delay,
+                                    )
                                     .await;
                                 }
                                 Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
@@ -836,208 +847,203 @@ async fn take_over(
 
         let public_clone = listener.try_clone()?;
         let listener = to_tokio_listener(listener)?;
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let server = build_server(listener, router, &mut config, shutdown_rx);
-        tokio::pin!(server);
-
+        let (shared, shutdown_rx) = create_shared(
+            public_clone,
+            state_path.clone(),
+            new_offered.clone(),
+            handoff_delay,
+            state_dir.clone(),
+        );
+        let tasks = TaskSet::new();
         let stream = platform::from_std(stream)?;
         let mut reader = BufReader::new(stream);
         let ready_sent = write_message(reader.get_mut(), &NewMessage::Ready)
             .await
             .is_ok();
-
-        let precommit: Option<u64> = if ready_sent {
-            let wait = old_handoff_delay
-                .min(MAX_HANDOFF_DELAY)
-                .saturating_add(HANDOFF_WAIT_MARGIN);
-            let mut deadline = Box::pin(sleep_until(Instant::now() + wait));
-            tokio::select! {
-                result = &mut server => return result.map_err(RestartError::from),
-                () = &mut deadline => None,
-                message = read_message::<_, OldMessage>(&mut reader) => match message {
-                    Ok(Some(OldMessage::Commit { epoch })) => Some(epoch),
-                    Ok(Some(OldMessage::Rejected { reason })) => {
-                        return Err(RestartError::Protocol(reason));
-                    }
-                    Ok(Some(OldMessage::Listener { .. } | OldMessage::Alive { .. }) | None)
-                    | Err(_) => None,
-                },
+        let finish_shared = Arc::clone(&shared);
+        let finish_tasks = tasks.clone();
+        let finish = tokio::spawn(async move {
+            let result = finish_takeover(
+                &finish_shared,
+                &finish_tasks,
+                control_listener,
+                reader,
+                ready_sent,
+                new_token,
+                old_state,
+                state_path,
+                new_offered,
+                old_handoff_delay,
+            )
+            .await;
+            if result.is_err() {
+                let _ = finish_shared.shutdown.send_replace(true);
             }
-        } else {
-            None
+        });
+        tasks.push(finish);
+        let (path, token) = {
+            let state = shared
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            (shared.state_path.clone(), state.token)
         };
+        return Ok(build_parts(
+            listener,
+            shared,
+            tasks,
+            StateOwner { path, token },
+            shutdown_rx,
+        ));
+    }
+}
 
-        let claim_epoch = precommit.unwrap_or(new_offered.epoch);
-        let claim_path = state_path.clone();
-        let claim_token = new_token.clone();
-        let claim = state_task(move || state::claim_state(&claim_path, &claim_token, claim_epoch))
-            .await
-            .map_err(as_state_error)?;
-        let active_state = match claim {
-            state::ClaimResult::Claimed | state::ClaimResult::AlreadyAccepted => Some(StateFile {
-                epoch: claim_epoch,
-                accepted: true,
-                ..new_offered.clone()
-            }),
-            state::ClaimResult::Aborted => {
-                let read_path = state_path.clone();
-                let current = state_task(move || state::read_state(&read_path))
-                    .await
-                    .map_err(as_state_error)?;
-                match current {
-                    Some(current)
-                        if current.accepted
-                            && current.token == old_state.token
-                            && current.epoch >= old_state.epoch =>
-                    {
-                        let old_reachable = match platform::connect(&old_state.control).await {
-                            Ok(stream) => platform::connection_matches_pid(&stream, old_state.pid),
-                            Err(error) if is_stale_connection_error(&error) => false,
-                            Err(_) => true,
-                        };
-                        if old_reachable {
-                            None
-                        } else {
-                            let Some(next_epoch) = current.epoch.checked_add(1) else {
-                                return Err(RestartError::State(
-                                    "discovery file epoch cannot be advanced".into(),
-                                ));
-                            };
-                            let takeover_state = StateFile {
-                                accepted: true,
-                                epoch: next_epoch,
-                                ..new_offered.clone()
-                            };
-                            let path = state_path.clone();
-                            let old_token = current.token.clone();
-                            let old_epoch = current.epoch;
-                            let state_for_write = takeover_state.clone();
-                            let ok = state_task(move || {
-                                state::takeover_if_old(
-                                    &path,
-                                    &old_token,
-                                    old_epoch,
-                                    &state_for_write,
-                                )
-                            })
-                            .await
-                            .map_err(as_state_error)?;
-                            ok.then_some(takeover_state)
-                        }
-                    }
-                    None => {
-                        let old_reachable = match platform::connect(&old_state.control).await {
-                            Ok(stream) => platform::connection_matches_pid(&stream, old_state.pid),
-                            Err(error) if is_stale_connection_error(&error) => false,
-                            Err(_) => true,
-                        };
-                        if old_reachable {
-                            None
-                        } else {
-                            let takeover_state = StateFile {
-                                accepted: true,
-                                epoch: claim_epoch,
-                                ..new_offered.clone()
-                            };
-                            let path = state_path.clone();
-                            let state_for_write = takeover_state.clone();
-                            let wrote =
-                                state_task(move || state::write_if_absent(&path, &state_for_write))
-                                    .await
-                                    .map_err(as_state_error)?;
-                            wrote.then_some(takeover_state)
-                        }
-                    }
-                    _ => None,
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+async fn finish_takeover(
+    shared: &Arc<ControlShared>,
+    tasks: &TaskSet,
+    control_listener: ControlListener,
+    mut reader: BufReader<ControlStream>,
+    ready_sent: bool,
+    new_token: String,
+    old_state: StateFile,
+    state_path: PathBuf,
+    new_offered: StateFile,
+    old_handoff_delay: Duration,
+) -> Result<(), RestartError> {
+    let precommit: Option<u64> = if ready_sent {
+        let wait = old_handoff_delay
+            .min(MAX_HANDOFF_DELAY)
+            .saturating_add(HANDOFF_WAIT_MARGIN);
+        let mut deadline = Box::pin(sleep_until(Instant::now() + wait));
+        tokio::select! {
+            () = &mut deadline => None,
+            message = read_message::<_, OldMessage>(&mut reader) => match message {
+                Ok(Some(OldMessage::Commit { epoch })) => Some(epoch),
+                Ok(Some(OldMessage::Rejected { reason })) => {
+                    return Err(RestartError::Protocol(reason));
                 }
-            }
-        };
-        let Some(active_state) = active_state else {
-            return Err(RestartError::Protocol(
-                "the handoff was aborted or replaced by another process".into(),
-            ));
-        };
-        if precommit.is_some() {
-            let _ = write_message(reader.get_mut(), &NewMessage::Committed).await;
+                Ok(Some(OldMessage::Listener { .. } | OldMessage::Alive { .. }) | None)
+                | Err(_) => None,
+            },
         }
-        drop(reader);
-        let verify_path = state_path.clone();
-        let verify_token = new_token.clone();
-        let verify_epoch = active_state.epoch;
-        let still_owned =
-            state_task(move || state::commit_accepted(&verify_path, &verify_token, verify_epoch))
+    } else {
+        None
+    };
+
+    let claim_epoch = precommit.unwrap_or(new_offered.epoch);
+    let claim_path = state_path.clone();
+    let claim_token = new_token.clone();
+    let claim = state_task(move || state::claim_state(&claim_path, &claim_token, claim_epoch))
+        .await
+        .map_err(as_state_error)?;
+    let active_state = match claim {
+        state::ClaimResult::Claimed | state::ClaimResult::AlreadyAccepted => Some(StateFile {
+            epoch: claim_epoch,
+            accepted: true,
+            ..new_offered.clone()
+        }),
+        state::ClaimResult::Aborted => {
+            let read_path = state_path.clone();
+            let current = state_task(move || state::read_state(&read_path))
                 .await
                 .map_err(as_state_error)?;
-        if !still_owned {
-            return Err(RestartError::Protocol(
-                "the handoff was fenced before activation".into(),
-            ));
+            match current {
+                Some(current)
+                    if current.accepted
+                        && current.token == old_state.token
+                        && current.epoch >= old_state.epoch =>
+                {
+                    let old_reachable = match platform::connect(&old_state.control).await {
+                        Ok(stream) => platform::connection_matches_pid(&stream, old_state.pid),
+                        Err(error) if is_stale_connection_error(&error) => false,
+                        Err(_) => true,
+                    };
+                    if old_reachable {
+                        None
+                    } else {
+                        let Some(next_epoch) = current.epoch.checked_add(1) else {
+                            return Err(RestartError::State(
+                                "discovery file epoch cannot be advanced".into(),
+                            ));
+                        };
+                        let takeover_state = StateFile {
+                            accepted: true,
+                            epoch: next_epoch,
+                            ..new_offered.clone()
+                        };
+                        let path = state_path.clone();
+                        let old_token = current.token.clone();
+                        let old_epoch = current.epoch;
+                        let state_for_write = takeover_state.clone();
+                        let ok = state_task(move || {
+                            state::takeover_if_old(&path, &old_token, old_epoch, &state_for_write)
+                        })
+                        .await
+                        .map_err(as_state_error)?;
+                        ok.then_some(takeover_state)
+                    }
+                }
+                None => {
+                    let old_reachable = match platform::connect(&old_state.control).await {
+                        Ok(stream) => platform::connection_matches_pid(&stream, old_state.pid),
+                        Err(error) if is_stale_connection_error(&error) => false,
+                        Err(_) => true,
+                    };
+                    if old_reachable {
+                        None
+                    } else {
+                        let takeover_state = StateFile {
+                            accepted: true,
+                            epoch: claim_epoch,
+                            ..new_offered.clone()
+                        };
+                        let path = state_path.clone();
+                        let state_for_write = takeover_state.clone();
+                        let wrote =
+                            state_task(move || state::write_if_absent(&path, &state_for_write))
+                                .await
+                                .map_err(as_state_error)?;
+                        wrote.then_some(takeover_state)
+                    }
+                }
+                _ => None,
+            }
         }
-
-        return drive_active(
-            server.as_mut(),
-            public_clone,
-            control_listener,
-            active_state,
-            state_path.clone(),
-            StateOwner {
-                path: state_path,
-                token: new_token,
-            },
-            shutdown_tx,
-            config.handoff_delay,
-            state_dir,
-        )
-        .await;
+    };
+    let Some(active_state) = active_state else {
+        return Err(RestartError::Protocol(
+            "the handoff was aborted or replaced by another process".into(),
+        ));
+    };
+    if precommit.is_some() {
+        let _ = write_message(reader.get_mut(), &NewMessage::Committed).await;
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn drive_active<F>(
-    server: Pin<&mut F>,
-    public_clone: std::net::TcpListener,
-    control_listener: ControlListener,
-    state: StateFile,
-    state_path: PathBuf,
-    owner: StateOwner,
-    shutdown_tx: watch::Sender<bool>,
-    handoff_delay: Duration,
-    state_dir: PathBuf,
-) -> Result<(), RestartError>
-where
-    F: Future<Output = Result<(), ServeError>>,
-{
-    let shared = Arc::new(ControlShared {
-        public_listener: Mutex::new(Some(public_clone)),
-        state_path,
-        state: Mutex::new(state),
-        shutdown: shutdown_tx.clone(),
-        handoff: Mutex::new(HandoffState::Idle),
-        handoff_generation: AtomicU64::new(0),
-        handoff_delay,
-        handlers: Mutex::new(HandlerRegistry::default()),
-        preauth_tasks: Mutex::new(HashMap::new()),
-        next_handler: AtomicU64::new(1),
-        state_dir,
-    });
-    let mut control_task = TaskGuard(Some(tokio::spawn(control_accept_loop(
-        Arc::clone(&shared),
+    drop(reader);
+    let verify_path = state_path.clone();
+    let verify_token = new_token.clone();
+    let verify_epoch = active_state.epoch;
+    let still_owned =
+        state_task(move || state::commit_accepted(&verify_path, &verify_token, verify_epoch))
+            .await
+            .map_err(as_state_error)?;
+    if !still_owned {
+        return Err(RestartError::Protocol(
+            "the handoff was fenced before activation".into(),
+        ));
+    }
+    *shared
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = active_state;
+    tasks.push(tokio::spawn(control_accept_loop(
+        Arc::clone(shared),
         control_listener,
-    ))));
-    let _ownership_monitor = TaskGuard(Some(tokio::spawn(ownership_monitor(Arc::clone(&shared)))));
-
-    let result = server.await;
-    let _ = shutdown_tx.send_replace(true);
-    take_public_listener(&shared);
-    stop_handlers(Arc::clone(&shared)).await;
-    if let Some(handle) = control_task.take() {
-        let _ = handle.await;
-    }
-    cleanup_owner(owner).await;
-    result?;
+    )));
+    tasks.push(tokio::spawn(ownership_monitor(Arc::clone(shared))));
     Ok(())
 }
-
 async fn ownership_monitor(shared: Arc<ControlShared>) {
     loop {
         sleep(Duration::from_millis(100)).await;
@@ -1070,22 +1076,6 @@ async fn ownership_monitor(shared: Arc<ControlShared>) {
         if !owned {
             let _ = shared.shutdown.send_replace(true);
             return;
-        }
-    }
-}
-
-struct TaskGuard(Option<tokio::task::JoinHandle<()>>);
-
-impl TaskGuard {
-    fn take(&mut self) -> Option<tokio::task::JoinHandle<()>> {
-        self.0.take()
-    }
-}
-
-impl Drop for TaskGuard {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
         }
     }
 }

@@ -164,4 +164,4 @@ mod serve;
 mod ws;
 
 pub use into_listener::IntoListener;
-pub use serve::{DrainOptions, Serve, ServeError, UpgradeDrain, serve};
+pub use serve::{DrainOptions, IntoServer, Serve, ServeError, ServerParts, UpgradeDrain, serve};

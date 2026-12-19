@@ -12,6 +12,7 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use ruse::{Endpoint, Input, Request, Responses, Router, WebSocket, response};
+use ruse_hyper::ServeError;
 use ruse_restart::{DrainOptions, RestartError, UpgradeDrain};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -89,7 +90,7 @@ impl Config {
     }
 }
 
-fn server<A>(address: A, router: Router, config: Config) -> ruse_restart::Serve
+fn server<A>(address: A, router: Router, config: Config) -> ruse_hyper::Serve
 where
     A: ToSocketAddrs + Send + 'static,
 {
@@ -103,15 +104,21 @@ where
     if let Some(grace) = config.websocket_close_grace {
         options = options.upgrade_close_grace(grace);
     }
-    let mut server =
-        ruse_restart::serve(address, router).configure(move |serve| serve.drain_options(options));
+    let mut handoff = ruse_restart::handoff(address);
     if let Some(state_dir) = config.state_dir {
-        server = server.state_dir(state_dir);
+        handoff = handoff.state_dir(state_dir);
     }
     if let Some(delay) = config.handoff_delay {
-        server = server.handoff_delay(delay);
+        handoff = handoff.handoff_delay(delay);
     }
-    server
+    ruse_hyper::serve(handoff, router).drain_options(options)
+}
+
+fn restart_error(error: &ServeError) -> Option<&RestartError> {
+    match error {
+        ServeError::Io(error) => error.get_ref()?.downcast_ref::<RestartError>(),
+        ServeError::Validation(_) => None,
+    }
 }
 
 fn free_address() -> SocketAddr {
@@ -448,7 +455,7 @@ async fn failed_new_process_before_registration_keeps_old_process_serving() {
             }))
         }));
     let error = server(address, invalid, config).await.unwrap_err();
-    assert!(matches!(error, RestartError::Validation(_)), "{error}");
+    assert!(matches!(error, ServeError::Validation(_)), "{error}");
 
     let response = get(address, "/version").await.unwrap();
     assert!(response.contains(r#"{"version":"old"}"#), "{response}");
@@ -732,7 +739,7 @@ async fn reports_invalid_routers() {
             }))
         }));
     let error = server(address, invalid, config).await.unwrap_err();
-    assert!(matches!(error, RestartError::Validation(_)), "{error}");
+    assert!(matches!(error, ServeError::Validation(_)), "{error}");
 }
 
 #[tokio::test]
@@ -756,7 +763,7 @@ async fn concurrent_replacements_are_rejected_without_duplicating_workers() {
     };
     let loser_error = loser_result.unwrap().unwrap_err();
     assert!(
-        matches!(loser_error, RestartError::Protocol(_)),
+        matches!(restart_error(&loser_error), Some(RestartError::Protocol(_))),
         "the losing replacement must be rejected as a protocol error: {loser_error}"
     );
     wait_version(address, winner).await;
@@ -993,7 +1000,7 @@ async fn malformed_or_insecure_discovery_file_returns_state_error() {
     .await
     .unwrap_err();
     assert!(
-        matches!(error, RestartError::State(_)),
+        matches!(restart_error(&error), Some(RestartError::State(_))),
         "expected State, got {error}"
     );
 
@@ -1010,7 +1017,7 @@ async fn malformed_or_insecure_discovery_file_returns_state_error() {
         .await
         .unwrap_err();
         assert!(
-            matches!(error, RestartError::State(_)),
+            matches!(restart_error(&error), Some(RestartError::State(_))),
             "expected State, got {error}"
         );
     }

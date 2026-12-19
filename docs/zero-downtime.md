@@ -32,13 +32,18 @@ Windows, and needs no service manager or extra binary.
 
 ## Try it
 
-Replace `ruse_hyper::serve` in the app:
+Pass `ruse_restart::handoff` as the listener to `ruse_hyper::serve`:
 
 ```rust
 #[tokio::main]
 async fn main() {
     let router = build_router().await;
-    ruse_restart::serve("0.0.0.0:3000", router).await.unwrap();
+    ruse_hyper::serve(
+        ruse_restart::handoff("0.0.0.0:3000"),
+        router,
+    )
+    .await
+    .unwrap();
 }
 ```
 
@@ -47,31 +52,25 @@ one is still running. The new process takes the listener and becomes active; the
 old process drains and exits. When `serve` resolves, the app's `main` can return
 to end the retired process (any cleanup after `.await` runs then).
 
-Configure the returned builder before awaiting it. Restart-specific
-options are methods on the builder; `ruse_hyper` server options are composed
-through `configure` so every current and future `ruse_hyper::Serve` builder
-method is available without being duplicated by `ruse-restart`:
+Pass `ruse_restart::handoff(...)` as the listener to `ruse_hyper::serve`;
+server options stay on the `ruse_hyper::Serve` builder, so every current and
+future server option works without being duplicated by `ruse-restart`:
 
 ```rust
 use std::time::Duration;
-use ruse_restart::{DrainOptions, UpgradeDrain};
+use ruse_hyper::UpgradeDrain;
 
-ruse_restart::serve("0.0.0.0:3000", router)
-    .state_dir("/run/my-app")
-    .handoff_delay(Duration::from_millis(500))
-    .configure(|serve| {
-        serve.drain_options(
-            DrainOptions::new()
-                .upgrades(UpgradeDrain::Timeout(Duration::from_secs(30)))
-                .connection_timeout(Duration::from_secs(10)),
-        )
-    })
-    .await
-    .unwrap();
+ruse_hyper::serve(
+    ruse_restart::handoff("0.0.0.0:3000")
+        .state_dir("/run/my-app")
+        .handoff_delay(Duration::from_millis(500)),
+    router,
+)
+.upgrades(UpgradeDrain::Timeout(Duration::from_secs(30)))
+.connection_timeout(Duration::from_secs(10))
+.await
+.unwrap();
 ```
-
-`ruse_restart::serve` returns a `#[must_use]` future: nothing starts until it
-is awaited (or spawned/polled).
 
 Restart-specific options:
 
@@ -90,29 +89,25 @@ Restart-specific options:
   new one takes over ownership. The active old process reports its own delay in
   the listener handshake, so builds may use different values.
 
-By default `ruse-restart` applies a 30-second connection timeout and a
-30-second WebSocket timeout through `DrainOptions`. Override those, or any
-other server setting, in `configure`.
-
 ## WebSocket drain policy
 
-Existing WebSockets are kept through the handoff delay. Configure what happens
-when the old process starts draining through the underlying server builder,
-for example `.configure(|serve| serve.upgrades(UpgradeDrain::Immediate))`.
-The available `UpgradeDrain` policies are:
+Existing WebSockets are kept through the handoff delay. Configure draining on
+the `ruse_hyper::Serve` builder, for example
+`.upgrades(UpgradeDrain::Immediate)` or
+`.drain_options(DrainOptions::new()...)`. The `UpgradeDrain` policies are:
 
-- `UpgradeDrain::Wait`: wait for existing WebSockets to close on their own.
-- `UpgradeDrain::Immediate`: close existing WebSockets as soon as draining
-  starts.
+- `UpgradeDrain::Wait` (default): wait for existing WebSockets to close on their own.
+- `UpgradeDrain::Immediate`: close existing WebSockets as soon as draining starts.
 - `UpgradeDrain::Timeout(duration)`: keep WebSockets for that duration after
   draining starts, then close them.
 
-Non-WebSocket connections are bounded independently with
-`connection_timeout`. The WebSocket timeout is independent of the HTTP
-connection timeout: an HTTP connection open past its timeout does not delay
-closing WebSockets at their configured timeout. `upgrade_close_grace` controls
-how long a draining WebSocket handler may take to flush a close frame after its
-drain timeout.
+Non-WebSocket connections are bounded independently with `connection_timeout`.
+The WebSocket timeout is independent of the HTTP connection timeout: an HTTP
+connection open past its timeout does not delay closing WebSockets at their
+configured timeout. `upgrade_close_grace` controls how long a draining
+WebSocket handler may take to flush a close frame after its drain timeout. The
+restart lifecycle triggers the server's graceful drain when a handoff commits;
+`ruse_hyper` builder defaults apply unless overridden.
 
 ## SQLite and other databases
 
@@ -134,9 +129,6 @@ process starts.
 ## Draining details
 
 Graceful shutdown lives in `ruse-hyper` and is usable without restarts:
-configure it on the `ruse_hyper::serve` builder. `ruse-restart` uses the same
-builder primitives and attaches its own shutdown signal after the `configure`
-closure runs.
 
 ```rust
 ruse_hyper::serve("0.0.0.0:3000", router)
@@ -147,6 +139,7 @@ ruse_hyper::serve("0.0.0.0:3000", router)
     .unwrap();
 ```
 
+`serve` returns a `#[must_use]` builder/future; nothing starts until awaited.
 On drain, keep-alive connections close after their current request, in-flight
 requests finish, and `connection_timeout` force-closes any non-upgraded
 connections still open at the deadline. Upgraded WebSocket handlers follow

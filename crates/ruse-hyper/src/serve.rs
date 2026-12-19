@@ -1,6 +1,7 @@
 //! The Hyper server.
 
 use std::{
+    any::Any,
     cell::RefCell,
     fmt,
     future::{Future, poll_fn},
@@ -109,9 +110,92 @@ impl From<io::Error> for ServeError {
     }
 }
 
-type ListenerFuture = Pin<Box<dyn Future<Output = io::Result<TcpListener>> + Send>>;
+type ServerFuture = Pin<Box<dyn Future<Output = io::Result<ServerParts>> + Send>>;
 type ShutdownFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+type CleanupFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 type RunningFuture = Pin<Box<dyn Future<Output = Result<(), ServeError>> + Send>>;
+
+/// The listener and optional lifecycle hooks returned by [`IntoServer`].
+pub struct ServerParts {
+    listener: TcpListener,
+    shutdown: Option<ShutdownFuture>,
+    cleanup: Option<CleanupFuture>,
+    guard: Option<Box<dyn Any + Send>>,
+}
+
+impl fmt::Debug for ServerParts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerParts")
+            .field("listener", &self.listener)
+            .field("shutdown", &self.shutdown.is_some())
+            .field("cleanup", &self.cleanup.is_some())
+            .field("guard", &self.guard.is_some())
+            .finish()
+    }
+}
+
+impl ServerParts {
+    /// Wraps a bound listener with no extra lifecycle hooks.
+    pub fn new(listener: TcpListener) -> Self {
+        Self {
+            listener,
+            shutdown: None,
+            cleanup: None,
+            guard: None,
+        }
+    }
+
+    /// Adds a graceful-shutdown future. Resolving it starts a graceful drain,
+    /// just like [`Serve::graceful_shutdown`]; either signal can start shutdown.
+    #[must_use = "configured server parts must be passed to ruse_hyper::serve"]
+    pub fn shutdown<F>(mut self, shutdown: F) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.shutdown = Some(Box::pin(shutdown));
+        self
+    }
+
+    /// Adds work awaited after the server finishes draining.
+    #[must_use = "configured server parts must be passed to ruse_hyper::serve"]
+    pub fn cleanup<F>(mut self, cleanup: F) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.cleanup = Some(Box::pin(cleanup));
+        self
+    }
+
+    /// Attaches a guard dropped when the server future finishes or is cancelled.
+    #[must_use = "configured server parts must be passed to ruse_hyper::serve"]
+    pub fn guard<G>(mut self, guard: G) -> Self
+    where
+        G: Any + Send + 'static,
+    {
+        self.guard = Some(Box::new(guard));
+        self
+    }
+}
+
+/// A listener source for [`serve`] that may also provide lifecycle hooks.
+///
+/// Implemented automatically for every [`IntoListener`]. Other sources can
+/// return [`ServerParts`] to contribute an extra shutdown trigger, post-drain
+/// cleanup, or a drop guard alongside the listener.
+pub trait IntoServer {
+    /// Produces the bound listener and optional lifecycle hooks.
+    fn into_server(self) -> Pin<Box<dyn Future<Output = io::Result<ServerParts>> + Send>>;
+}
+
+impl<T: IntoListener> IntoServer for T {
+    fn into_server(self) -> Pin<Box<dyn Future<Output = io::Result<ServerParts>> + Send>> {
+        let listener = self.into_listener();
+        Box::pin(async move {
+            let listener = listener.await?;
+            Ok(ServerParts::new(listener))
+        })
+    }
+}
 
 /// A configured server builder returned by [`serve`].
 ///
@@ -140,7 +224,7 @@ type RunningFuture = Pin<Box<dyn Future<Output = Result<(), ServeError>> + Send>
 /// future, resolving it starts a graceful drain.
 #[must_use = "servers do nothing unless you `.await` or poll them"]
 pub struct Serve {
-    listener: Option<ListenerFuture>,
+    listener: Option<ServerFuture>,
     router: Option<Router>,
     shutdown: Option<ShutdownFuture>,
     drain: DrainOptions,
@@ -191,10 +275,10 @@ impl fmt::Debug for Serve {
 /// server keeps running.
 pub fn serve<L>(listener: L, router: Router) -> Serve
 where
-    L: IntoListener,
+    L: IntoServer,
 {
     Serve {
-        listener: Some(listener.into_listener()),
+        listener: Some(listener.into_server()),
         router: Some(router),
         shutdown: None,
         drain: DrainOptions::default(),
@@ -298,18 +382,37 @@ impl Future for Serve {
                     this.router = None;
                     this.running = Some(Box::pin(std::future::ready(Err(ServeError::Io(error)))));
                 }
-                Poll::Ready(Ok(listener)) => {
+                Poll::Ready(Ok(parts)) => {
                     this.listener = None;
                     let router = this.router.take().expect("router missing");
-                    let shutdown = this.shutdown.take();
+                    let shutdown = match (this.shutdown.take(), parts.shutdown) {
+                        (None, None) => None,
+                        (Some(shutdown), None) | (None, Some(shutdown)) => Some(shutdown),
+                        (Some(a), Some(b)) => Some(Box::pin(async move {
+                            let mut a = a;
+                            let mut b = b;
+                            tokio::select! {
+                                () = &mut a => {}
+                                () = &mut b => {}
+                            }
+                        }) as ShutdownFuture),
+                    };
                     let drain = this.drain;
+                    let listener = parts.listener;
+                    let cleanup = parts.cleanup;
+                    let guard = parts.guard;
                     this.running = Some(Box::pin(async move {
-                        match shutdown {
+                        let _guard = guard;
+                        let result = match shutdown {
                             Some(shutdown) => {
                                 serve_listener_graceful(listener, router, shutdown, drain).await
                             }
                             None => serve_listener(listener, router).await,
+                        };
+                        if let Some(cleanup) = cleanup {
+                            cleanup.await;
                         }
+                        result
                     }));
                 }
             }
