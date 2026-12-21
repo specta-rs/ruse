@@ -16,10 +16,14 @@ default = ["multipart"]
 multipart = ["dep:multer"]
 # `application/xml` bodies through `Xml<T>`.
 xml = ["dep:quick-xml"]
+# Response compression layer with Brotli and gzip (`Compression`).
+compression = ["dep:brotli", "dep:flate2"]
 
 [dependencies]
 base64.workspace = true
+brotli = { workspace = true, optional = true }
 bytes.workspace = true
+flate2 = { workspace = true, optional = true }
 futures-channel.workspace = true
 futures-core.workspace = true
 futures-sink.workspace = true

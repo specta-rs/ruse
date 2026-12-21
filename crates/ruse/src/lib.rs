@@ -319,6 +319,8 @@
 //!
 //! - `multipart` (default): [`Multipart`], [`MultipartStream`] and [`File`].
 //! - `xml`: `Xml<T>` bodies (`application/xml`).
+//! - `compression`: [`Compression`], a [`ServerLayer`] that negotiates
+//!   Brotli or gzip response encoding.
 //!
 //! # Examples
 //!
@@ -389,6 +391,8 @@ mod api;
 mod body;
 pub mod client;
 pub mod codec;
+#[cfg(feature = "compression")]
+mod compression;
 mod cookie;
 mod decode_error;
 mod encoded;
@@ -424,6 +428,8 @@ pub use api::Api;
 pub use body::{Body, BoxError};
 pub use bytes;
 pub use codec::{DecodeError, DecodeLocation};
+#[cfg(feature = "compression")]
+pub use compression::Compression;
 pub use cookie::{Cookie, SameSite};
 pub use decode_error::DecodeErrorResponse;
 #[cfg(feature = "xml")]
