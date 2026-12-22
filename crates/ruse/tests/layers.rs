@@ -134,3 +134,57 @@ async fn a_nested_router_layer_does_not_see_unmatched_paths() {
         ["outer:inner", "inner:inner", "outer:none"]
     );
 }
+
+/// Records the request headers each layered request shows its layers.
+type SeenHeaders = Vec<Vec<(String, String)>>;
+
+#[derive(Clone)]
+struct Headers(Arc<Mutex<SeenHeaders>>);
+
+impl ServerLayer for Headers {
+    fn wrap(
+        &self,
+        _endpoint: Option<&ErasedEndpoint>,
+        request: &ServerRequest,
+        next: ServerFuture,
+    ) -> ServerFuture {
+        let seen = request
+            .headers()
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+            .collect();
+        self.0.lock().unwrap().push(seen);
+        next
+    }
+}
+
+#[tokio::test]
+async fn layers_see_only_their_requests_headers() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let router = Router::new()
+        .with(endpoint("ping", "/ping"))
+        .layer(Headers(Arc::clone(&seen)));
+    let requests: [&[(&str, &str)]; 4] = [
+        &[("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")],
+        &[("x", "9"), ("y", "8")],
+        &[("only", "one")],
+        &[("p", "1"), ("p", "2"), ("q", "3")],
+    ];
+    for headers in requests {
+        let mut builder = http::Request::builder().uri("/ping");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        router.handle(builder.body(Body::empty()).unwrap()).await;
+    }
+    let expected: SeenHeaders = requests
+        .iter()
+        .map(|headers| {
+            headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect()
+        })
+        .collect();
+    assert_eq!(*seen.lock().unwrap(), expected);
+}

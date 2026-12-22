@@ -71,9 +71,9 @@ use crate::layer::{NotModifiedContentType, ServerFuture, ServerLayer, ServerRequ
 
 /// The default smallest body, in bytes, that `Compression` encodes.
 const DEFAULT_MIN_SIZE: usize = 1024;
-const BROTLI_QUALITY: u32 = 4;
+const DEFAULT_BROTLI_QUALITY: u32 = 4;
 const BROTLI_WINDOW: u32 = 22;
-const GZIP_LEVEL: u32 = 6;
+const DEFAULT_GZIP_LEVEL: u32 = 6;
 
 /// A [`ServerLayer`] that encodes responses with Brotli or gzip.
 ///
@@ -114,6 +114,8 @@ const GZIP_LEVEL: u32 = 6;
 #[derive(Clone, Debug)]
 pub struct Compression {
     min_size: usize,
+    brotli_quality: u32,
+    gzip_level: u32,
 }
 
 impl Default for Compression {
@@ -128,6 +130,8 @@ impl Compression {
     pub const fn new() -> Self {
         Self {
             min_size: DEFAULT_MIN_SIZE,
+            brotli_quality: DEFAULT_BROTLI_QUALITY,
+            gzip_level: DEFAULT_GZIP_LEVEL,
         }
     }
 
@@ -138,6 +142,40 @@ impl Compression {
     #[must_use]
     pub const fn min_size(mut self, bytes: usize) -> Self {
         self.min_size = bytes;
+        self
+    }
+
+    /// Sets the Brotli quality, from 0 (fastest) to 11 (smallest output).
+    ///
+    /// Defaults to 4, which encodes about as fast as gzip's default level
+    /// while usually producing smaller output. Each step up costs noticeably
+    /// more time per response; 10 and 11 are meant for compressing ahead of
+    /// time, not per request.
+    ///
+    /// # Panics
+    ///
+    /// If `quality` is above 11.
+    #[must_use]
+    pub const fn brotli_quality(mut self, quality: u32) -> Self {
+        assert!(quality <= 11, "Brotli quality must be from 0 to 11");
+        self.brotli_quality = quality;
+        self
+    }
+
+    /// Sets the gzip compression level, from 1 (fastest) to 9 (smallest
+    /// output).
+    ///
+    /// Defaults to 6, zlib's default. Level 0 stores the body without
+    /// compressing it, so it never shrinks and is only sent to clients that
+    /// refuse `identity`.
+    ///
+    /// # Panics
+    ///
+    /// If `level` is above 9.
+    #[must_use]
+    pub const fn gzip_level(mut self, level: u32) -> Self {
+        assert!(level <= 9, "gzip level must be from 0 to 9");
+        self.gzip_level = level;
         self
     }
 }
@@ -160,7 +198,7 @@ impl ServerLayer for Compression {
         let negotiation = negotiated_encoding(request);
         let head = request.method() == http::Method::HEAD;
         let skip = skips_request(request);
-        let min_size = self.min_size;
+        let settings = self.clone();
         Box::pin(async move {
             let response = next.await;
             if skip {
@@ -183,7 +221,7 @@ impl ServerLayer for Compression {
             // A client that refuses identity gets an encoded body whenever the
             // layer can produce one, even if it is small or doesn't shrink.
             let required = !negotiation.identity_acceptable();
-            let response = compress_response(response, negotiation.encoding, min_size, required);
+            let response = compress_response(response, negotiation.encoding, &settings, required);
             if unacceptable(&negotiation, &response, head) {
                 return not_acceptable();
             }
@@ -219,7 +257,7 @@ impl Encoding {
 fn compress_response(
     mut response: HttpResponse<Body>,
     encoding: Option<Encoding>,
-    min_size: usize,
+    settings: &Compression,
     required: bool,
 ) -> HttpResponse<Body> {
     if response.status() == StatusCode::NOT_MODIFIED {
@@ -247,13 +285,13 @@ fn compress_response(
     let Some(encoding) = encoding else {
         return HttpResponse::from_parts(parts, Body::from(bytes));
     };
-    if bytes.is_empty() || (!required && bytes.len() < min_size) {
+    if bytes.is_empty() || (!required && bytes.len() < settings.min_size) {
         return HttpResponse::from_parts(parts, Body::from(bytes));
     }
     // Unless the client requires an encoding, output that doesn't shrink the
     // body is discarded, so stop encoding as soon as it reaches that size.
     let limit = (!required).then(|| bytes.len() - 1);
-    let Some(compressed) = encode(&bytes, encoding, limit) else {
+    let Some(compressed) = encode(&bytes, encoding, settings, limit) else {
         return HttpResponse::from_parts(parts, Body::from(bytes));
     };
     if !required && compressed.len() >= bytes.len() {
@@ -684,17 +722,25 @@ const fn is_tchar(byte: u8) -> bool {
 /// Both encoders write into a buffer kept per thread, so a response that
 /// doesn't shrink costs no allocation and one that does gets a single
 /// exactly sized allocation for its body.
-fn encode(bytes: &[u8], encoding: Encoding, limit: Option<usize>) -> Option<Vec<u8>> {
+fn encode(
+    bytes: &[u8],
+    encoding: Encoding,
+    settings: &Compression,
+    limit: Option<usize>,
+) -> Option<Vec<u8>> {
     SCRATCH
-        .try_with(|scratch| encode_with(&mut scratch.borrow_mut(), bytes, encoding, limit))
+        .try_with(|scratch| {
+            encode_with(&mut scratch.borrow_mut(), bytes, encoding, settings, limit)
+        })
         // The thread is shutting down: use state that lives for this call.
-        .unwrap_or_else(|_| encode_with(&mut Scratch::default(), bytes, encoding, limit))
+        .unwrap_or_else(|_| encode_with(&mut Scratch::default(), bytes, encoding, settings, limit))
 }
 
 fn encode_with(
     scratch: &mut Scratch,
     bytes: &[u8],
     encoding: Encoding,
+    settings: &Compression,
     limit: Option<usize>,
 ) -> Option<Vec<u8>> {
     // One byte of room past the limit lets an encoder finish a stream that
@@ -702,13 +748,11 @@ fn encode_with(
     let max = limit.map(|limit| limit + 1);
     let out = &mut scratch.out;
     let written = match encoding {
-        Encoding::Brotli => brotli(bytes, out, max),
+        Encoding::Brotli => brotli(bytes, out, settings.brotli_quality, max),
         Encoding::Gzip => gzip(
             bytes,
             out,
-            scratch.gzip.get_or_insert_with(|| {
-                flate2::Compress::new_gzip(flate2::Compression::new(GZIP_LEVEL), 15)
-            }),
+            gzip_stream(&mut scratch.gzip, settings.gzip_level),
             max,
         ),
     };
@@ -728,9 +772,30 @@ const MAX_RETAINED_SCRATCH: usize = 512 * 1024;
 struct Scratch {
     /// Zero-initialised output space, grown as needed.
     out: Vec<u8>,
-    /// A gzip stream, reset before each use, so gzip doesn't allocate its
-    /// window and hash tables on every response.
-    gzip: Option<flate2::Compress>,
+    /// A gzip stream and its level, reset before each use, so gzip doesn't
+    /// allocate its window and hash tables on every response.
+    gzip: Option<(u32, flate2::Compress)>,
+}
+
+/// The thread's gzip stream, reset and set to `level`.
+fn gzip_stream(slot: &mut Option<(u32, flate2::Compress)>, level: u32) -> &mut flate2::Compress {
+    if let Some((current, stream)) = slot {
+        stream.reset();
+        // Layers with different levels share the stream: switching levels
+        // on a reset stream is cheap, unlike allocating another.
+        if *current == level || stream.set_level(flate2::Compression::new(level)).is_ok() {
+            *current = level;
+        } else {
+            *slot = None;
+        }
+    }
+    let (_, stream) = slot.get_or_insert_with(|| {
+        (
+            level,
+            flate2::Compress::new_gzip(flate2::Compression::new(level), 15),
+        )
+    });
+    stream
 }
 
 thread_local! {
@@ -763,7 +828,7 @@ fn grow(out: &mut Vec<u8>, end: usize, max: Option<usize>) -> Option<usize> {
 
 /// Brotli-encodes `bytes` into `out`, writing at most `max` bytes, and
 /// returns the encoded length.
-fn brotli(bytes: &[u8], out: &mut Vec<u8>, max: Option<usize>) -> Option<usize> {
+fn brotli(bytes: &[u8], out: &mut Vec<u8>, quality: u32, max: Option<usize>) -> Option<usize> {
     use brotli::enc::encode::{
         BrotliEncoderDestroyInstance, BrotliEncoderOperation, BrotliEncoderParameter,
         BrotliEncoderStateStruct,
@@ -771,7 +836,7 @@ fn brotli(bytes: &[u8], out: &mut Vec<u8>, max: Option<usize>) -> Option<usize> 
     use brotli::enc::interface;
 
     let mut state = BrotliEncoderStateStruct::new(BrotliPool);
-    state.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, BROTLI_QUALITY);
+    state.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, quality);
     state.set_parameter(
         BrotliEncoderParameter::BROTLI_PARAM_LGWIN,
         brotli_window(bytes.len()),
@@ -949,7 +1014,6 @@ fn gzip(
     stream: &mut flate2::Compress,
     max: Option<usize>,
 ) -> Option<usize> {
-    stream.reset();
     let mut end = output_end(out, bytes.len(), max);
     let mut written = 0;
     loop {

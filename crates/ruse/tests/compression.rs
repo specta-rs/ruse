@@ -757,3 +757,51 @@ async fn round_trips_bodies_that_grow_or_exceed_the_scratch_buffer() {
         }
     }
 }
+
+fn text_router(compression: Compression) -> Router {
+    Router::new()
+        .with(Endpoint::<Input>::get("text", "/text").handle(|_| async {
+            Ok::<_, Errors<()>>(Responses::raw(
+                HttpResponse::builder()
+                    .header(header::CONTENT_TYPE, "text/plain")
+                    .body(Body::from("hello world ".repeat(400)))
+                    .unwrap(),
+            ))
+        }))
+        .layer(compression)
+}
+
+#[tokio::test]
+async fn honours_configured_levels_across_layers_on_one_thread() {
+    let expected = "hello world ".repeat(400).into_bytes();
+    let fast = text_router(Compression::new().brotli_quality(0).gzip_level(1));
+    let small = text_router(Compression::new().brotli_quality(11).gzip_level(9));
+    let mut sizes = Vec::new();
+    // Alternate layers so the thread's gzip stream switches level each time.
+    for _ in 0..2 {
+        for router in [&fast, &small] {
+            for encoding in ["br", "gzip"] {
+                let response = send(router, "/text", Some(encoding), false).await;
+                assert_eq!(response.headers()[header::CONTENT_ENCODING], encoding);
+                let compressed = bytes(response).await;
+                assert_eq!(decode(encoding, &compressed), expected);
+                sizes.push(compressed.len());
+            }
+        }
+    }
+    // Stronger settings produce smaller output, and repeats are identical.
+    assert!(sizes[2] < sizes[0] && sizes[3] < sizes[1], "{sizes:?}");
+    assert_eq!(sizes[..4], sizes[4..]);
+}
+
+#[test]
+#[should_panic(expected = "Brotli quality must be from 0 to 11")]
+fn rejects_out_of_range_brotli_quality() {
+    let _ = Compression::new().brotli_quality(12);
+}
+
+#[test]
+#[should_panic(expected = "gzip level must be from 0 to 9")]
+fn rejects_out_of_range_gzip_level() {
+    let _ = Compression::new().gzip_level(10);
+}

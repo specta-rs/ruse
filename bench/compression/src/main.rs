@@ -10,29 +10,45 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::{HeaderValue, Request, Response, header};
+use http::{HeaderValue, Request, Response, Uri, header};
 use ruse::{Body, Compression, Endpoint, Errors, Input, Responses, Router};
 
 struct Counting;
 
 static ALLOCS: AtomicU64 = AtomicU64::new(0);
 static BYTES: AtomicU64 = AtomicU64::new(0);
+/// Allocation sizes recorded while `TRACING` is set, for `BENCH_TRACE`.
+static TRACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TRACE: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+static TRACED: AtomicU64 = AtomicU64::new(0);
+
+fn trace(size: usize) {
+    if TRACING.load(Relaxed) {
+        let index = TRACED.fetch_add(1, Relaxed) as usize;
+        if index < TRACE.len() {
+            TRACE[index].store(size as u64, Relaxed);
+        }
+    }
+}
 
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCS.fetch_add(1, Relaxed);
         BYTES.fetch_add(layout.size() as u64, Relaxed);
+        trace(layout.size());
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         ALLOCS.fetch_add(1, Relaxed);
         BYTES.fetch_add(layout.size() as u64, Relaxed);
+        trace(layout.size());
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         ALLOCS.fetch_add(1, Relaxed);
         BYTES.fetch_add(new_size as u64, Relaxed);
+        trace(new_size | (1 << 40));
         unsafe { System.realloc(ptr, layout, new_size) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -121,14 +137,14 @@ struct Sample {
 fn measure(
     rt: &tokio::runtime::Runtime,
     router: &Router,
-    path: &str,
+    path: &'static str,
     accept: Option<&'static str>,
     budget: Duration,
 ) -> Sample {
     let request = || {
         // Static values clone without allocating, like the shared buffers
-        // hyper parses headers into.
-        let mut builder = Request::get(path)
+        // hyper parses the URI and headers into.
+        let mut builder = Request::get(Uri::from_static(path))
             .header(header::USER_AGENT, HeaderValue::from_static("bench"))
             .header(header::ACCEPT, HeaderValue::from_static("*/*"));
         if let Some(accept) = accept {
@@ -142,6 +158,24 @@ fn measure(
         for _ in 0..20 {
             let response = router.handle(request()).await;
             out_len = response.into_body().collect().await.unwrap().len();
+        }
+        if std::env::var_os("BENCH_TRACE").is_some() {
+            let request = request();
+            TRACED.store(0, Relaxed);
+            TRACING.store(true, Relaxed);
+            let response = router.handle(request).await;
+            let body = response.into_body().collect().await.unwrap();
+            TRACING.store(false, Relaxed);
+            drop(body);
+            let count = (TRACED.load(Relaxed) as usize).min(TRACE.len());
+            let sizes: Vec<String> = TRACE[..count]
+                .iter()
+                .map(|size| {
+                    let size = size.load(Relaxed);
+                    if size >> 40 == 1 { format!("re{}", size & 0xFF_FFFF_FFFF) } else { size.to_string() }
+                })
+                .collect();
+            eprintln!("  trace {path}: {}", sizes.join(" "));
         }
         let mut iters: u64 = 0;
         let mut elapsed = Duration::ZERO;

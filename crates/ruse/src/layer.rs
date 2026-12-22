@@ -38,7 +38,65 @@ pub struct ServerRequest {
 #[derive(Clone)]
 enum HeaderSource {
     Inline(Option<(HeaderName, HeaderValue)>),
-    Heap(Vec<(HeaderName, HeaderValue)>),
+    Heap(PooledHeaders),
+}
+
+/// A header list whose buffer comes from, and returns to, a per-thread pool,
+/// so copying the headers of each layered request doesn't allocate once the
+/// thread has served a few.
+struct PooledHeaders(Vec<(HeaderName, HeaderValue)>);
+
+/// The most buffers a thread keeps for [`PooledHeaders`].
+const MAX_POOLED_HEADER_BUFFERS: usize = 8;
+
+/// The largest buffer, in headers, a thread keeps. Larger ones are freed.
+const MAX_POOLED_HEADER_CAPACITY: usize = 64;
+
+thread_local! {
+    static HEADER_BUFFERS: std::cell::RefCell<Vec<Vec<(HeaderName, HeaderValue)>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl PooledHeaders {
+    fn from_iter<'a>(
+        len: usize,
+        headers: impl Iterator<Item = (&'a HeaderName, &'a HeaderValue)>,
+    ) -> Self {
+        let mut pairs = HEADER_BUFFERS
+            .try_with(|buffers| buffers.borrow_mut().pop())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        pairs.reserve(len);
+        pairs.extend(headers.map(|(name, value)| (name.clone(), value.clone())));
+        Self(pairs)
+    }
+}
+
+impl Clone for PooledHeaders {
+    fn clone(&self) -> Self {
+        Self::from_iter(
+            self.0.len(),
+            self.0.iter().map(|(name, value)| (name, value)),
+        )
+    }
+}
+
+impl Drop for PooledHeaders {
+    fn drop(&mut self) {
+        let mut pairs = std::mem::take(&mut self.0);
+        if pairs.capacity() > MAX_POOLED_HEADER_CAPACITY {
+            return;
+        }
+        pairs.clear();
+        // Freed instead when the thread is shutting down or the pool is full.
+        let _ = HEADER_BUFFERS.try_with(|buffers| {
+            let mut buffers = buffers.borrow_mut();
+            if buffers.len() < MAX_POOLED_HEADER_BUFFERS {
+                buffers.push(pairs);
+            }
+        });
+    }
 }
 
 impl HeaderSource {
@@ -50,12 +108,7 @@ impl HeaderSource {
         if iter.next().is_none() {
             return Self::Inline(Some((name.clone(), value.clone())));
         }
-        Self::Heap(
-            headers
-                .iter()
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
-        )
+        Self::Heap(PooledHeaders::from_iter(headers.len(), headers.iter()))
     }
 
     fn materialize(&self) -> HeaderMap {
@@ -66,7 +119,7 @@ impl HeaderSource {
                 map.append(name.clone(), value.clone());
                 map
             }
-            Self::Heap(pairs) => {
+            Self::Heap(PooledHeaders(pairs)) => {
                 let mut map = HeaderMap::with_capacity(pairs.len());
                 for (name, value) in pairs {
                     map.append(name.clone(), value.clone());
@@ -143,7 +196,7 @@ impl ServerRequest {
         let pairs: &[(HeaderName, HeaderValue)] = match &self.source {
             HeaderSource::Inline(None) => &[],
             HeaderSource::Inline(Some(pair)) => std::slice::from_ref(pair),
-            HeaderSource::Heap(pairs) => pairs,
+            HeaderSource::Heap(PooledHeaders(pairs)) => pairs,
         };
         pairs
             .iter()
