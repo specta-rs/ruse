@@ -499,6 +499,12 @@ async fn negotiates_quality_identity_and_min_size_boundaries() {
     let response = send(&any_size, "/json", Some("identity;q=1, gzip;q=0.5"), false).await;
     assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
 
+    let response = send(&any_size, "/json", Some("gzip;q=0.5"), false).await;
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+
+    let response = send(&any_size, "/json", Some("br;q=0.9, gzip;q=0.8"), false).await;
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
+
     let response = send(&any_size, "/json", Some("*"), false).await;
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
 

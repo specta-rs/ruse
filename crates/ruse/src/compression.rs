@@ -368,7 +368,7 @@ fn has_cache_directive(headers: &HeaderMap, name: &str) -> bool {
 #[derive(Clone, Debug)]
 struct Negotiation {
     encoding: Option<Encoding>,
-    identity: f32,
+    identity: Option<f32>,
     brotli: f32,
     gzip: f32,
     wildcard: Option<f32>,
@@ -377,13 +377,13 @@ struct Negotiation {
 
 impl Negotiation {
     fn identity_acceptable(&self) -> bool {
-        self.identity > 0.0
+        self.identity.is_none_or(|quality| quality > 0.0)
     }
 
     fn accepts_coding(&self, coding: &str) -> bool {
         let coding = coding.trim();
         if coding.eq_ignore_ascii_case("identity") {
-            self.identity > 0.0
+            self.identity_acceptable()
         } else if coding.eq_ignore_ascii_case("br") {
             self.brotli > 0.0
         } else if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
@@ -416,7 +416,11 @@ impl Negotiation {
                 }
             }
         }
-        if present { true } else { self.identity > 0.0 }
+        if present {
+            true
+        } else {
+            self.identity_acceptable()
+        }
     }
 }
 
@@ -468,13 +472,14 @@ fn negotiated_encoding(headers: &HeaderMap) -> Negotiation {
     }
     let brotli = brotli.or(wildcard).unwrap_or(0.0);
     let gzip = gzip.or(wildcard).unwrap_or(0.0);
-    let identity = identity.or(wildcard).unwrap_or(1.0);
+    let identity = identity.or(wildcard);
     let (chosen, quality) = if brotli >= gzip {
         (Encoding::Brotli, brotli)
     } else {
         (Encoding::Gzip, gzip)
     };
-    let encoding = (quality > 0.0 && quality >= identity).then_some(chosen);
+    let encoding =
+        (quality > 0.0 && identity.is_none_or(|weight| quality >= weight)).then_some(chosen);
     Negotiation {
         encoding,
         identity,
