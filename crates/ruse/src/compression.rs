@@ -28,7 +28,10 @@
 //! encoded whatever its size, and a successful response that still can't be
 //! sent in an acceptable coding becomes `406 Not Acceptable`; errors,
 //! redirects and empty responses keep their status. `304 Not Modified` responses derive
-//! `Vary` from their `Content-Type` and the negotiated encoding; a `304`
+//! `Vary` from their `Content-Type` (or a
+//! [`NotModifiedContentType`](crate::NotModifiedContentType) response
+//! extension, which `ruse-static` sets instead of the header) and the
+//! negotiated encoding; a `304`
 //! whose `Content-Type` is compressible and whose request negotiated an
 //! encoding also gets a weak `ETag` and has integrity headers removed. A
 //! `304` without a `Content-Type` gets `Vary` but keeps its validators.
@@ -61,7 +64,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusC
 
 use crate::body::Body;
 use crate::handler::ErasedEndpoint;
-use crate::layer::{ServerFuture, ServerLayer, ServerRequest};
+use crate::layer::{NotModifiedContentType, ServerFuture, ServerLayer, ServerRequest};
 
 /// The default smallest body, in bytes, that `Compression` encodes.
 const DEFAULT_MIN_SIZE: usize = 1024;
@@ -164,7 +167,7 @@ impl ServerLayer for Compression {
                 }
                 let mut response = response;
                 if response.status() == StatusCode::NOT_MODIFIED {
-                    if not_modified_is_compressible(response.headers()) {
+                    if not_modified_is_compressible(&response) {
                         append_vary(response.headers_mut());
                     }
                     return response;
@@ -262,26 +265,37 @@ fn handle_not_modified(
     encoding: Option<Encoding>,
 ) -> HttpResponse<Body> {
     let mut response = response;
-    let headers = response.headers_mut();
-    if !not_modified_is_compressible(headers) {
+    if !not_modified_is_compressible(&response) {
         return response;
     }
+    let weaken =
+        encoding.is_some() && not_modified_content_type(&response).is_some_and(is_compressible);
+    let headers = response.headers_mut();
     append_vary(headers);
-    if encoding.is_some() && not_modified_has_compressible_content_type(headers) {
+    if weaken {
         weaken_etag(headers);
         remove_integrity_headers(headers);
     }
     response
 }
 
-fn not_modified_has_compressible_content_type(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(is_compressible)
+/// The `Content-Type` of the representation a `304` revalidates.
+///
+/// Taken from the header when the handler sent one, else from a
+/// [`NotModifiedContentType`] extension, which `ruse-static` uses to keep
+/// the header off its `304`s.
+fn not_modified_content_type(response: &HttpResponse<Body>) -> Option<&str> {
+    match response.headers().get(header::CONTENT_TYPE) {
+        Some(value) => value.to_str().ok(),
+        None => response
+            .extensions()
+            .get::<NotModifiedContentType>()
+            .and_then(|content_type| content_type.0.to_str().ok()),
+    }
 }
 
-fn not_modified_is_compressible(headers: &HeaderMap) -> bool {
+fn not_modified_is_compressible(response: &HttpResponse<Body>) -> bool {
+    let headers = response.headers();
     if headers.contains_key(header::CONTENT_ENCODING)
         || headers.contains_key(header::CONTENT_RANGE)
         || headers.contains_key(header::TRANSFER_ENCODING)
@@ -292,10 +306,7 @@ fn not_modified_is_compressible(headers: &HeaderMap) -> bool {
     // A 304 does not carry the body, so its size is unknown. Treat a missing
     // Content-Type as compressible so `Vary` matches the common typed 304
     // response, but only weaken validators when the type is known compressible.
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_none_or(is_compressible)
+    not_modified_content_type(response).is_none_or(is_compressible)
 }
 
 /// Whether a successful response is in a coding the client refused.

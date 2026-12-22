@@ -221,9 +221,9 @@ impl ServerRequest {
 /// response last. A layer wraps the typed [`middleware`](crate::middleware)
 /// stack, decoding and the handler alike.
 ///
-/// Responses may already carry a `Content-Length`, such as files served by
-/// `ruse-static`. A layer that replaces or rewrites the body must update or
-/// remove that header, or the response is sent with a length that doesn't
+/// Responses may already carry a `Content-Length`, such as `HEAD` responses
+/// from `ruse-static`. A layer that replaces or rewrites the body must update
+/// or remove that header, or the response is sent with a length that doesn't
 /// match its body.
 pub trait ServerLayer: Send + Sync + 'static {
     /// Wraps one request.
@@ -255,6 +255,17 @@ pub trait ServerLayer: Send + Sync + 'static {
         false
     }
 }
+
+/// The `Content-Type` of the representation a `304 Not Modified` revalidates,
+/// as a response extension.
+///
+/// RFC 9110 discourages representation metadata such as `Content-Type` on a
+/// `304`, so handlers such as `ruse-static` attach it here instead, for
+/// layers that decide how to treat the `304` from the type of the `200` it
+/// stands for, such as response compression.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct NotModifiedContentType(pub HeaderValue);
 
 /// Internal marker inserted on fallback `HEAD` requests that run through
 /// layers (see [`ServerLayer::reads_head_body`]).

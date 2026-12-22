@@ -310,13 +310,67 @@ async fn empty_files_match_between_get_and_head_when_identity_is_refused() {
             .handle(request(method.clone(), "/empty.css", &refuse_identity))
             .await;
         assert_eq!(response.status(), StatusCode::OK, "{method}");
-        assert_eq!(
-            header(&response, "content-length").as_deref(),
-            Some("0"),
-            "{method}"
-        );
+        // `HEAD` states the length; `GET` leaves it to the server.
+        let length = (method == Method::HEAD).then(|| "0".to_owned());
+        assert_eq!(header(&response, "content-length"), length, "{method}");
         assert_eq!(header(&response, "content-encoding"), None, "{method}");
+        assert_eq!(response.body().size_hint().exact(), Some(0), "{method}");
     }
+}
+
+#[tokio::test]
+async fn get_leaves_content_length_to_the_server_so_layers_can_rewrite_bodies() {
+    let site = TempSite::new(&[("index.html", "<html>root</html>")]);
+
+    let response = call(site.assets(), request(Method::GET, "/", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "content-length"), None);
+    assert_eq!(
+        response.body().size_hint().exact(),
+        Some(b"<html>root</html>".len() as u64)
+    );
+}
+
+#[tokio::test]
+async fn not_modified_omits_content_type_but_stays_consistent_under_compression() {
+    let html = format!("<html>{}</html>", "a".repeat(4096));
+    let site = TempSite::new(&[("index.html", &html), ("logo.png", "not really a png")]);
+    let router = site
+        .assets()
+        .attach(Router::new())
+        .layer(ruse::Compression::new());
+    let accept = ("accept-encoding", "br");
+
+    for path in ["/", "/logo.png"] {
+        let ok = router.handle(request(Method::GET, path, &[accept])).await;
+        assert_eq!(ok.status(), StatusCode::OK, "{path}");
+        let etag = header(&ok, "etag").unwrap();
+        let vary = header(&ok, "vary");
+
+        let not_modified = router
+            .handle(request(
+                Method::GET,
+                path,
+                &[accept, ("if-none-match", &etag)],
+            ))
+            .await;
+        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED, "{path}");
+        assert_eq!(header(&not_modified, "content-type"), None, "{path}");
+        assert_eq!(header(&not_modified, "etag"), Some(etag), "{path}");
+        assert_eq!(header(&not_modified, "vary"), vary, "{path}");
+    }
+
+    let direct = site
+        .assets()
+        .serve(&request(Method::GET, "/", &[("if-none-match", "*")]));
+    assert_eq!(direct.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        direct
+            .extensions()
+            .get::<ruse::NotModifiedContentType>()
+            .map(|content_type| content_type.0.clone()),
+        Some(http::HeaderValue::from_static("text/html; charset=utf-8"))
+    );
 }
 
 #[tokio::test]
@@ -338,9 +392,10 @@ async fn large_files_are_streamed_consistently_under_compression() {
             .await;
         assert_eq!(response.status(), StatusCode::OK, "GET {attempt}");
         assert_eq!(header(&response, "content-encoding"), None, "GET {attempt}");
+        assert_eq!(header(&response, "content-length"), None, "GET {attempt}");
         assert_eq!(
-            header(&response, "content-length").as_deref(),
-            Some(length.as_str()),
+            response.body().size_hint().exact(),
+            Some(css.len() as u64),
             "GET {attempt}"
         );
         assert_eq!(body(response).await.len(), css.len(), "GET {attempt}");

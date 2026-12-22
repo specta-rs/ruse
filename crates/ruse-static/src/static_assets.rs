@@ -545,10 +545,13 @@ impl StaticAssets {
     /// encoding, a `HEAD` request gets the representation body so those
     /// layers can see it, and the router discards the body.
     ///
-    /// Every `200` carries `Content-Length`. A router layer that rewrites the
-    /// body of these responses, such as one that injects a script into HTML,
-    /// must update or remove that header, or the response is sent with a
-    /// length that doesn't match its body.
+    /// A `200` for `HEAD` carries the file's `Content-Length`, since its body
+    /// is empty or discarded. `GET` responses leave the length to the server,
+    /// which takes it from the body, so router layers can rewrite those bodies
+    /// freely. A `304` carries the file's `Content-Type` as a
+    /// [`NotModifiedContentType`](ruse::NotModifiedContentType) response
+    /// extension rather than a header, so layers such as compression can
+    /// treat it like the `200` it revalidates.
     ///
     /// The path is handled as follows:
     ///
@@ -560,9 +563,9 @@ impl StaticAssets {
     /// 2. `/` resolves to `index.html`, `/dir/` to `dir/index.html`, and
     ///    `/name` to the file `name`, else `name/index.html`.
     /// 3. A `GET` or `HEAD` for a resolved file gets `200` with
-    ///    `Content-Type`, `Content-Length`, `Cache-Control` and `ETag` (and no
-    ///    body for `HEAD`), or an empty `304 Not Modified` with `ETag`, `Content-Type` and
-    ///    `Cache-Control` when `If-None-Match` matches (see
+    ///    `Content-Type`, `Cache-Control` and `ETag` (and no body but a
+    ///    `Content-Length` for `HEAD`), or an empty `304 Not Modified` with
+    ///    `ETag` and `Cache-Control` when `If-None-Match` matches (see
     ///    [`EntityHeaders::matches_headers`](crate::EntityHeaders::matches_headers)).
     /// 4. Otherwise, unless the path is under an
     ///    [excluded prefix](Self::exclude_prefix), the
@@ -713,7 +716,7 @@ impl StaticAssets {
                 } else {
                     Body::from(bytes)
                 };
-                ok(body, len, content_type, cache_control, etag)
+                ok(request, body, len, content_type, cache_control, etag)
             }
             Resource::Disk {
                 file,
@@ -854,7 +857,7 @@ fn respond_disk(
         })
         .with_length(len)
     };
-    Ok(ok(body, len, content_type, cache_control, etag))
+    Ok(ok(request, body, len, content_type, cache_control, etag))
 }
 
 fn header_etag(etag: &str) -> HeaderValue {
@@ -871,10 +874,13 @@ fn read_exact_len(file: &mut File, len: u64) -> io::Result<Bytes> {
 
 /// Builds a `200` for a file of `len` bytes.
 ///
-/// `Content-Length` is the file's length even when `body` is empty for
-/// `HEAD`, so the headers match `GET` and layers can tell an empty file from
-/// a body skipped for `HEAD`.
+/// A `HEAD` response gets `Content-Length`, as its body is empty or
+/// discarded by the router, so its headers match `GET` and layers can tell
+/// an empty file from a body skipped for `HEAD`. `GET` leaves it to the
+/// server, which takes it from the body, so a layer that rewrites the body
+/// doesn't send a stale length.
 fn ok(
+    request: &HttpRequest<Body>,
     body: Body,
     len: u64,
     content_type: HeaderValue,
@@ -885,7 +891,9 @@ fn ok(
     let headers = response.headers_mut();
     *headers = HeaderMap::with_capacity(5);
     headers.insert(CONTENT_TYPE, content_type);
-    headers.insert(CONTENT_LENGTH, HeaderValue::from(len));
+    if request.method() == http::Method::HEAD {
+        headers.insert(CONTENT_LENGTH, HeaderValue::from(len));
+    }
     headers.insert(CACHE_CONTROL, cache_control);
     headers.insert(ETAG, etag);
     response
@@ -913,9 +921,13 @@ fn not_modified(
     cache_control: HeaderValue,
 ) -> HttpResponse<Body> {
     let mut response = empty(StatusCode::NOT_MODIFIED);
+    // RFC 9110 discourages representation metadata on a `304`, so the type
+    // travels as an extension for layers rather than as a header.
+    response
+        .extensions_mut()
+        .insert(ruse::NotModifiedContentType(content_type));
     let headers = response.headers_mut();
-    *headers = HeaderMap::with_capacity(3);
-    headers.insert(CONTENT_TYPE, content_type);
+    *headers = HeaderMap::with_capacity(2);
     headers.insert(ETAG, etag);
     headers.insert(CACHE_CONTROL, cache_control);
     response
