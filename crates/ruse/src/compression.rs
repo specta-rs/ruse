@@ -235,10 +235,9 @@ fn compress_response(
         header::CONTENT_ENCODING,
         HeaderValue::from_static(encoding.as_str()),
     );
-    parts.headers.remove(header::CONTENT_LENGTH);
-    if let Ok(length) = HeaderValue::from_str(&compressed.len().to_string()) {
-        parts.headers.insert(header::CONTENT_LENGTH, length);
-    }
+    parts
+        .headers
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(compressed.len()));
     HttpResponse::from_parts(parts, Body::from(compressed))
 }
 

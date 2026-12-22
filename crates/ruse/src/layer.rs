@@ -220,6 +220,11 @@ impl ServerRequest {
 /// The last layer added is the outermost: it sees the request first and the
 /// response last. A layer wraps the typed [`middleware`](crate::middleware)
 /// stack, decoding and the handler alike.
+///
+/// Responses may already carry a `Content-Length`, such as files served by
+/// `ruse-static`. A layer that replaces or rewrites the body must update or
+/// remove that header, or the response is sent with a length that doesn't
+/// match its body.
 pub trait ServerLayer: Send + Sync + 'static {
     /// Wraps one request.
     ///
@@ -257,13 +262,13 @@ pub trait ServerLayer: Send + Sync + 'static {
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct HeadBodyRequested {
-    layers: Vec<Arc<dyn ServerLayer>>,
+    layers: Arc<[Arc<dyn ServerLayer>]>,
 }
 
 impl HeadBodyRequested {
     pub(crate) fn new(layers: &[Arc<dyn ServerLayer>]) -> Self {
         Self {
-            layers: layers.to_vec(),
+            layers: layers.into(),
         }
     }
 

@@ -300,6 +300,45 @@ async fn empty_files_match_between_get_and_head_when_identity_is_refused() {
 }
 
 #[tokio::test]
+async fn large_files_are_streamed_consistently_under_compression() {
+    // Above the streaming threshold but small enough to be hashed in memory
+    // on the first request, before its `ETag` is cached.
+    let css = "a".repeat(300 * 1024);
+    let site = TempSite::new(&[("index.html", "<html>root</html>"), ("big.css", &css)]);
+    let router = site
+        .assets()
+        .attach(Router::new())
+        .layer(ruse::Compression::new());
+    let accept = [("accept-encoding", "br")];
+    let length = css.len().to_string();
+
+    for attempt in 0..2 {
+        let response = router
+            .handle(request(Method::GET, "/big.css", &accept))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "GET {attempt}");
+        assert_eq!(header(&response, "content-encoding"), None, "GET {attempt}");
+        assert_eq!(
+            header(&response, "content-length").as_deref(),
+            Some(length.as_str()),
+            "GET {attempt}"
+        );
+        assert_eq!(body(response).await.len(), css.len(), "GET {attempt}");
+    }
+
+    let response = router
+        .handle(request(Method::HEAD, "/big.css", &accept))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "content-encoding"), None);
+    assert_eq!(
+        header(&response, "content-length").as_deref(),
+        Some(length.as_str())
+    );
+    assert_eq!(body(response).await.len(), 0);
+}
+
+#[tokio::test]
 async fn does_not_swallow_protocol_404s() {
     let site = TempSite::new(&[
         ("index.html", "<html>root</html>"),

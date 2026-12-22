@@ -795,7 +795,10 @@ fn respond_disk(
     let len = stamp.len;
     let content_type = HeaderValue::from_static(content_type(relative));
     let cache_control = HeaderValue::from_static(cache_control(relative));
-    let head = strip_head_body(request, &content_type);
+    // Files over `SMALL_FILE` are streamed, which layers can't encode, so
+    // their `HEAD` body is never worth building.
+    let head = strip_head_body(request, &content_type)
+        || (request.method() == http::Method::HEAD && len > SMALL_FILE);
 
     // With no cached `ETag`, a small file is read once, hashed, and served
     // from the same buffer.
@@ -825,13 +828,20 @@ fn respond_disk(
         return Ok(not_modified(content_type, etag, cache_control));
     }
 
+    // Files over `SMALL_FILE` are always streamed, even when they were just
+    // buffered for hashing, so layers such as compression treat a file the
+    // same whether or not its `ETag` was cached.
     let body = if head || len == 0 {
         Body::empty()
-    } else if let Some(bytes) = buffered {
-        Body::from(bytes)
     } else if len <= SMALL_FILE {
-        Body::from(read_exact_len(&mut file, len)?)
+        match buffered {
+            Some(bytes) => Body::from(bytes),
+            None => Body::from(read_exact_len(&mut file, len)?),
+        }
     } else {
+        if buffered.is_some() {
+            file.seek(SeekFrom::Start(0))?;
+        }
         Body::from_stream(FileChunks {
             file,
             remaining: len,
