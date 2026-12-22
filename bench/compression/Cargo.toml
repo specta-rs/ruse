@@ -1,0 +1,16 @@
+[package]
+name = "compression-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+bytes = "1"
+http = "1"
+ruse = { path = "../../crates/ruse", features = ["compression"] }
+tokio = { version = "1", features = ["rt"] }
+
+[profile.release]
+debug = 1

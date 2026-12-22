@@ -132,6 +132,24 @@ impl ServerRequest {
     pub fn headers(&self) -> &HeaderMap {
         self.headers.get_or_init(|| self.source.materialize())
     }
+
+    /// The values of the header `name`, read without building the
+    /// `HeaderMap` [`headers`](Self::headers) allocates.
+    #[cfg_attr(not(feature = "compression"), allow(dead_code))]
+    pub(crate) fn header_values<'a>(
+        &'a self,
+        name: &'a HeaderName,
+    ) -> impl Iterator<Item = &'a HeaderValue> + Clone + 'a {
+        let pairs: &[(HeaderName, HeaderValue)] = match &self.source {
+            HeaderSource::Inline(None) => &[],
+            HeaderSource::Inline(Some(pair)) => std::slice::from_ref(pair),
+            HeaderSource::Heap(pairs) => pairs,
+        };
+        pairs
+            .iter()
+            .filter(move |(header, _)| header == name)
+            .map(|(_, value)| value)
+    }
 }
 
 /// A server-only layer wrapping each request a [`Router`](crate::Router)

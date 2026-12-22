@@ -665,3 +665,95 @@ async fn negotiates_quality_identity_and_min_size_boundaries() {
     let response = send(&just_over, "/text", Some("br"), false).await;
     assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
 }
+
+/// Random bytes, which no encoder can shrink.
+fn incompressible(len: usize) -> Vec<u8> {
+    let mut seed: u32 = 0x1234_5678;
+    (0..len)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+fn decode(encoding: &str, compressed: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::new();
+    match encoding {
+        "br" => brotli::Decompressor::new(compressed, 4096)
+            .read_to_end(&mut decoded)
+            .unwrap(),
+        "gzip" => GzDecoder::new(compressed)
+            .read_to_end(&mut decoded)
+            .unwrap(),
+        other => panic!("unexpected encoding {other}"),
+    };
+    decoded
+}
+
+#[tokio::test]
+async fn round_trips_bodies_that_grow_or_exceed_the_scratch_buffer() {
+    let noise = incompressible(40 * 1024);
+    let large = "hello world ".repeat(64 * 1024);
+    let router = Router::new()
+        .with(Endpoint::<Input>::get("noise", "/noise").handle({
+            let noise = noise.clone();
+            move |_| {
+                let noise = noise.clone();
+                async move {
+                    Ok::<_, Errors<()>>(Responses::raw(
+                        HttpResponse::builder()
+                            .header(header::CONTENT_TYPE, "text/plain")
+                            .body(Body::from(noise))
+                            .unwrap(),
+                    ))
+                }
+            }
+        }))
+        .with(Endpoint::<Input>::get("large", "/large").handle({
+            let large = large.clone();
+            move |_| {
+                let large = large.clone();
+                async move {
+                    Ok::<_, Errors<()>>(Responses::raw(
+                        HttpResponse::builder()
+                            .header(header::CONTENT_TYPE, "text/plain")
+                            .body(Body::from(large))
+                            .unwrap(),
+                    ))
+                }
+            }
+        }))
+        .layer(Compression::new());
+    for encoding in ["br", "gzip"] {
+        // Output that doesn't shrink the body is dropped.
+        let response = send(&router, "/noise", Some(encoding), false).await;
+        assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+        assert_eq!(bytes(response).await, noise);
+
+        // Unless the client refuses identity, which grows the output past
+        // the body's size.
+        let accept = format!("{encoding}, identity;q=0");
+        let response = send(&router, "/noise", Some(&accept), false).await;
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], encoding);
+        let compressed = bytes(response).await;
+        assert!(compressed.len() >= noise.len());
+        assert_eq!(decode(encoding, &compressed), noise);
+
+        // Repeated responses reuse the thread's encoder state.
+        for _ in 0..2 {
+            let response = send(&router, "/large", Some(encoding), false).await;
+            assert_eq!(response.headers()[header::CONTENT_ENCODING], encoding);
+            let length: usize = response.headers()[header::CONTENT_LENGTH]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let compressed = bytes(response).await;
+            assert_eq!(compressed.len(), length);
+            assert_eq!(decode(encoding, &compressed), large.as_bytes());
+        }
+    }
+}

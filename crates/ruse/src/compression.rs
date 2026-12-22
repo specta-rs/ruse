@@ -52,13 +52,15 @@
 //! so `ruse-static` returns those bodies through the router, which discards
 //! them after encoding, and skips reading files for other `HEAD` requests.
 //!
-//! Nothing is cached: every response is encoded again, including the same
-//! static file on every request. `ruse-static` buffers files up to 256 KiB,
-//! so each `GET` of such a file pays the encoding cost, and streams larger
-//! files, which are never compressed. For busy static sites, put a caching
-//! proxy or CDN in front of the server so it stores the encoded responses.
-
-use std::io::Write;
+//! Each thread that encodes responses keeps a reusable gzip stream (about
+//! 256 KiB of window and hash tables) and an output buffer of up to 512 KiB,
+//! so encoding a response allocates little beyond the encoded body. No
+//! encoded output is cached: every response is encoded again, including the
+//! same static file on every request.
+//! `ruse-static` buffers files up to 256 KiB, so each `GET` of such a file
+//! pays the encoding cost, and streams larger files, which are never
+//! compressed. For busy static sites, put a caching proxy or CDN in front of
+//! the server so it stores the encoded responses.
 
 use http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode, header};
 
@@ -70,7 +72,6 @@ use crate::layer::{NotModifiedContentType, ServerFuture, ServerLayer, ServerRequ
 const DEFAULT_MIN_SIZE: usize = 1024;
 const BROTLI_QUALITY: u32 = 4;
 const BROTLI_WINDOW: u32 = 22;
-const BROTLI_BUFFER_SIZE: usize = 4096;
 const GZIP_LEVEL: u32 = 6;
 
 /// A [`ServerLayer`] that encodes responses with Brotli or gzip.
@@ -145,8 +146,8 @@ impl ServerLayer for Compression {
         // The body only changes the response when it may be encoded. Without
         // an encoding, a `406` is decided from `Content-Length` instead.
         is_compressible(content_type)
-            && !skips_request(request.headers())
-            && negotiated_encoding(request.headers()).encoding.is_some()
+            && !skips_request(request)
+            && negotiated_encoding(request).encoding.is_some()
     }
 
     fn wrap(
@@ -155,9 +156,9 @@ impl ServerLayer for Compression {
         request: &ServerRequest,
         next: ServerFuture,
     ) -> ServerFuture {
-        let negotiation = negotiated_encoding(request.headers());
+        let negotiation = negotiated_encoding(request);
         let head = request.method() == http::Method::HEAD;
-        let skip = skips_request(request.headers());
+        let skip = skips_request(request);
         let min_size = self.min_size;
         Box::pin(async move {
             let response = next.await;
@@ -191,8 +192,12 @@ impl ServerLayer for Compression {
 }
 
 /// Whether the request rules out transforming the response.
-fn skips_request(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::RANGE) || has_cache_directive(headers, "no-transform")
+fn skips_request(request: &ServerRequest) -> bool {
+    request.header_values(&header::RANGE).next().is_some()
+        || has_directive(
+            request.header_values(&header::CACHE_CONTROL),
+            "no-transform",
+        )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -244,7 +249,10 @@ fn compress_response(
     if bytes.is_empty() || (!required && bytes.len() < min_size) {
         return HttpResponse::from_parts(parts, Body::from(bytes));
     }
-    let Some(compressed) = encode(&bytes, encoding) else {
+    // Unless the client requires an encoding, output that doesn't shrink the
+    // body is discarded, so stop encoding as soon as it reaches that size.
+    let limit = (!required).then(|| bytes.len() - 1);
+    let Some(compressed) = encode(&bytes, encoding, limit) else {
         return HttpResponse::from_parts(parts, Body::from(bytes));
     };
     if !required && compressed.len() >= bytes.len() {
@@ -391,32 +399,46 @@ fn compressible_response(response: &HttpResponse<Body>) -> bool {
 }
 
 fn is_compressible(content_type: &str) -> bool {
+    const TYPES: [&str; 7] = [
+        "application/json",
+        "application/javascript",
+        "application/xml",
+        "application/x-www-form-urlencoded",
+        "application/wasm",
+        "application/yaml",
+        "application/x-yaml",
+    ];
     let media = content_type
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
-        .to_ascii_lowercase();
-    if media == "text/event-stream" {
+        .as_bytes();
+    let starts_with = |prefix: &str| {
+        media.len() >= prefix.len() && media[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    };
+    let ends_with = |suffix: &str| {
+        media.len() >= suffix.len()
+            && media[media.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+    };
+    if media.eq_ignore_ascii_case(b"text/event-stream") {
         return false;
     }
-    media.starts_with("text/")
-        || media.ends_with("+json")
-        || media.ends_with("+xml")
-        || matches!(
-            media.as_str(),
-            "application/json"
-                | "application/javascript"
-                | "application/xml"
-                | "application/x-www-form-urlencoded"
-                | "application/wasm"
-                | "application/yaml"
-                | "application/x-yaml"
-        )
+    starts_with("text/")
+        || ends_with("+json")
+        || ends_with("+xml")
+        || TYPES
+            .iter()
+            .any(|media_type| media.eq_ignore_ascii_case(media_type.as_bytes()))
 }
 
 fn has_cache_directive(headers: &HeaderMap, name: &str) -> bool {
-    headers.get_all(header::CACHE_CONTROL).iter().any(|value| {
+    has_directive(headers.get_all(header::CACHE_CONTROL).iter(), name)
+}
+
+/// Whether any of the `Cache-Control` `values` contains the directive `name`.
+fn has_directive<'a>(mut values: impl Iterator<Item = &'a HeaderValue>, name: &str) -> bool {
+    values.any(|value| {
         value.to_str().is_ok_and(|value| {
             value
                 .split(',')
@@ -425,13 +447,19 @@ fn has_cache_directive(headers: &HeaderMap, name: &str) -> bool {
     })
 }
 
-#[derive(Clone, Debug)]
+/// The parsed `Accept-Encoding`. The default, used when the header is
+/// malformed, accepts only identity.
+#[derive(Clone, Debug, Default)]
 struct Negotiation {
     encoding: Option<Encoding>,
     identity: Option<f32>,
     brotli: f32,
     gzip: f32,
     wildcard: Option<f32>,
+    /// The weights of codings other than `br`, `gzip`, `identity` and
+    /// `*`. Only collected when identity is refused, the one case that
+    /// checks a response's existing `Content-Encoding` against them, so
+    /// ordinary requests don't allocate.
     other_codings: Vec<(String, f32)>,
 }
 
@@ -490,25 +518,95 @@ impl Negotiation {
 /// the response is sent unencoded and never becomes `406`. Guessing what a
 /// malformed header meant could send a coding the client can't decode or
 /// refuse a response it would have accepted.
-fn negotiated_encoding(headers: &HeaderMap) -> Negotiation {
-    parse_accept_encoding(headers).unwrap_or_else(|| negotiate(Vec::new()))
+fn negotiated_encoding(request: &ServerRequest) -> Negotiation {
+    parse_accept_encoding(request.header_values(&header::ACCEPT_ENCODING)).unwrap_or_default()
 }
 
-fn parse_accept_encoding(headers: &HeaderMap) -> Option<Negotiation> {
-    let mut accepted: Vec<(&str, f32)> = Vec::new();
-    for value in headers.get_all(header::ACCEPT_ENCODING) {
+fn parse_accept_encoding<'a>(
+    values: impl Iterator<Item = &'a HeaderValue> + Clone,
+) -> Option<Negotiation> {
+    let mut brotli = None;
+    let mut gzip = None;
+    let mut identity = None;
+    let mut wildcard = None;
+    // A repeated coding takes its last weight.
+    for_each_member(values.clone(), |coding, quality| {
+        match known_coding(coding) {
+            Some(KnownCoding::Brotli) => brotli = Some(quality),
+            Some(KnownCoding::Gzip) => gzip = Some(quality),
+            Some(KnownCoding::Identity) => identity = Some(quality),
+            Some(KnownCoding::Wildcard) => wildcard = Some(quality),
+            None => {}
+        }
+    })?;
+    let brotli = brotli.or(wildcard).unwrap_or(0.0);
+    let gzip = gzip.or(wildcard).unwrap_or(0.0);
+    let identity = identity.or(wildcard);
+    let mut other_codings: Vec<(String, f32)> = Vec::new();
+    if identity.is_some_and(|quality| quality <= 0.0) {
+        for_each_member(values, |coding, quality| {
+            if known_coding(coding).is_none() {
+                other_codings.retain(|(name, _)| !name.eq_ignore_ascii_case(coding));
+                other_codings.push((coding.to_owned(), quality));
+            }
+        })?;
+    }
+    let (chosen, quality) = if brotli >= gzip {
+        (Encoding::Brotli, brotli)
+    } else {
+        (Encoding::Gzip, gzip)
+    };
+    let encoding =
+        (quality > 0.0 && identity.is_none_or(|weight| quality >= weight)).then_some(chosen);
+    Some(Negotiation {
+        encoding,
+        identity,
+        brotli,
+        gzip,
+        wildcard,
+        other_codings,
+    })
+}
+
+/// Calls `f` with each member of the `Accept-Encoding` `values`, or returns
+/// `None` as soon as one is malformed.
+fn for_each_member<'a>(
+    values: impl Iterator<Item = &'a HeaderValue>,
+    mut f: impl FnMut(&'a str, f32),
+) -> Option<()> {
+    for value in values {
         for member in value.to_str().ok()?.split(',') {
             let member = member.trim_matches([' ', '\t']);
             if member.is_empty() {
                 continue;
             }
             let (coding, quality) = parse_member(member)?;
-            // A repeated coding takes its last weight.
-            accepted.retain(|(name, _)| !name.eq_ignore_ascii_case(coding));
-            accepted.push((coding, quality));
+            f(coding, quality);
         }
     }
-    Some(negotiate(accepted))
+    Some(())
+}
+
+#[derive(Clone, Copy)]
+enum KnownCoding {
+    Brotli,
+    Gzip,
+    Identity,
+    Wildcard,
+}
+
+fn known_coding(coding: &str) -> Option<KnownCoding> {
+    if coding.eq_ignore_ascii_case("br") {
+        Some(KnownCoding::Brotli)
+    } else if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
+        Some(KnownCoding::Gzip)
+    } else if coding.eq_ignore_ascii_case("identity") {
+        Some(KnownCoding::Identity)
+    } else if coding == "*" {
+        Some(KnownCoding::Wildcard)
+    } else {
+        None
+    }
 }
 
 /// Parses one `coding [ OWS ";" OWS "q=" qvalue ]` member.
@@ -580,66 +678,194 @@ const fn is_tchar(byte: u8) -> bool {
         )
 }
 
-fn negotiate(accepted: Vec<(&str, f32)>) -> Negotiation {
-    let mut brotli = None;
-    let mut gzip = None;
-    let mut identity = None;
-    let mut wildcard = None;
-    let mut other_codings: Vec<(String, f32)> = Vec::new();
-    for (coding, quality) in accepted {
-        if coding.eq_ignore_ascii_case("br") {
-            brotli = Some(quality);
-        } else if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
-            gzip = Some(quality);
-        } else if coding.eq_ignore_ascii_case("identity") {
-            identity = Some(quality);
-        } else if coding == "*" {
-            wildcard = Some(quality);
-        } else {
-            other_codings.push((coding.to_owned(), quality));
-        }
-    }
-    let brotli = brotli.or(wildcard).unwrap_or(0.0);
-    let gzip = gzip.or(wildcard).unwrap_or(0.0);
-    let identity = identity.or(wildcard);
-    let (chosen, quality) = if brotli >= gzip {
-        (Encoding::Brotli, brotli)
-    } else {
-        (Encoding::Gzip, gzip)
+/// Encodes `bytes`, giving up once the output would exceed `limit` bytes.
+///
+/// Both encoders write into a buffer kept per thread, so a response that
+/// doesn't shrink costs no allocation and one that does gets a single
+/// exactly sized allocation for its body.
+fn encode(bytes: &[u8], encoding: Encoding, limit: Option<usize>) -> Option<Vec<u8>> {
+    SCRATCH
+        .try_with(|scratch| encode_with(&mut scratch.borrow_mut(), bytes, encoding, limit))
+        // The thread is shutting down: use state that lives for this call.
+        .unwrap_or_else(|_| encode_with(&mut Scratch::default(), bytes, encoding, limit))
+}
+
+fn encode_with(
+    scratch: &mut Scratch,
+    bytes: &[u8],
+    encoding: Encoding,
+    limit: Option<usize>,
+) -> Option<Vec<u8>> {
+    // One byte of room past the limit lets an encoder finish a stream that
+    // exactly fits, which it may only report once it has space left over.
+    let max = limit.map(|limit| limit + 1);
+    let out = &mut scratch.out;
+    let written = match encoding {
+        Encoding::Brotli => brotli(bytes, out, max),
+        Encoding::Gzip => gzip(
+            bytes,
+            out,
+            scratch.gzip.get_or_insert_with(|| {
+                flate2::Compress::new_gzip(flate2::Compression::new(GZIP_LEVEL), 15)
+            }),
+            max,
+        ),
     };
-    let encoding =
-        (quality > 0.0 && identity.is_none_or(|weight| quality >= weight)).then_some(chosen);
-    Negotiation {
-        encoding,
-        identity,
-        brotli,
-        gzip,
-        wildcard,
-        other_codings,
+    let encoded = written
+        .filter(|&written| limit.is_none_or(|limit| written <= limit))
+        .map(|written| out[..written].to_vec());
+    if out.len() > MAX_RETAINED_SCRATCH {
+        *out = Vec::new();
     }
+    encoded
 }
 
-fn encode(bytes: &[u8], encoding: Encoding) -> Option<Vec<u8>> {
-    match encoding {
-        Encoding::Brotli => {
-            let mut writer = brotli::CompressorWriter::new(
-                Vec::new(),
-                BROTLI_BUFFER_SIZE,
-                BROTLI_QUALITY,
-                BROTLI_WINDOW,
-            );
-            writer.write_all(bytes).ok()?;
-            Some(writer.into_inner())
+/// The largest output buffer a thread keeps between responses.
+const MAX_RETAINED_SCRATCH: usize = 512 * 1024;
+
+#[derive(Default)]
+struct Scratch {
+    /// Zero-initialised output space, grown as needed.
+    out: Vec<u8>,
+    /// A gzip stream, reset before each use, so gzip doesn't allocate its
+    /// window and hash tables on every response.
+    gzip: Option<flate2::Compress>,
+}
+
+thread_local! {
+    static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::default();
+}
+
+/// Where output may be written up to in `out`, given at most `max` bytes.
+fn output_end(out: &mut Vec<u8>, len: usize, max: Option<usize>) -> usize {
+    // Start with room for a typical compressed body rather than the limit,
+    // which output rarely gets near.
+    let initial = max.map_or(len / 2 + 64, |max| max.min(len / 2 + 64));
+    if out.len() < initial {
+        out.resize(initial, 0);
+    }
+    max.map_or(out.len(), |max| max.min(out.len()))
+}
+
+/// Doubles the space in `out` up to `max`, returning the new end, or `None`
+/// if `out` already holds `max` bytes.
+fn grow(out: &mut Vec<u8>, end: usize, max: Option<usize>) -> Option<usize> {
+    let len = max.map_or(end * 2, |max| max.min(end * 2));
+    if len <= end {
+        return None;
+    }
+    if out.len() < len {
+        out.resize(len, 0);
+    }
+    Some(len)
+}
+
+/// Brotli-encodes `bytes` into `out`, writing at most `max` bytes, and
+/// returns the encoded length.
+fn brotli(bytes: &[u8], out: &mut Vec<u8>, max: Option<usize>) -> Option<usize> {
+    use brotli::enc::encode::{
+        BrotliEncoderDestroyInstance, BrotliEncoderOperation, BrotliEncoderParameter,
+        BrotliEncoderStateStruct,
+    };
+    use brotli::enc::interface;
+
+    let mut state = BrotliEncoderStateStruct::new(brotli::enc::StandardAlloc::default());
+    state.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, BROTLI_QUALITY);
+    state.set_parameter(
+        BrotliEncoderParameter::BROTLI_PARAM_LGWIN,
+        brotli_window(bytes.len()),
+    );
+    state.set_parameter(
+        BrotliEncoderParameter::BROTLI_PARAM_SIZE_HINT,
+        u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+    );
+    let mut nop =
+        |_: &mut interface::PredictionModeContextMap<interface::InputReferenceMut<'_>>,
+         _: &mut [interface::StaticCommand],
+         _: interface::InputPair<'_>,
+         _: &mut brotli::enc::StandardAlloc| {};
+    let mut end = output_end(out, bytes.len(), max);
+    let mut available_in = bytes.len();
+    let mut in_offset = 0;
+    let mut out_offset = 0;
+    let result = loop {
+        let mut available_out = end - out_offset;
+        let progress = (in_offset, out_offset);
+        if !state.compress_stream(
+            BrotliEncoderOperation::BROTLI_OPERATION_FINISH,
+            &mut available_in,
+            bytes,
+            &mut in_offset,
+            &mut available_out,
+            &mut out[..end],
+            &mut out_offset,
+            &mut None,
+            &mut nop,
+        ) {
+            break None;
         }
-        Encoding::Gzip => {
-            let mut encoder =
-                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(GZIP_LEVEL));
-            encoder.write_all(bytes).ok()?;
-            encoder.finish().ok()
+        if state.is_finished() {
+            break Some(out_offset);
+        }
+        if available_out == 0 {
+            match grow(out, end, max) {
+                Some(len) => end = len,
+                None => break None,
+            }
+        } else if (in_offset, out_offset) == progress {
+            // No progress with room to spare: the stream is stuck.
+            break None;
+        }
+    };
+    BrotliEncoderDestroyInstance(&mut state);
+    result
+}
+
+/// The smallest Brotli window that holds `len` bytes, up to the default.
+///
+/// A window larger than the body only costs memory: Brotli sizes its ring
+/// buffer from it.
+fn brotli_window(len: usize) -> u32 {
+    let mut window = 10;
+    while window < BROTLI_WINDOW && (1_usize << window) - 16 < len {
+        window += 1;
+    }
+    window
+}
+
+/// Gzip-encodes `bytes` into `out` with `stream`, writing at most `max`
+/// bytes, and returns the encoded length.
+fn gzip(
+    bytes: &[u8],
+    out: &mut Vec<u8>,
+    stream: &mut flate2::Compress,
+    max: Option<usize>,
+) -> Option<usize> {
+    stream.reset();
+    let mut end = output_end(out, bytes.len(), max);
+    let mut written = 0;
+    loop {
+        let consumed = usize::try_from(stream.total_in()).ok()?;
+        let before = (stream.total_in(), stream.total_out());
+        let status = stream
+            .compress(
+                &bytes[consumed..],
+                &mut out[written..end],
+                flate2::FlushCompress::Finish,
+            )
+            .ok()?;
+        written += usize::try_from(stream.total_out() - before.1).ok()?;
+        if status == flate2::Status::StreamEnd {
+            return Some(written);
+        }
+        if written == end {
+            end = grow(out, end, max)?;
+        } else if (stream.total_in(), stream.total_out()) == before {
+            // No progress with room to spare: the stream is stuck.
+            return None;
         }
     }
 }
-
 fn weaken_etag(headers: &mut HeaderMap) {
     let Some(value) = headers.get(header::ETAG) else {
         return;
@@ -651,7 +877,8 @@ fn weaken_etag(headers: &mut HeaderMap) {
     let mut weak = Vec::with_capacity(bytes.len() + 2);
     weak.extend_from_slice(b"W/");
     weak.extend_from_slice(bytes);
-    if let Ok(value) = HeaderValue::from_bytes(&weak) {
+    // An exactly sized `Vec` becomes `Bytes` without copying.
+    if let Ok(value) = HeaderValue::from_maybe_shared(bytes::Bytes::from(weak)) {
         headers.insert(header::ETAG, value);
     }
 }
