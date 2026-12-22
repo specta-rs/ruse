@@ -14,14 +14,17 @@
 //! ```
 //!
 //! Streamed bodies, already encoded responses, incompressible media types and
-//! responses smaller than [`Compression::min_size`] pass through unchanged.
-//! Compressed responses get `Content-Encoding`, an updated
-//! `Content-Length`, `Vary: Accept-Encoding` and a weak `ETag`; integrity
-//! headers describing the uncompressed bytes are removed. The layer respects
+//! responses smaller than [`Compression::min_size`] are sent without
+//! encoding. Compressible responses get `Vary: Accept-Encoding`, and when an
+//! encoding is negotiated they also get a weak `ETag` with integrity headers
+//! describing the uncompressed bytes removed, so a `200` and a later `304`
+//! carry the same validators. Compressed responses additionally get
+//! `Content-Encoding` and an updated `Content-Length`. The layer respects
 //! `Cache-Control: no-transform`, `Range` requests and `Content-Range`
-//! responses. `304 Not Modified` responses get the same `Vary` and weak
-//! `ETag` a `200` for the same request would carry, based on the response's
-//! `Content-Type` and the negotiated encoding. A `304` without a
+//! responses, and returns `406 Not Acceptable` when `identity` is excluded
+//! and the response is left unencoded. `304 Not Modified` responses derive
+//! `Vary`, the weak `ETag` and integrity-header removal from their
+//! `Content-Type` and the negotiated encoding; a `304` without a
 //! `Content-Type` is treated as compressible.
 //!
 //! Encoding runs synchronously in the response future, so a large buffered
@@ -55,10 +58,11 @@ const GZIP_LEVEL: u32 = 6;
 /// `compression` crate feature.
 ///
 /// Brotli is preferred when the client accepts both. A response is only
-/// compressed when it is a single buffered body, has a compressible
+/// encoded when it is a single buffered body, has a compressible
 /// `Content-Type`, is at least [`min_size`](Self::min_size) bytes and does
 /// not already have a `Content-Encoding` or `Content-Range`. Compression
-/// failures leave the response unchanged.
+/// failures leave the body unencoded, though the layer's response headers still
+/// advertise the negotiated encoding.
 ///
 /// # Examples
 ///
@@ -117,12 +121,21 @@ impl ServerLayer for Compression {
         Box::pin(async move {
             let response = next.await;
             if skip {
+                if unacceptable(negotiation, &response) {
+                    return not_acceptable();
+                }
+                let mut response = response;
+                if response_can_have_body(response.status()) && should_add_vary(response.headers())
+                {
+                    append_vary(response.headers_mut());
+                }
                 return response;
             }
-            if negotiation.not_acceptable() && response_can_have_body(response.status()) {
+            let response = compress_response(response, negotiation.encoding, min_size);
+            if unacceptable(negotiation, &response) {
                 return not_acceptable();
             }
-            compress_response(response, negotiation.encoding, min_size)
+            response
         })
     }
 }
@@ -150,12 +163,19 @@ fn compress_response(
     if response.status() == StatusCode::NOT_MODIFIED {
         return handle_not_modified(response, encoding);
     }
+    if response.status() == StatusCode::PARTIAL_CONTENT {
+        if should_add_vary(response.headers()) {
+            append_vary(response.headers_mut());
+        }
+        return response;
+    }
     if !compressible_response(&response) {
         return response;
     }
     append_vary(response.headers_mut());
     if encoding.is_some() {
         weaken_etag(response.headers_mut());
+        remove_integrity_headers(response.headers_mut());
     }
     let (mut parts, body) = response.into_parts();
     let bytes = match body.try_into_full() {
@@ -181,9 +201,6 @@ fn compress_response(
     parts.headers.remove(header::CONTENT_LENGTH);
     if let Ok(length) = HeaderValue::from_str(&compressed.len().to_string()) {
         parts.headers.insert(header::CONTENT_LENGTH, length);
-    }
-    for name in ["content-md5", "digest", "content-digest", "repr-digest"] {
-        parts.headers.remove(HeaderName::from_static(name));
     }
     HttpResponse::from_parts(parts, Body::from(compressed))
 }
@@ -213,8 +230,31 @@ fn handle_not_modified(
     append_vary(headers);
     if encoding.is_some() {
         weaken_etag(headers);
+        remove_integrity_headers(headers);
     }
     response
+}
+
+fn unacceptable(negotiation: Negotiation, response: &HttpResponse<Body>) -> bool {
+    response_can_have_body(response.status())
+        && (negotiation.not_acceptable()
+            || (!negotiation.identity_acceptable
+                && !response.headers().contains_key(header::CONTENT_ENCODING)))
+}
+
+fn should_add_vary(headers: &HeaderMap) -> bool {
+    !headers.contains_key(header::CONTENT_ENCODING)
+        && !has_cache_directive(headers, "no-transform")
+        && headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(is_compressible)
+}
+
+fn remove_integrity_headers(headers: &mut HeaderMap) {
+    for name in ["content-md5", "digest", "content-digest", "repr-digest"] {
+        headers.remove(HeaderName::from_static(name));
+    }
 }
 
 fn response_can_have_body(status: StatusCode) -> bool {
