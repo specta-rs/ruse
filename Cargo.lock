@@ -1595,7 +1595,7 @@ name = "ruse-restart"
 version = "0.2.10"
 dependencies = [
  "futures-util",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "ruse",
  "ruse-hyper",
  "rustix",
