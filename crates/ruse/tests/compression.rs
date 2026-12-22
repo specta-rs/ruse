@@ -6,7 +6,7 @@ use std::io::Read;
 use flate2::read::GzDecoder;
 use futures_util::stream;
 use http::{Request as HttpRequest, Response as HttpResponse, header};
-use ruse::{Body, Compression, Endpoint, Errors, Input, Responses, Router};
+use ruse::{Body, Compression, Endpoint, Errors, Input, Responses, Router, StatusCode};
 
 fn router(min_size: usize) -> Router {
     let large_json = format!(r#"{{"data":"{}"}}"#, "hello world ".repeat(200));
@@ -93,6 +93,51 @@ fn router(min_size: usize) -> Router {
             }
         }))
         .with(
+            Endpoint::<Input>::get("not-modified", "/not-modified").handle(|_| async {
+                Ok::<_, Errors<()>>(Responses::raw(
+                    HttpResponse::builder()
+                        .status(StatusCode::NOT_MODIFIED)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::ETAG, r#""abc""#)
+                        .body(Body::empty())
+                        .unwrap(),
+                ))
+            }),
+        )
+        .with(Endpoint::<Input>::get("partial", "/partial").handle({
+            let large_text = large_text.clone();
+            move |_| {
+                let large_text = large_text.clone();
+                async move {
+                    Ok::<_, Errors<()>>(Responses::raw(
+                        HttpResponse::builder()
+                            .status(StatusCode::PARTIAL_CONTENT)
+                            .header(header::CONTENT_TYPE, "text/plain")
+                            .header(header::CONTENT_RANGE, "bytes 0-10/100")
+                            .header(header::ETAG, r#""abc""#)
+                            .body(Body::from(large_text))
+                            .unwrap(),
+                    ))
+                }
+            }
+        }))
+        .with(Endpoint::<Input>::get("vary", "/vary").handle({
+            let large_text = large_text.clone();
+            move |_| {
+                let large_text = large_text.clone();
+                async move {
+                    Ok::<_, Errors<()>>(Responses::raw(
+                        HttpResponse::builder()
+                            .header(header::CONTENT_TYPE, "text/plain")
+                            .header(header::VARY, "Accept-Language")
+                            .header(header::ETAG, r#"W/"abc""#)
+                            .body(Body::from(large_text))
+                            .unwrap(),
+                    ))
+                }
+            }
+        }))
+        .with(
             Endpoint::<Input>::get("no-transform", "/no-transform").handle({
                 let large_json = large_json.clone();
                 move |_| {
@@ -110,6 +155,19 @@ fn router(min_size: usize) -> Router {
             }),
         )
         .layer(Compression::new().min_size(min_size))
+}
+
+async fn send_headers(
+    router: &Router,
+    path: &str,
+    method: http::Method,
+    headers: &[(header::HeaderName, &str)],
+) -> HttpResponse<Body> {
+    let mut builder = HttpRequest::builder().method(method).uri(path);
+    for (name, value) in headers {
+        builder = builder.header(name, *value);
+    }
+    router.handle(builder.body(Body::empty()).unwrap()).await
 }
 
 async fn send(
@@ -225,5 +283,119 @@ async fn skips_small_streamed_incompressible_encoded_and_range_responses() {
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
 
     let response = send(&router, "/json", Some("br"), true).await;
+    assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+}
+
+#[tokio::test]
+async fn not_modified_keeps_vary_and_weak_etag_consistent() {
+    let router = router(0);
+    let response = send_headers(
+        &router,
+        "/not-modified",
+        http::Method::GET,
+        &[
+            (header::ACCEPT_ENCODING, "br"),
+            (header::IF_NONE_MATCH, r#"W/"abc""#),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(response.headers()[header::ETAG], r#"W/"abc""#);
+    assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+
+    let response = send_headers(
+        &router,
+        "/not-modified",
+        http::Method::GET,
+        &[
+            (header::ACCEPT_ENCODING, "br"),
+            (header::IF_NONE_MATCH, r#""abc""#),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(response.headers()[header::ETAG], r#""abc""#);
+    assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+}
+
+#[tokio::test]
+async fn head_reports_the_compressed_headers_without_a_body() {
+    let router = router(0);
+    let response = send_headers(
+        &router,
+        "/json",
+        http::Method::HEAD,
+        &[(header::ACCEPT_ENCODING, "br")],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
+    let length = response.headers()[header::CONTENT_LENGTH]
+        .to_str()
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    assert!(length > 0);
+    assert!(bytes(response).await.is_empty());
+}
+
+#[tokio::test]
+async fn skips_no_transform_requests_partial_responses_and_merges_vary() {
+    let router = router(0);
+    let response = send_headers(
+        &router,
+        "/json",
+        http::Method::GET,
+        &[
+            (header::ACCEPT_ENCODING, "br"),
+            (header::CACHE_CONTROL, "no-transform"),
+        ],
+    )
+    .await;
+    assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+    assert_eq!(response.headers()[header::ETAG], r#""abc""#);
+
+    let response = send(&router, "/partial", Some("br"), false).await;
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+
+    let response = send(&router, "/vary", Some("br"), false).await;
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
+    let vary: Vec<&str> = response
+        .headers()
+        .get_all(header::VARY)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert!(vary.iter().any(|value| value.contains("Accept-Language")));
+    assert!(vary.iter().any(|value| value.contains("Accept-Encoding")));
+    assert_eq!(response.headers()[header::ETAG], r#"W/"abc""#);
+}
+
+#[tokio::test]
+async fn negotiates_quality_identity_and_min_size_boundaries() {
+    let any_size = router(0);
+    let response = send(
+        &any_size,
+        "/json",
+        Some("br;q=0.5, gzip;q=0.9, identity;q=0.1"),
+        false,
+    )
+    .await;
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+
+    let response = send(&any_size, "/json", Some("identity;q=1, gzip;q=0.5"), false).await;
+    assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+
+    let response = send(&any_size, "/json", Some("*"), false).await;
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
+
+    let body_length = "hello world ".repeat(200).len();
+    let boundary = router(body_length);
+    let response = send(&boundary, "/text", Some("br"), false).await;
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
+
+    let just_over = router(body_length + 1);
+    let response = send(&just_over, "/text", Some("br"), false).await;
     assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
 }

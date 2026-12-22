@@ -550,7 +550,7 @@ impl StaticAssets {
     ///    `/name` to the file `name`, else `name/index.html`.
     /// 3. A `GET` or `HEAD` for a resolved file gets `200` with
     ///    `Content-Type`, `Cache-Control` and `ETag` (and no body for
-    ///    `HEAD`), or an empty `304 Not Modified` with `ETag` and
+    ///    `HEAD`), or an empty `304 Not Modified` with `ETag`, `Content-Type` and
     ///    `Cache-Control` when `If-None-Match` matches (see
     ///    [`EntityHeaders::matches_headers`](crate::EntityHeaders::matches_headers)).
     /// 4. Otherwise, unless the path is under an
@@ -695,7 +695,7 @@ impl StaticAssets {
                 cache_control,
             } => {
                 if etag_matches_headers(request.headers(), &etag) {
-                    return not_modified(etag, cache_control);
+                    return not_modified(content_type, etag, cache_control);
                 }
                 let body = if head {
                     Body::empty()
@@ -816,7 +816,7 @@ fn respond_disk(
     };
 
     if etag_matches_headers(request.headers(), &etag) {
-        return Ok(not_modified(etag, cache_control));
+        return Ok(not_modified(content_type, etag, cache_control));
     }
 
     let body = if head || len == 0 {
@@ -863,10 +863,15 @@ fn ok(
     response
 }
 
-fn not_modified(etag: HeaderValue, cache_control: HeaderValue) -> HttpResponse<Body> {
+fn not_modified(
+    content_type: HeaderValue,
+    etag: HeaderValue,
+    cache_control: HeaderValue,
+) -> HttpResponse<Body> {
     let mut response = empty(StatusCode::NOT_MODIFIED);
     let headers = response.headers_mut();
-    *headers = HeaderMap::with_capacity(2);
+    *headers = HeaderMap::with_capacity(3);
+    headers.insert(CONTENT_TYPE, content_type);
     headers.insert(ETAG, etag);
     headers.insert(CACHE_CONTROL, cache_control);
     response
