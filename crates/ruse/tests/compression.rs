@@ -65,6 +65,7 @@ fn router(min_size: usize) -> Router {
                 Ok::<_, Errors<()>>(Responses::raw(
                     HttpResponse::builder()
                         .header(header::CONTENT_TYPE, "text/plain")
+                        .header(header::ETAG, r#""abc""#)
                         .body(Body::from_stream(chunks))
                         .unwrap(),
                 ))
@@ -105,6 +106,20 @@ fn router(min_size: usize) -> Router {
                         .unwrap(),
                 ))
             }),
+        )
+        .with(
+            Endpoint::<Input>::get("not-modified-no-type", "/not-modified-no-type").handle(
+                |_| async {
+                    Ok::<_, Errors<()>>(Responses::raw(
+                        HttpResponse::builder()
+                            .status(StatusCode::NOT_MODIFIED)
+                            .header(header::ETAG, r#""abc""#)
+                            .header("digest", "sha-256=abc")
+                            .body(Body::empty())
+                            .unwrap(),
+                    ))
+                },
+            ),
         )
         .with(Endpoint::<Input>::get("partial", "/partial").handle({
             let large_text = large_text.clone();
@@ -322,6 +337,23 @@ async fn skips_small_streamed_incompressible_encoded_and_range_responses() {
 }
 
 #[tokio::test]
+async fn leaves_validators_alone_when_response_is_not_encoded() {
+    let tiny = router(usize::MAX);
+    let response = send(&tiny, "/json", Some("br"), false).await;
+    assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+    assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+    assert_eq!(response.headers()[header::ETAG], r#""abc""#);
+    for name in ["content-digest", "repr-digest", "digest"] {
+        assert!(response.headers().contains_key(name));
+    }
+
+    let streaming = router(0);
+    let response = send(&streaming, "/stream", Some("br"), false).await;
+    assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+    assert_eq!(response.headers()[header::ETAG], r#""abc""#);
+}
+
+#[tokio::test]
 async fn not_modified_keeps_vary_and_weak_etag_consistent() {
     let router = router(0);
     let response = send_headers(
@@ -379,6 +411,21 @@ async fn not_modified_keeps_vary_and_weak_etag_consistent() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+
+    let response = send_headers(
+        &router,
+        "/not-modified-no-type",
+        http::Method::GET,
+        &[
+            (header::ACCEPT_ENCODING, "br"),
+            (header::IF_NONE_MATCH, r#""abc""#),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(response.headers()[header::ETAG], r#""abc""#);
+    assert_eq!(response.headers()["digest"], "sha-256=abc");
     assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
 }
 

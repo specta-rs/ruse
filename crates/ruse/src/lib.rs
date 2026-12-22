@@ -319,7 +319,7 @@
 //!
 //! - `multipart` (default): [`Multipart`], [`MultipartStream`] and [`File`].
 //! - `xml`: `Xml<T>` bodies (`application/xml`).
-//! - `compression`: [`Compression`], a [`ServerLayer`] that negotiates
+//! - `compression`: `Compression`, a [`ServerLayer`] that negotiates
 //!   Brotli or gzip response encoding.
 //!
 //! # Examples

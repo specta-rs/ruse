@@ -488,7 +488,7 @@ impl StaticAssets {
     /// ```
     pub fn into_router(self) -> Router {
         Router::new().fallback(move |request| {
-            let response = self.serve(&request);
+            let response = self.serve_routed(&request);
             async move { response }
         })
     }
@@ -526,16 +526,16 @@ impl StaticAssets {
     /// ```
     pub fn attach(self, router: Router) -> Router {
         router.fallback(move |request| {
-            let response = self.serve(&request);
+            let response = self.serve_routed(&request);
             async move { response }
         })
     }
 
     /// Handles one request against the static site.
     ///
-    /// [`attach`](Self::attach) and [`into_router`](Self::into_router) call
-    /// this from the router fallback; call it directly to serve the site from
-    /// a custom fallback or another server. Only the method, path and
+    /// [`attach`](Self::attach) and [`into_router`](Self::into_router) serve
+    /// the same site from the router fallback; call this directly to serve the
+    /// site from a custom fallback or another server. Only the method, path and
     /// `If-None-Match` headers are read; the query string and body are
     /// ignored.
     ///
@@ -590,6 +590,24 @@ impl StaticAssets {
     /// assert_eq!(post.headers()["allow"], "GET, HEAD");
     /// ```
     pub fn serve(&self, request: &HttpRequest<Body>) -> HttpResponse<Body> {
+        self.serve_inner(request, true)
+    }
+
+    /// Serves a router fallback request.
+    ///
+    /// `HEAD` gets the same body as `GET` so layers such as response
+    /// compression see the representation; the router discards the body after
+    /// wrapping the response.
+    fn serve_routed(&self, request: &HttpRequest<Body>) -> HttpResponse<Body> {
+        self.serve_inner(request, false)
+    }
+
+    fn serve_inner(
+        &self,
+        request: &HttpRequest<Body>,
+        strip_head_body: bool,
+    ) -> HttpResponse<Body> {
+        let head = request.method() == http::Method::HEAD && strip_head_body;
         let Some((relative, trailing_slash)) = decode_path(request.uri().path()) else {
             return empty(StatusCode::FORBIDDEN);
         };
@@ -621,14 +639,14 @@ impl StaticAssets {
         }
 
         if let Some((relative, resource)) = resolved {
-            return self.respond(request, &relative, resource);
+            return self.respond(request, &relative, resource, head);
         }
 
         if let Some(index) = self.spa_index
             && !excluded
         {
             match self.read(index) {
-                Ok(Some(resource)) => return self.respond(request, index, resource),
+                Ok(Some(resource)) => return self.respond(request, index, resource, head),
                 Ok(None) => {}
                 Err(_) => return empty(StatusCode::INTERNAL_SERVER_ERROR),
             }
@@ -685,8 +703,8 @@ impl StaticAssets {
         request: &HttpRequest<Body>,
         relative: &str,
         resource: Resource,
+        head: bool,
     ) -> HttpResponse<Body> {
-        let head = request.method() == http::Method::HEAD;
         match resource {
             Resource::Embedded {
                 bytes,

@@ -193,6 +193,46 @@ async fn serves_head_without_a_body() {
 }
 
 #[tokio::test]
+async fn head_reaches_layers_with_the_representation_body() {
+    use std::sync::{Arc, Mutex};
+
+    use ruse::{ErasedEndpoint, ServerFuture, ServerLayer, ServerRequest};
+
+    #[derive(Clone)]
+    struct Capture(Arc<Mutex<Option<Vec<u8>>>>);
+
+    impl ServerLayer for Capture {
+        fn wrap(
+            &self,
+            _endpoint: Option<&ErasedEndpoint>,
+            _request: &ServerRequest,
+            next: ServerFuture,
+        ) -> ServerFuture {
+            let slot = Arc::clone(&self.0);
+            Box::pin(async move {
+                let response = next.await;
+                let (parts, response_body) = response.into_parts();
+                let bytes = response_body.collect().await.unwrap();
+                slot.lock().unwrap().replace(bytes.to_vec());
+                Response::from_parts(parts, Body::from(bytes))
+            })
+        }
+    }
+
+    let site = TempSite::new(&[("index.html", "<html>root</html>")]);
+    let capture = Capture(Arc::new(Mutex::new(None)));
+    let router = site.assets().attach(Router::new()).layer(capture.clone());
+
+    let response = router.handle(request(Method::HEAD, "/", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await.len(), 0);
+    assert_eq!(
+        capture.0.lock().unwrap().as_deref(),
+        Some(b"<html>root</html>".as_slice())
+    );
+}
+
+#[tokio::test]
 async fn does_not_swallow_protocol_404s() {
     let site = TempSite::new(&[
         ("index.html", "<html>root</html>"),
