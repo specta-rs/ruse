@@ -448,6 +448,8 @@ pub use http::StatusCode;
 pub use input::{
     Alternative, DeclaredPayload, Input, InputMeta, InputType, NoPayload, PayloadPart, Raw,
 };
+#[doc(hidden)]
+pub use layer::ResponseLayersPresent;
 pub use layer::{ServerFuture, ServerLayer, ServerRequest};
 pub use meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, ResponseMeta, Schema};
 pub use method::Method;

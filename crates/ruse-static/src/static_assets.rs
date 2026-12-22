@@ -599,7 +599,11 @@ impl StaticAssets {
     /// compression see the representation; the router discards the body after
     /// wrapping the response.
     fn serve_routed(&self, request: &HttpRequest<Body>) -> HttpResponse<Body> {
-        self.serve_inner(request, false)
+        let layered = request
+            .extensions()
+            .get::<ruse::ResponseLayersPresent>()
+            .is_some();
+        self.serve_inner(request, !layered)
     }
 
     fn serve_inner(

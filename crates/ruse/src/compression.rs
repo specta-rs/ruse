@@ -23,10 +23,12 @@
 //! `Cache-Control: no-transform`, `Range` requests and `Content-Range`
 //! responses, and returns `406 Not Acceptable` when `identity` is excluded
 //! and the response is left unencoded. `304 Not Modified` responses derive
-//! `Vary` from their `Content-Type` and the negotiated encoding; when the
-//! `Content-Type` is compressible they also get a weak `ETag` and have
-//! integrity headers removed. A `304` without a `Content-Type` gets `Vary`
-//! but keeps its validators.
+//! `Vary` from their `Content-Type` and the negotiated encoding. A `304`
+//! whose `Content-Type` is compressible and that is revalidated with a weak
+//! `If-None-Match` tag matching its `ETag` also gets a weak `ETag` and has
+//! integrity headers removed, matching the compressed `200` it revalidates.
+//! Responses revalidated with a strong tag, and `304`s without a
+//! `Content-Type`, get `Vary` but keep their validators.
 //!
 //! Encoding runs synchronously in the response future, so a large buffered
 //! response occupies the executor thread while it is compressed. Use
@@ -121,6 +123,12 @@ impl ServerLayer for Compression {
         let negotiation = negotiated_encoding(request.headers());
         let skip = request.headers().contains_key(header::RANGE)
             || has_cache_directive(request.headers(), "no-transform");
+        let if_none_match: Vec<HeaderValue> = request
+            .headers()
+            .get_all(header::IF_NONE_MATCH)
+            .iter()
+            .cloned()
+            .collect();
         let min_size = self.min_size;
         Box::pin(async move {
             let response = next.await;
@@ -141,7 +149,8 @@ impl ServerLayer for Compression {
                 }
                 return response;
             }
-            let response = compress_response(response, negotiation.encoding, min_size);
+            let response =
+                compress_response(response, negotiation.encoding, min_size, &if_none_match);
             if unacceptable(&negotiation, &response) {
                 return not_acceptable();
             }
@@ -169,9 +178,10 @@ fn compress_response(
     mut response: HttpResponse<Body>,
     encoding: Option<Encoding>,
     min_size: usize,
+    if_none_match: &[HeaderValue],
 ) -> HttpResponse<Body> {
     if response.status() == StatusCode::NOT_MODIFIED {
-        return handle_not_modified(response, encoding);
+        return handle_not_modified(response, encoding, if_none_match);
     }
     if response.status() == StatusCode::PARTIAL_CONTENT {
         if should_add_vary(response.headers()) {
@@ -216,6 +226,7 @@ fn compress_response(
 fn handle_not_modified(
     response: HttpResponse<Body>,
     encoding: Option<Encoding>,
+    if_none_match: &[HeaderValue],
 ) -> HttpResponse<Body> {
     let mut response = response;
     let headers = response.headers_mut();
@@ -223,7 +234,10 @@ fn handle_not_modified(
         return response;
     }
     append_vary(headers);
-    if encoding.is_some() && not_modified_has_compressible_content_type(headers) {
+    if encoding.is_some()
+        && not_modified_has_compressible_content_type(headers)
+        && weak_etag_matches(headers.get(header::ETAG), if_none_match)
+    {
         weaken_etag(headers);
         remove_integrity_headers(headers);
     }
@@ -490,6 +504,54 @@ fn encode(bytes: &[u8], encoding: Encoding) -> Option<Vec<u8>> {
             encoder.finish().ok()
         }
     }
+}
+
+fn weak_etag_matches(response_etag: Option<&HeaderValue>, if_none_match: &[HeaderValue]) -> bool {
+    let Some(response_etag) = response_etag.and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    let opaque = response_etag.strip_prefix("W/").unwrap_or(response_etag);
+    if_none_match.iter().any(|value| {
+        value
+            .to_str()
+            .is_ok_and(|value| weak_etag_list_matches(value, opaque))
+    })
+}
+
+fn weak_etag_list_matches(value: &str, opaque: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        while index < bytes.len() && matches!(bytes[index], b' ' | b'\t' | b',') {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let weak = bytes[index..].starts_with(b"W/");
+        if weak {
+            index += 2;
+        }
+        if index >= bytes.len() || bytes[index] != b'"' {
+            while index < bytes.len() && bytes[index] != b',' {
+                index += 1;
+            }
+            continue;
+        }
+        let start = index;
+        index += 1;
+        while index < bytes.len() && bytes[index] != b'"' {
+            index += 1;
+        }
+        if index < bytes.len() {
+            index += 1;
+        }
+        let tag = &value[start..index];
+        if weak && tag == opaque {
+            return true;
+        }
+    }
+    false
 }
 
 fn weaken_etag(headers: &mut HeaderMap) {

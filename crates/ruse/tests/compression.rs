@@ -382,9 +382,9 @@ async fn not_modified_keeps_vary_and_weak_etag_consistent() {
         )
         .await;
         assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
-        assert_eq!(response.headers()[header::ETAG], r#"W/"abc""#);
+        assert_eq!(response.headers()[header::ETAG], r#""abc""#);
         assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
-        assert!(!response.headers().contains_key("digest"));
+        assert_eq!(response.headers()["digest"], "sha-256=abc");
     }
 
     let response = send_headers(
@@ -419,7 +419,7 @@ async fn not_modified_keeps_vary_and_weak_etag_consistent() {
         http::Method::GET,
         &[
             (header::ACCEPT_ENCODING, "br"),
-            (header::IF_NONE_MATCH, r#""abc""#),
+            (header::IF_NONE_MATCH, r#"W/"abc""#),
         ],
     )
     .await;

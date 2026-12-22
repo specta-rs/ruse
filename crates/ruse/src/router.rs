@@ -21,7 +21,7 @@ use crate::{
         BoxFuture, EndpointScope, ErasedEndpoint, Incoming, ParamRanges, PathParams,
         status_response,
     },
-    layer::{self, ServerFuture, ServerLayer, ServerRequest},
+    layer::{self, ResponseLayersPresent, ServerFuture, ServerLayer, ServerRequest},
     method::Method,
     middleware::{Complete, GroupDef},
     prefix,
@@ -885,6 +885,7 @@ impl Router {
                     if !prefix.is_empty() {
                         parts.uri = relative_uri(&parts.uri, &prefix);
                     }
+                    parts.extensions.insert(ResponseLayersPresent);
                     handler
                         .call(HttpRequest::from_parts(parts, Body::new(body)))
                         .await

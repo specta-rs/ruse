@@ -234,6 +234,14 @@ pub trait ServerLayer: Send + Sync + 'static {
     ) -> ServerFuture;
 }
 
+/// Internal marker inserted on fallback requests when response layers run.
+///
+/// Layers such as response compression need the full representation body on a
+/// `HEAD` request; routers without layers can let handlers skip building it.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct ResponseLayersPresent;
+
 /// Wraps `next` in every layer, oldest first so the newest is outermost.
 pub(crate) fn wrap(
     layers: &[Arc<dyn ServerLayer>],
