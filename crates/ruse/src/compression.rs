@@ -16,9 +16,16 @@
 //! Streamed bodies, already encoded responses, incompressible media types and
 //! responses smaller than [`Compression::min_size`] pass through unchanged.
 //! Compressed responses get `Content-Encoding`, an updated
-//! `Content-Length`, `Vary: Accept-Encoding` and a weak `ETag`. The layer
-//! respects `Cache-Control: no-transform`, `Range` requests and
-//! `Content-Range` responses.
+//! `Content-Length`, `Vary: Accept-Encoding` and a weak `ETag`; integrity
+//! headers describing the uncompressed bytes are removed. The layer respects
+//! `Cache-Control: no-transform`, `Range` requests and `Content-Range`
+//! responses.
+//!
+//! Encoding runs synchronously in the response future, so a large buffered
+//! response occupies the executor thread while it is compressed. Use
+//! [`Compression::min_size`] to avoid paying that cost for small bodies, and
+//! prefer streamed bodies for very large responses, which pass through
+//! uncompressed.
 
 use std::io::Write;
 
@@ -160,7 +167,9 @@ fn compress_response(
     if let Ok(length) = HeaderValue::from_str(&compressed.len().to_string()) {
         parts.headers.insert(header::CONTENT_LENGTH, length);
     }
-    parts.headers.remove(HeaderName::from_static("content-md5"));
+    for name in ["content-md5", "digest", "content-digest", "repr-digest"] {
+        parts.headers.remove(HeaderName::from_static(name));
+    }
     weaken_etag(&mut parts.headers);
     HttpResponse::from_parts(parts, Body::from(compressed))
 }

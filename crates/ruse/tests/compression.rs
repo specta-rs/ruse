@@ -21,6 +21,9 @@ fn router(min_size: usize) -> Router {
                         HttpResponse::builder()
                             .header(header::CONTENT_TYPE, "application/json")
                             .header(header::ETAG, r#""abc""#)
+                            .header("content-digest", "sha-256=:abc:")
+                            .header("repr-digest", "sha-256=:abc:")
+                            .header("digest", "sha-256=abc")
                             .body(Body::from(large_json))
                             .unwrap(),
                     ))
@@ -135,6 +138,9 @@ async fn prefers_brotli_and_weakens_the_etag() {
     let response = send(&router, "/json", Some("gzip, br"), false).await;
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
     assert_eq!(response.headers()[header::ETAG], r#"W/"abc""#);
+    for name in ["content-digest", "repr-digest", "digest"] {
+        assert!(!response.headers().contains_key(name));
+    }
     assert!(
         response.headers()[header::VARY]
             .to_str()
@@ -177,6 +183,9 @@ async fn leaves_identity_and_disallowed_encodings_alone() {
         let response = send(&router, "/json", accept, false).await;
         assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
         assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+        for name in ["content-digest", "repr-digest", "digest"] {
+            assert!(response.headers().contains_key(name));
+        }
         assert!(
             String::from_utf8(bytes(response).await)
                 .unwrap()
