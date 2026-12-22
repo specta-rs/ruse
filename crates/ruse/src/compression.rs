@@ -124,7 +124,7 @@ impl ServerLayer for Compression {
         Box::pin(async move {
             let response = next.await;
             if skip {
-                if unacceptable(negotiation, &response) {
+                if unacceptable(&negotiation, &response) {
                     return not_acceptable();
                 }
                 let mut response = response;
@@ -141,7 +141,7 @@ impl ServerLayer for Compression {
                 return response;
             }
             let response = compress_response(response, negotiation.encoding, min_size);
-            if unacceptable(negotiation, &response) {
+            if unacceptable(&negotiation, &response) {
                 return not_acceptable();
             }
             response
@@ -247,7 +247,7 @@ fn not_modified_is_compressible(headers: &HeaderMap) -> bool {
         .is_none_or(is_compressible)
 }
 
-fn unacceptable(negotiation: Negotiation, response: &HttpResponse<Body>) -> bool {
+fn unacceptable(negotiation: &Negotiation, response: &HttpResponse<Body>) -> bool {
     response_can_have_body(response.status())
         && !negotiation.identity_acceptable()
         && !negotiation.accepts_response_encoding(response.headers())
@@ -344,21 +344,22 @@ fn has_cache_directive(headers: &HeaderMap, name: &str) -> bool {
     })
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Negotiation {
     encoding: Option<Encoding>,
     identity: f32,
     brotli: f32,
     gzip: f32,
     wildcard: Option<f32>,
+    other_codings: Vec<(String, f32)>,
 }
 
 impl Negotiation {
-    fn identity_acceptable(self) -> bool {
+    fn identity_acceptable(&self) -> bool {
         self.identity > 0.0
     }
 
-    fn accepts_coding(self, coding: &str) -> bool {
+    fn accepts_coding(&self, coding: &str) -> bool {
         let coding = coding.trim();
         if coding.eq_ignore_ascii_case("identity") {
             self.identity > 0.0
@@ -366,19 +367,35 @@ impl Negotiation {
             self.brotli > 0.0
         } else if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
             self.gzip > 0.0
+        } else if let Some((_, quality)) = self
+            .other_codings
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(coding))
+        {
+            *quality > 0.0
         } else {
             self.wildcard.is_some_and(|quality| quality > 0.0)
         }
     }
 
-    fn accepts_response_encoding(self, headers: &HeaderMap) -> bool {
-        let Some(value) = headers.get(header::CONTENT_ENCODING) else {
-            return self.identity > 0.0;
-        };
-        let Ok(value) = value.to_str() else {
-            return false;
-        };
-        value.split(',').all(|coding| self.accepts_coding(coding))
+    fn accepts_response_encoding(&self, headers: &HeaderMap) -> bool {
+        let mut present = false;
+        for value in headers.get_all(header::CONTENT_ENCODING) {
+            let Ok(value) = value.to_str() else {
+                return false;
+            };
+            for coding in value.split(',') {
+                let coding = coding.trim();
+                if coding.is_empty() {
+                    continue;
+                }
+                present = true;
+                if !self.accepts_coding(coding) {
+                    return false;
+                }
+            }
+        }
+        if present { true } else { self.identity > 0.0 }
     }
 }
 
@@ -387,6 +404,7 @@ fn negotiated_encoding(headers: &HeaderMap) -> Negotiation {
     let mut gzip = None;
     let mut identity = None;
     let mut wildcard = None;
+    let mut other_codings: Vec<(String, f32)> = Vec::new();
     for value in headers.get_all(header::ACCEPT_ENCODING) {
         let Ok(value) = value.to_str() else {
             continue;
@@ -417,6 +435,13 @@ fn negotiated_encoding(headers: &HeaderMap) -> Negotiation {
                 identity = Some(quality);
             } else if coding.eq_ignore_ascii_case("*") {
                 wildcard = Some(quality);
+            } else if let Some((_, previous)) = other_codings
+                .iter_mut()
+                .find(|(name, _)| name.eq_ignore_ascii_case(coding))
+            {
+                *previous = quality;
+            } else {
+                other_codings.push((coding.to_owned(), quality));
             }
         }
     }
@@ -435,6 +460,7 @@ fn negotiated_encoding(headers: &HeaderMap) -> Negotiation {
         brotli,
         gzip,
         wildcard,
+        other_codings,
     }
 }
 

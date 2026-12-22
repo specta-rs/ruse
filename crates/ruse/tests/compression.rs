@@ -139,6 +139,38 @@ fn router(min_size: usize) -> Router {
                 }
             }
         }))
+        .with(Endpoint::<Input>::get("deflate", "/deflate").handle({
+            let large_text = large_text.clone();
+            move |_| {
+                let large_text = large_text.clone();
+                async move {
+                    Ok::<_, Errors<()>>(Responses::raw(
+                        HttpResponse::builder()
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .header(header::CONTENT_ENCODING, "deflate")
+                            .body(Body::from(large_text))
+                            .unwrap(),
+                    ))
+                }
+            }
+        }))
+        .with(
+            Endpoint::<Input>::get("multi-encoded", "/multi-encoded").handle(|_| async {
+                let mut response = HttpResponse::builder()
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"ok":true}"#))
+                    .unwrap();
+                response.headers_mut().append(
+                    header::CONTENT_ENCODING,
+                    http::HeaderValue::from_static("gzip"),
+                );
+                response.headers_mut().append(
+                    header::CONTENT_ENCODING,
+                    http::HeaderValue::from_static("br"),
+                );
+                Ok::<_, Errors<()>>(Responses::raw(response))
+            }),
+        )
         .with(
             Endpoint::<Input>::get("no-transform", "/no-transform").handle({
                 let large_json = large_json.clone();
@@ -439,6 +471,43 @@ async fn negotiates_quality_identity_and_min_size_boundaries() {
     let response = send(&any_size, "/encoded", Some("gzip, identity;q=0"), false).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+
+    let response = send(
+        &any_size,
+        "/deflate",
+        Some("gzip, deflate, identity;q=0"),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "deflate");
+
+    let response = send(
+        &any_size,
+        "/deflate",
+        Some("deflate;q=0, *;q=1, identity;q=0"),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+
+    let response = send(
+        &any_size,
+        "/multi-encoded",
+        Some("gzip, identity;q=0"),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+
+    let response = send(
+        &any_size,
+        "/multi-encoded",
+        Some("gzip, br, identity;q=0"),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
 
     let body_length = "hello world ".repeat(200).len();
     let boundary = router(body_length);
