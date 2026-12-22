@@ -8,6 +8,7 @@ use futures_util::stream;
 use http::{Request as HttpRequest, Response as HttpResponse, header};
 use ruse::{Body, Compression, Endpoint, Errors, Input, Responses, Router, StatusCode};
 
+#[allow(clippy::too_many_lines)]
 fn router(min_size: usize) -> Router {
     let large_json = format!(r#"{{"data":"{}"}}"#, "hello world ".repeat(200));
     let large_text = "hello world ".repeat(200);
@@ -264,6 +265,7 @@ async fn skips_small_streamed_incompressible_encoded_and_range_responses() {
     let small = router(1024);
     let response = send(&small, "/small", Some("br"), false).await;
     assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+    assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
 
     let router = router(0);
     let response = send(&router, "/stream", Some("br"), false).await;
@@ -303,14 +305,27 @@ async fn not_modified_keeps_vary_and_weak_etag_consistent() {
     assert_eq!(response.headers()[header::ETAG], r#"W/"abc""#);
     assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
 
+    for value in [r#""abc""#, "*"] {
+        let response = send_headers(
+            &router,
+            "/not-modified",
+            http::Method::GET,
+            &[
+                (header::ACCEPT_ENCODING, "br"),
+                (header::IF_NONE_MATCH, value),
+            ],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(response.headers()[header::ETAG], r#"W/"abc""#);
+        assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+    }
+
     let response = send_headers(
         &router,
         "/not-modified",
         http::Method::GET,
-        &[
-            (header::ACCEPT_ENCODING, "br"),
-            (header::IF_NONE_MATCH, r#""abc""#),
-        ],
+        &[(header::IF_NONE_MATCH, r#""abc""#)],
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
@@ -336,7 +351,7 @@ async fn head_reports_the_compressed_headers_without_a_body() {
         .parse::<usize>()
         .unwrap();
     assert!(length > 0);
-    assert!(bytes(response).await.is_empty());
+    assert_eq!(bytes(response).await.len(), 0);
 }
 
 #[tokio::test]
@@ -389,6 +404,10 @@ async fn negotiates_quality_identity_and_min_size_boundaries() {
 
     let response = send(&any_size, "/json", Some("*"), false).await;
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
+
+    let response = send(&any_size, "/json", Some("identity;q=0"), false).await;
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
 
     let body_length = "hello world ".repeat(200).len();
     let boundary = router(body_length);
