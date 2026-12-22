@@ -238,18 +238,20 @@ pub trait ServerLayer: Send + Sync + 'static {
         next: ServerFuture,
     ) -> ServerFuture;
 
-    /// Whether this layer reads the body of `HEAD` responses with the given
-    /// `Content-Type`.
+    /// Whether this layer reads the body of a `HEAD` response with the given
+    /// `Content-Type` to `request`.
     ///
     /// The router drops the body of every `HEAD` response after the layers
     /// run. Fallback handlers such as `ruse-static` skip building that body
-    /// unless a layer returns `true` here for the response's
+    /// unless a layer returns `true` here for the request and the response's
     /// `Content-Type`, so a layer that derives headers from the body, such
     /// as response compression setting `Content-Encoding` and
-    /// `Content-Length`, should return `true` for the types it handles.
-    /// Defaults to `false`.
-    fn reads_head_body(&self, content_type: &str) -> bool {
-        let _ = content_type;
+    /// `Content-Length`, should return `true` when it would use the body.
+    /// Return `false` when the request means the body can't change the
+    /// response, such as compression with no acceptable encoding, so the
+    /// handler doesn't read it for nothing. Defaults to `false`.
+    fn reads_head_body(&self, request: &ServerRequest, content_type: &str) -> bool {
+        let _ = (request, content_type);
         false
     }
 }
@@ -263,21 +265,21 @@ pub trait ServerLayer: Send + Sync + 'static {
 #[derive(Clone)]
 pub struct HeadBodyRequested {
     layers: Arc<[Arc<dyn ServerLayer>]>,
+    request: Arc<ServerRequest>,
 }
 
 impl HeadBodyRequested {
-    pub(crate) fn new(layers: &[Arc<dyn ServerLayer>]) -> Self {
-        Self {
-            layers: layers.into(),
-        }
+    pub(crate) fn new(layers: Arc<[Arc<dyn ServerLayer>]>, request: Arc<ServerRequest>) -> Self {
+        Self { layers, request }
     }
 
-    /// Whether a layer reads `HEAD` bodies with this `Content-Type`.
+    /// Whether a layer reads this request's `HEAD` body with this
+    /// `Content-Type`.
     #[must_use]
     pub fn wants(&self, content_type: &str) -> bool {
         self.layers
             .iter()
-            .any(|layer| layer.reads_head_body(content_type))
+            .any(|layer| layer.reads_head_body(&self.request, content_type))
     }
 }
 

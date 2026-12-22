@@ -44,9 +44,16 @@
 //! differ from `GET`; when the client refuses `identity`, such a `HEAD`
 //! response becomes `406` unless it sets `Content-Length: 0` for an empty
 //! representation. `Compression` reports that it reads `HEAD` bodies with
-//! a compressible `Content-Type` (see [`ServerLayer::reads_head_body`]), so
-//! `ruse-static` returns those bodies through the router, which discards them
-//! after encoding, and skips reading other files for `HEAD`.
+//! a compressible `Content-Type` when the request negotiated an encoding and
+//! allows transforming the response (see [`ServerLayer::reads_head_body`]),
+//! so `ruse-static` returns those bodies through the router, which discards
+//! them after encoding, and skips reading files for other `HEAD` requests.
+//!
+//! Nothing is cached: every response is encoded again, including the same
+//! static file on every request. `ruse-static` buffers files up to 256 KiB,
+//! so each `GET` of such a file pays the encoding cost, and streams larger
+//! files, which are never compressed. For busy static sites, put a caching
+//! proxy or CDN in front of the server so it stores the encoded responses.
 
 use std::io::Write;
 
@@ -131,8 +138,12 @@ impl Compression {
 }
 
 impl ServerLayer for Compression {
-    fn reads_head_body(&self, content_type: &str) -> bool {
+    fn reads_head_body(&self, request: &ServerRequest, content_type: &str) -> bool {
+        // The body only changes the response when it may be encoded. Without
+        // an encoding, a `406` is decided from `Content-Length` instead.
         is_compressible(content_type)
+            && !skips_request(request.headers())
+            && negotiated_encoding(request.headers()).encoding.is_some()
     }
 
     fn wrap(
@@ -143,8 +154,7 @@ impl ServerLayer for Compression {
     ) -> ServerFuture {
         let negotiation = negotiated_encoding(request.headers());
         let head = request.method() == http::Method::HEAD;
-        let skip = request.headers().contains_key(header::RANGE)
-            || has_cache_directive(request.headers(), "no-transform");
+        let skip = skips_request(request.headers());
         let min_size = self.min_size;
         Box::pin(async move {
             let response = next.await;
@@ -175,6 +185,11 @@ impl ServerLayer for Compression {
             response
         })
     }
+}
+
+/// Whether the request rules out transforming the response.
+fn skips_request(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::RANGE) || has_cache_directive(headers, "no-transform")
 }
 
 #[derive(Clone, Copy, Debug)]

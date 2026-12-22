@@ -538,12 +538,17 @@ impl StaticAssets {
     /// site from a custom fallback or another server. Only the method, path,
     /// `If-None-Match` headers and the router's internal `HEAD` body marker
     /// are read; the query string and body are ignored. When called from a
-    /// router fallback whose layers read `HEAD` bodies of the file's
-    /// `Content-Type` (see
+    /// router fallback whose layers read the `HEAD` body for this request
+    /// and the file's `Content-Type` (see
     /// [`ServerLayer::reads_head_body`](ruse::ServerLayer::reads_head_body)),
-    /// such as response compression for text, a `HEAD` request gets the
-    /// representation body so those layers can see it, and the router
-    /// discards the body.
+    /// such as response compression for text when the client accepts an
+    /// encoding, a `HEAD` request gets the representation body so those
+    /// layers can see it, and the router discards the body.
+    ///
+    /// Every `200` carries `Content-Length`. A router layer that rewrites the
+    /// body of these responses, such as one that injects a script into HTML,
+    /// must update or remove that header, or the response is sent with a
+    /// length that doesn't match its body.
     ///
     /// The path is handled as follows:
     ///

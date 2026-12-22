@@ -201,11 +201,14 @@ async fn head_reaches_layers_with_the_representation_body() {
     use ruse::{ErasedEndpoint, ServerFuture, ServerLayer, ServerRequest};
 
     #[derive(Clone)]
-    struct Capture(Arc<Mutex<Option<Vec<u8>>>>, fn(&str) -> bool);
+    struct Capture(
+        Arc<Mutex<Option<Vec<u8>>>>,
+        fn(&ServerRequest, &str) -> bool,
+    );
 
     impl ServerLayer for Capture {
-        fn reads_head_body(&self, content_type: &str) -> bool {
-            (self.1)(content_type)
+        fn reads_head_body(&self, request: &ServerRequest, content_type: &str) -> bool {
+            (self.1)(request, content_type)
         }
 
         fn wrap(
@@ -229,7 +232,7 @@ async fn head_reaches_layers_with_the_representation_body() {
         ("index.html", "<html>root</html>"),
         ("logo.png", "not really a png"),
     ]);
-    let capture = Capture(Arc::new(Mutex::new(None)), |content_type| {
+    let capture = Capture(Arc::new(Mutex::new(None)), |_, content_type| {
         content_type.starts_with("text/")
     });
     let router = site.assets().attach(Router::new()).layer(capture.clone());
@@ -242,7 +245,7 @@ async fn head_reaches_layers_with_the_representation_body() {
         Some(b"<html>root</html>".as_slice())
     );
 
-    let capture = Capture(Arc::new(Mutex::new(None)), |_| true);
+    let capture = Capture(Arc::new(Mutex::new(None)), |_, _| true);
     let assets = site.assets();
     let router = Router::new()
         .fallback(move |request| {
@@ -260,20 +263,37 @@ async fn head_reaches_layers_with_the_representation_body() {
     );
 
     // Layers that don't read HEAD bodies don't make the site build one.
-    let capture = Capture(Arc::new(Mutex::new(None)), |_| false);
+    let capture = Capture(Arc::new(Mutex::new(None)), |_, _| false);
     let router = site.assets().attach(Router::new()).layer(capture.clone());
     let response = router.handle(request(Method::HEAD, "/", &[])).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(capture.0.lock().unwrap().as_deref(), Some(b"".as_slice()));
 
     // Nor do layers that only read other content types.
-    let capture = Capture(Arc::new(Mutex::new(None)), |content_type| {
+    let capture = Capture(Arc::new(Mutex::new(None)), |_, content_type| {
         content_type.starts_with("text/")
     });
     let router = site.assets().attach(Router::new()).layer(capture.clone());
     let response = router.handle(request(Method::HEAD, "/logo.png", &[])).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(capture.0.lock().unwrap().as_deref(), Some(b"".as_slice()));
+
+    // Layers decide per request, against the original request's headers.
+    let capture = Capture(Arc::new(Mutex::new(None)), |request, _| {
+        request.headers().contains_key("x-read-head")
+    });
+    let router = site.assets().attach(Router::new()).layer(capture.clone());
+    let response = router.handle(request(Method::HEAD, "/", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(capture.0.lock().unwrap().as_deref(), Some(b"".as_slice()));
+    let response = router
+        .handle(request(Method::HEAD, "/", &[("x-read-head", "1")]))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        capture.0.lock().unwrap().as_deref(),
+        Some(b"<html>root</html>".as_slice())
+    );
 }
 
 #[tokio::test]
