@@ -334,6 +334,20 @@ async fn not_modified_keeps_vary_and_weak_etag_consistent() {
     assert_eq!(response.headers()[header::ETAG], r#""abc""#);
     assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
     assert_eq!(response.headers()["digest"], "sha-256=abc");
+
+    let response = send_headers(
+        &router,
+        "/not-modified",
+        http::Method::GET,
+        &[
+            (header::ACCEPT_ENCODING, "br"),
+            (header::IF_NONE_MATCH, r#"W/"abc""#),
+            (header::RANGE, "bytes=0-10"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
 }
 
 #[tokio::test]
@@ -418,6 +432,13 @@ async fn negotiates_quality_identity_and_min_size_boundaries() {
 
     let response = send(&any_size, "/json", Some("gzip, identity;q=0"), true).await;
     assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+
+    let response = send(&any_size, "/encoded", Some("br, identity;q=0"), false).await;
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+
+    let response = send(&any_size, "/encoded", Some("gzip, identity;q=0"), false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
 
     let body_length = "hello world ".repeat(200).len();
     let boundary = router(body_length);

@@ -15,11 +15,13 @@
 //!
 //! Streamed bodies, already encoded responses, incompressible media types and
 //! responses smaller than [`Compression::min_size`] are sent without
-//! encoding. Compressible responses get `Vary: Accept-Encoding`, and when an
-//! encoding is negotiated they also get a weak `ETag` with integrity headers
-//! describing the uncompressed bytes removed, so a `200` and a later `304`
-//! carry the same validators. Compressed responses additionally get
-//! `Content-Encoding` and an updated `Content-Length`. The layer respects
+//! encoding. Compressible responses get `Vary: Accept-Encoding`; when an
+//! encoding is negotiated they also get a weak `ETag` and have integrity
+//! headers describing the uncompressed bytes removed, so a `200` and a later
+//! `304` carry the same validators even when the body is left unencoded
+//! because it is streamed, too small or did not shrink. Compressed responses
+//! additionally get `Content-Encoding` and an updated `Content-Length`. The
+//! layer respects
 //! `Cache-Control: no-transform`, `Range` requests and `Content-Range`
 //! responses, and returns `406 Not Acceptable` when `identity` is excluded
 //! and the response is left unencoded. `304 Not Modified` responses derive
@@ -61,8 +63,9 @@ const GZIP_LEVEL: u32 = 6;
 /// encoded when it is a single buffered body, has a compressible
 /// `Content-Type`, is at least [`min_size`](Self::min_size) bytes and does
 /// not already have a `Content-Encoding` or `Content-Range`. Compression
-/// failures leave the body unencoded, though the layer's response headers still
-/// advertise the negotiated encoding.
+/// failures leave the body unencoded and the response without
+/// `Content-Encoding`, though compressible responses still carry the layer's
+/// `Vary` and `ETag` headers.
 ///
 /// # Examples
 ///
@@ -125,6 +128,12 @@ impl ServerLayer for Compression {
                     return not_acceptable();
                 }
                 let mut response = response;
+                if response.status() == StatusCode::NOT_MODIFIED {
+                    if not_modified_is_compressible(response.headers()) {
+                        append_vary(response.headers_mut());
+                    }
+                    return response;
+                }
                 if response_can_have_body(response.status()) && should_add_vary(response.headers())
                 {
                     append_vary(response.headers_mut());
@@ -211,20 +220,7 @@ fn handle_not_modified(
 ) -> HttpResponse<Body> {
     let mut response = response;
     let headers = response.headers_mut();
-    if headers.contains_key(header::CONTENT_ENCODING)
-        || headers.contains_key(header::CONTENT_RANGE)
-        || headers.contains_key(header::TRANSFER_ENCODING)
-        || has_cache_directive(headers, "no-transform")
-    {
-        return response;
-    }
-    // A 304 does not carry the body, so its size is unknown. Treat a missing
-    // Content-Type as compressible to match the common typed 304 response.
-    let compressible = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_none_or(is_compressible);
-    if !compressible {
+    if !not_modified_is_compressible(headers) {
         return response;
     }
     append_vary(headers);
@@ -235,11 +231,26 @@ fn handle_not_modified(
     response
 }
 
+fn not_modified_is_compressible(headers: &HeaderMap) -> bool {
+    if headers.contains_key(header::CONTENT_ENCODING)
+        || headers.contains_key(header::CONTENT_RANGE)
+        || headers.contains_key(header::TRANSFER_ENCODING)
+        || has_cache_directive(headers, "no-transform")
+    {
+        return false;
+    }
+    // A 304 does not carry the body, so its size is unknown. Treat a missing
+    // Content-Type as compressible to match the common typed 304 response.
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_none_or(is_compressible)
+}
+
 fn unacceptable(negotiation: Negotiation, response: &HttpResponse<Body>) -> bool {
     response_can_have_body(response.status())
-        && (negotiation.not_acceptable()
-            || (!negotiation.identity_acceptable
-                && !response.headers().contains_key(header::CONTENT_ENCODING)))
+        && !negotiation.identity_acceptable()
+        && !negotiation.accepts_response_encoding(response.headers())
 }
 
 fn should_add_vary(headers: &HeaderMap) -> bool {
@@ -336,12 +347,38 @@ fn has_cache_directive(headers: &HeaderMap, name: &str) -> bool {
 #[derive(Clone, Copy, Debug)]
 struct Negotiation {
     encoding: Option<Encoding>,
-    identity_acceptable: bool,
+    identity: f32,
+    brotli: f32,
+    gzip: f32,
+    wildcard: Option<f32>,
 }
 
 impl Negotiation {
-    const fn not_acceptable(self) -> bool {
-        self.encoding.is_none() && !self.identity_acceptable
+    fn identity_acceptable(self) -> bool {
+        self.identity > 0.0
+    }
+
+    fn accepts_coding(self, coding: &str) -> bool {
+        let coding = coding.trim();
+        if coding.eq_ignore_ascii_case("identity") {
+            self.identity > 0.0
+        } else if coding.eq_ignore_ascii_case("br") {
+            self.brotli > 0.0
+        } else if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
+            self.gzip > 0.0
+        } else {
+            self.wildcard.is_some_and(|quality| quality > 0.0)
+        }
+    }
+
+    fn accepts_response_encoding(self, headers: &HeaderMap) -> bool {
+        let Some(value) = headers.get(header::CONTENT_ENCODING) else {
+            return self.identity > 0.0;
+        };
+        let Ok(value) = value.to_str() else {
+            return false;
+        };
+        value.split(',').all(|coding| self.accepts_coding(coding))
     }
 }
 
@@ -394,7 +431,10 @@ fn negotiated_encoding(headers: &HeaderMap) -> Negotiation {
     let encoding = (quality > 0.0 && quality >= identity).then_some(chosen);
     Negotiation {
         encoding,
-        identity_acceptable: identity > 0.0,
+        identity,
+        brotli,
+        gzip,
+        wildcard,
     }
 }
 
