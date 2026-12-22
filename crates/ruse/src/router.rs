@@ -880,15 +880,15 @@ impl Router {
             if let Some(fallback) = self.fallback_for(path) {
                 let handler = Arc::clone(&fallback.handler);
                 let prefix = fallback.prefix.clone();
-                let head_body = method == Some(Method::Head)
-                    && self.layers.iter().any(|layer| layer.reads_head_body());
+                let head_body =
+                    (method == Some(Method::Head)).then(|| HeadBodyRequested::new(&self.layers));
                 Box::pin(async move {
                     let mut parts = parts;
                     if !prefix.is_empty() {
                         parts.uri = relative_uri(&parts.uri, &prefix);
                     }
-                    if head_body {
-                        parts.extensions.insert(HeadBodyRequested);
+                    if let Some(head_body) = head_body {
+                        parts.extensions.insert(head_body);
                     }
                     handler
                         .call(HttpRequest::from_parts(parts, Body::new(body)))

@@ -25,8 +25,8 @@
 //! `Cache-Control: no-transform`, `Range` requests and `Content-Range`
 //! responses. When `identity` is excluded, a compressible response is
 //! encoded whatever its size, and a successful response that still can't be
-//! sent in an acceptable coding becomes `406 Not Acceptable`; errors and
-//! redirects keep their status. `304 Not Modified` responses derive
+//! sent in an acceptable coding becomes `406 Not Acceptable`; errors,
+//! redirects and empty responses keep their status. `304 Not Modified` responses derive
 //! `Vary` from their `Content-Type` and the negotiated encoding; a `304`
 //! whose `Content-Type` is compressible and whose request negotiated an
 //! encoding also gets a weak `ETag` and has integrity headers removed. A
@@ -40,9 +40,10 @@
 //! body still encodes it so its `Content-Encoding` and `Content-Length` match
 //! the `GET` response before the router discards the body. Handlers that
 //! return an empty body for `HEAD` are not compressed, so their headers may
-//! differ from `GET`. `Compression` reports that it reads `HEAD` bodies
-//! (see [`ServerLayer::reads_head_body`]), so `ruse-static` returns the body
-//! through the router, which discards it after encoding.
+//! differ from `GET`. `Compression` reports that it reads `HEAD` bodies with
+//! a compressible `Content-Type` (see [`ServerLayer::reads_head_body`]), so
+//! `ruse-static` returns those bodies through the router, which discards them
+//! after encoding, and skips reading other files for `HEAD`.
 
 use std::io::Write;
 
@@ -120,8 +121,8 @@ impl Compression {
 }
 
 impl ServerLayer for Compression {
-    fn reads_head_body(&self) -> bool {
-        true
+    fn reads_head_body(&self, content_type: &str) -> bool {
+        is_compressible(content_type)
     }
 
     fn wrap(
@@ -131,13 +132,14 @@ impl ServerLayer for Compression {
         next: ServerFuture,
     ) -> ServerFuture {
         let negotiation = negotiated_encoding(request.headers());
+        let head = request.method() == http::Method::HEAD;
         let skip = request.headers().contains_key(header::RANGE)
             || has_cache_directive(request.headers(), "no-transform");
         let min_size = self.min_size;
         Box::pin(async move {
             let response = next.await;
             if skip {
-                if unacceptable(&negotiation, &response) {
+                if unacceptable(&negotiation, &response, head) {
                     return not_acceptable();
                 }
                 let mut response = response;
@@ -157,7 +159,7 @@ impl ServerLayer for Compression {
             // layer can produce one, even if it is small or doesn't shrink.
             let required = !negotiation.identity_acceptable();
             let response = compress_response(response, negotiation.encoding, min_size, required);
-            if unacceptable(&negotiation, &response) {
+            if unacceptable(&negotiation, &response, head) {
                 return not_acceptable();
             }
             response
@@ -276,12 +278,25 @@ fn not_modified_is_compressible(headers: &HeaderMap) -> bool {
 ///
 /// Errors and redirects keep their status: replacing them with `406` would
 /// hide what actually happened, and RFC 9110 lets a server send them without
-/// an acceptable coding.
-fn unacceptable(negotiation: &Negotiation, response: &HttpResponse<Body>) -> bool {
+/// an acceptable coding. Empty responses have no content coding to refuse,
+/// so they keep their status too.
+fn unacceptable(negotiation: &Negotiation, response: &HttpResponse<Body>, head: bool) -> bool {
     response.status().is_success()
         && response_can_have_body(response.status())
         && !negotiation.identity_acceptable()
         && !negotiation.accepts_response_encoding(response.headers())
+        && !known_empty(response, head)
+}
+
+/// Whether the response's representation is known to be empty.
+///
+/// A `Content-Length` header decides. Without one, an empty `HEAD` body says
+/// nothing about the `GET` representation, so only other methods trust it.
+fn known_empty(response: &HttpResponse<Body>, head: bool) -> bool {
+    if let Some(length) = response.headers().get(header::CONTENT_LENGTH) {
+        return length.as_bytes().trim_ascii() == b"0";
+    }
+    !head && response.body().size_hint().exact() == Some(0)
 }
 
 fn should_add_vary(headers: &HeaderMap) -> bool {

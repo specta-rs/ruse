@@ -538,9 +538,10 @@ impl StaticAssets {
     /// site from a custom fallback or another server. Only the method, path,
     /// `If-None-Match` headers and the router's internal `HEAD` body marker
     /// are read; the query string and body are ignored. When called from a
-    /// router fallback whose layers read `HEAD` bodies (see
+    /// router fallback whose layers read `HEAD` bodies of the file's
+    /// `Content-Type` (see
     /// [`ServerLayer::reads_head_body`](ruse::ServerLayer::reads_head_body)),
-    /// such as response compression, a `HEAD` request gets the
+    /// such as response compression for text, a `HEAD` request gets the
     /// representation body so those layers can see it, and the router
     /// discards the body.
     ///
@@ -595,19 +596,6 @@ impl StaticAssets {
     /// assert_eq!(post.headers()["allow"], "GET, HEAD");
     /// ```
     pub fn serve(&self, request: &HttpRequest<Body>) -> HttpResponse<Body> {
-        let head_body = request
-            .extensions()
-            .get::<ruse::HeadBodyRequested>()
-            .is_some();
-        self.serve_inner(request, !head_body)
-    }
-
-    fn serve_inner(
-        &self,
-        request: &HttpRequest<Body>,
-        strip_head_body: bool,
-    ) -> HttpResponse<Body> {
-        let head = request.method() == http::Method::HEAD && strip_head_body;
         let Some((relative, trailing_slash)) = decode_path(request.uri().path()) else {
             return empty(StatusCode::FORBIDDEN);
         };
@@ -639,14 +627,14 @@ impl StaticAssets {
         }
 
         if let Some((relative, resource)) = resolved {
-            return self.respond(request, &relative, resource, head);
+            return self.respond(request, &relative, resource);
         }
 
         if let Some(index) = self.spa_index
             && !excluded
         {
             match self.read(index) {
-                Ok(Some(resource)) => return self.respond(request, index, resource, head),
+                Ok(Some(resource)) => return self.respond(request, index, resource),
                 Ok(None) => {}
                 Err(_) => return empty(StatusCode::INTERNAL_SERVER_ERROR),
             }
@@ -703,7 +691,6 @@ impl StaticAssets {
         request: &HttpRequest<Body>,
         relative: &str,
         resource: Resource,
-        head: bool,
     ) -> HttpResponse<Body> {
         match resource {
             Resource::Embedded {
@@ -715,7 +702,7 @@ impl StaticAssets {
                 if etag_matches_headers(request.headers(), &etag) {
                     return not_modified(content_type, etag, cache_control);
                 }
-                let body = if head {
+                let body = if strip_head_body(request, &content_type) {
                     Body::empty()
                 } else {
                     Body::from(bytes)
@@ -731,7 +718,7 @@ impl StaticAssets {
                 let Source::Disk(site) = &self.source else {
                     return empty(StatusCode::INTERNAL_SERVER_ERROR);
                 };
-                match respond_disk(site, request, relative, head, file, path, stamp, etag) {
+                match respond_disk(site, request, relative, file, path, stamp, etag) {
                     Ok(response) => response,
                     Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR),
                 }
@@ -799,7 +786,6 @@ fn respond_disk(
     site: &DiskSite,
     request: &HttpRequest<Body>,
     relative: &str,
-    head: bool,
     mut file: File,
     path: PathBuf,
     stamp: Stamp,
@@ -808,6 +794,7 @@ fn respond_disk(
     let len = stamp.len;
     let content_type = HeaderValue::from_static(content_type(relative));
     let cache_control = HeaderValue::from_static(cache_control(relative));
+    let head = strip_head_body(request, &content_type);
 
     // With no cached `ETag`, a small file is read once, hashed, and served
     // from the same buffer.
@@ -879,6 +866,22 @@ fn ok(
     headers.insert(CACHE_CONTROL, cache_control);
     headers.insert(ETAG, etag);
     response
+}
+
+/// Whether a `HEAD` response can skip its body.
+///
+/// The router discards it anyway, so it's only built when a router layer
+/// reads `HEAD` bodies of this `Content-Type`, such as response compression.
+fn strip_head_body(request: &HttpRequest<Body>, content_type: &HeaderValue) -> bool {
+    request.method() == http::Method::HEAD
+        && !request
+            .extensions()
+            .get::<ruse::HeadBodyRequested>()
+            .is_some_and(|marker| {
+                content_type
+                    .to_str()
+                    .is_ok_and(|content_type| marker.wants(content_type))
+            })
 }
 
 fn not_modified(

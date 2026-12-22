@@ -233,26 +233,55 @@ pub trait ServerLayer: Send + Sync + 'static {
         next: ServerFuture,
     ) -> ServerFuture;
 
-    /// Whether this layer reads the body of `HEAD` responses.
+    /// Whether this layer reads the body of `HEAD` responses with the given
+    /// `Content-Type`.
     ///
     /// The router drops the body of every `HEAD` response after the layers
     /// run. Fallback handlers such as `ruse-static` skip building that body
-    /// unless a layer returns `true` here, so a layer that derives headers
-    /// from the body, such as response compression setting
-    /// `Content-Encoding` and `Content-Length`, should return `true`.
+    /// unless a layer returns `true` here for the response's
+    /// `Content-Type`, so a layer that derives headers from the body, such
+    /// as response compression setting `Content-Encoding` and
+    /// `Content-Length`, should return `true` for the types it handles.
     /// Defaults to `false`.
-    fn reads_head_body(&self) -> bool {
+    fn reads_head_body(&self, content_type: &str) -> bool {
+        let _ = content_type;
         false
     }
 }
 
-/// Internal marker inserted on fallback requests when a layer reads the body
-/// of `HEAD` responses (see [`ServerLayer::reads_head_body`]).
+/// Internal marker inserted on fallback `HEAD` requests that run through
+/// layers (see [`ServerLayer::reads_head_body`]).
 ///
-/// Without it, handlers can skip building a `HEAD` body the router discards.
+/// Handlers ask [`wants`](Self::wants) whether to build a `HEAD` body the
+/// router discards, so they only do so when a layer will read it.
 #[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub struct HeadBodyRequested;
+#[derive(Clone)]
+pub struct HeadBodyRequested {
+    layers: Vec<Arc<dyn ServerLayer>>,
+}
+
+impl HeadBodyRequested {
+    pub(crate) fn new(layers: &[Arc<dyn ServerLayer>]) -> Self {
+        Self {
+            layers: layers.to_vec(),
+        }
+    }
+
+    /// Whether a layer reads `HEAD` bodies with this `Content-Type`.
+    #[must_use]
+    pub fn wants(&self, content_type: &str) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| layer.reads_head_body(content_type))
+    }
+}
+
+impl fmt::Debug for HeadBodyRequested {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeadBodyRequested").finish_non_exhaustive()
+    }
+}
+
 /// Wraps `next` in every layer, oldest first so the newest is outermost.
 pub(crate) fn wrap(
     layers: &[Arc<dyn ServerLayer>],

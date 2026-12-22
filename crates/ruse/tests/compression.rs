@@ -203,6 +203,14 @@ fn router(min_size: usize) -> Router {
                 }
             }),
         )
+        .with(Endpoint::<Input>::get("empty", "/empty").handle(|_| async {
+            Ok::<_, Errors<()>>(Responses::raw(
+                HttpResponse::builder()
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::empty())
+                    .unwrap(),
+            ))
+        }))
         .layer(Compression::new().min_size(min_size))
 }
 
@@ -580,9 +588,21 @@ async fn negotiates_quality_identity_and_min_size_boundaries() {
         .unwrap();
     assert_eq!(decoded, r#"{"ok":true}"#);
 
-    // Errors keep their status instead of becoming 406.
+    // Errors and empty responses keep their status instead of becoming 406.
     let response = send(&default_size, "/missing", Some("gzip, identity;q=0"), false).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = send(&default_size, "/empty", Some("gzip, identity;q=0"), false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+    // An empty `HEAD` body says nothing about the `GET` representation.
+    let response = send_headers(
+        &default_size,
+        "/png",
+        http::Method::HEAD,
+        &[(header::ACCEPT_ENCODING, "gzip, identity;q=0")],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
     let response = send(&default_size, "/png", Some("*;q=0"), false).await;
     assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
 
