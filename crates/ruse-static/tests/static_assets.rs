@@ -182,6 +182,7 @@ async fn serves_head_without_a_body() {
         Some("public, max-age=3600")
     );
     assert!(header(&response, "etag").is_some());
+    assert_eq!(header(&response, "content-length").as_deref(), Some("4"));
     assert_eq!(body(response).await.len(), 0);
 
     let direct = site
@@ -189,7 +190,227 @@ async fn serves_head_without_a_body() {
         .serve(&request(Method::HEAD, "/favicon.ico", &[]));
     assert_eq!(direct.status(), StatusCode::OK);
     assert!(header(&direct, "etag").is_some());
+    assert_eq!(header(&direct, "content-length").as_deref(), Some("4"));
     assert_eq!(body(direct).await.len(), 0);
+}
+
+#[tokio::test]
+async fn head_reaches_layers_with_the_representation_body() {
+    use std::sync::{Arc, Mutex};
+
+    use ruse::{ErasedEndpoint, ServerFuture, ServerLayer, ServerRequest};
+
+    #[derive(Clone)]
+    struct Capture(
+        Arc<Mutex<Option<Vec<u8>>>>,
+        fn(&ServerRequest, &str) -> bool,
+    );
+
+    impl ServerLayer for Capture {
+        fn reads_head_body(&self, request: &ServerRequest, content_type: &str) -> bool {
+            (self.1)(request, content_type)
+        }
+
+        fn wrap(
+            &self,
+            _endpoint: Option<&ErasedEndpoint>,
+            _request: &ServerRequest,
+            next: ServerFuture,
+        ) -> ServerFuture {
+            let slot = Arc::clone(&self.0);
+            Box::pin(async move {
+                let response = next.await;
+                let (parts, response_body) = response.into_parts();
+                let bytes = response_body.collect().await.unwrap();
+                slot.lock().unwrap().replace(bytes.to_vec());
+                Response::from_parts(parts, Body::from(bytes))
+            })
+        }
+    }
+
+    let site = TempSite::new(&[
+        ("index.html", "<html>root</html>"),
+        ("logo.png", "not really a png"),
+    ]);
+    let capture = Capture(Arc::new(Mutex::new(None)), |_, content_type| {
+        content_type.starts_with("text/")
+    });
+    let router = site.assets().attach(Router::new()).layer(capture.clone());
+
+    let response = router.handle(request(Method::HEAD, "/", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await.len(), 0);
+    assert_eq!(
+        capture.0.lock().unwrap().as_deref(),
+        Some(b"<html>root</html>".as_slice())
+    );
+
+    let capture = Capture(Arc::new(Mutex::new(None)), |_, _| true);
+    let assets = site.assets();
+    let router = Router::new()
+        .fallback(move |request| {
+            let assets = assets.clone();
+            async move { assets.serve(&request) }
+        })
+        .layer(capture.clone());
+
+    let response = router.handle(request(Method::HEAD, "/", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await.len(), 0);
+    assert_eq!(
+        capture.0.lock().unwrap().as_deref(),
+        Some(b"<html>root</html>".as_slice())
+    );
+
+    // Layers that don't read HEAD bodies don't make the site build one.
+    let capture = Capture(Arc::new(Mutex::new(None)), |_, _| false);
+    let router = site.assets().attach(Router::new()).layer(capture.clone());
+    let response = router.handle(request(Method::HEAD, "/", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(capture.0.lock().unwrap().as_deref(), Some(b"".as_slice()));
+
+    // Nor do layers that only read other content types.
+    let capture = Capture(Arc::new(Mutex::new(None)), |_, content_type| {
+        content_type.starts_with("text/")
+    });
+    let router = site.assets().attach(Router::new()).layer(capture.clone());
+    let response = router.handle(request(Method::HEAD, "/logo.png", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(capture.0.lock().unwrap().as_deref(), Some(b"".as_slice()));
+
+    // Layers decide per request, against the original request's headers.
+    let capture = Capture(Arc::new(Mutex::new(None)), |request, _| {
+        request.headers().contains_key("x-read-head")
+    });
+    let router = site.assets().attach(Router::new()).layer(capture.clone());
+    let response = router.handle(request(Method::HEAD, "/", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(capture.0.lock().unwrap().as_deref(), Some(b"".as_slice()));
+    let response = router
+        .handle(request(Method::HEAD, "/", &[("x-read-head", "1")]))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        capture.0.lock().unwrap().as_deref(),
+        Some(b"<html>root</html>".as_slice())
+    );
+}
+
+#[tokio::test]
+async fn empty_files_match_between_get_and_head_when_identity_is_refused() {
+    let site = TempSite::new(&[("index.html", "<html>root</html>"), ("empty.css", "")]);
+    let router = site
+        .assets()
+        .attach(Router::new())
+        .layer(ruse::Compression::new());
+    let refuse_identity = [("accept-encoding", "br, identity;q=0")];
+
+    for method in [Method::GET, Method::HEAD] {
+        let response = router
+            .handle(request(method.clone(), "/empty.css", &refuse_identity))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{method}");
+        // `HEAD` states the length; `GET` leaves it to the server.
+        let length = (method == Method::HEAD).then(|| "0".to_owned());
+        assert_eq!(header(&response, "content-length"), length, "{method}");
+        assert_eq!(header(&response, "content-encoding"), None, "{method}");
+        assert_eq!(response.body().size_hint().exact(), Some(0), "{method}");
+    }
+}
+
+#[tokio::test]
+async fn get_leaves_content_length_to_the_server_so_layers_can_rewrite_bodies() {
+    let site = TempSite::new(&[("index.html", "<html>root</html>")]);
+
+    let response = call(site.assets(), request(Method::GET, "/", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "content-length"), None);
+    assert_eq!(
+        response.body().size_hint().exact(),
+        Some(b"<html>root</html>".len() as u64)
+    );
+}
+
+#[tokio::test]
+async fn not_modified_omits_content_type_but_stays_consistent_under_compression() {
+    let html = format!("<html>{}</html>", "a".repeat(4096));
+    let site = TempSite::new(&[("index.html", &html), ("logo.png", "not really a png")]);
+    let router = site
+        .assets()
+        .attach(Router::new())
+        .layer(ruse::Compression::new());
+    let accept = ("accept-encoding", "br");
+
+    for path in ["/", "/logo.png"] {
+        let ok = router.handle(request(Method::GET, path, &[accept])).await;
+        assert_eq!(ok.status(), StatusCode::OK, "{path}");
+        let etag = header(&ok, "etag").unwrap();
+        let vary = header(&ok, "vary");
+
+        let not_modified = router
+            .handle(request(
+                Method::GET,
+                path,
+                &[accept, ("if-none-match", &etag)],
+            ))
+            .await;
+        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED, "{path}");
+        assert_eq!(header(&not_modified, "content-type"), None, "{path}");
+        assert_eq!(header(&not_modified, "etag"), Some(etag), "{path}");
+        assert_eq!(header(&not_modified, "vary"), vary, "{path}");
+    }
+
+    let direct = site
+        .assets()
+        .serve(&request(Method::GET, "/", &[("if-none-match", "*")]));
+    assert_eq!(direct.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        direct
+            .extensions()
+            .get::<ruse::NotModifiedContentType>()
+            .map(|content_type| content_type.0.clone()),
+        Some(http::HeaderValue::from_static("text/html; charset=utf-8"))
+    );
+}
+
+#[tokio::test]
+async fn large_files_are_streamed_consistently_under_compression() {
+    // Above the streaming threshold but small enough to be hashed in memory
+    // on the first request, before its `ETag` is cached.
+    let css = "a".repeat(300 * 1024);
+    let site = TempSite::new(&[("index.html", "<html>root</html>"), ("big.css", &css)]);
+    let router = site
+        .assets()
+        .attach(Router::new())
+        .layer(ruse::Compression::new());
+    let accept = [("accept-encoding", "br")];
+    let length = css.len().to_string();
+
+    for attempt in 0..2 {
+        let response = router
+            .handle(request(Method::GET, "/big.css", &accept))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "GET {attempt}");
+        assert_eq!(header(&response, "content-encoding"), None, "GET {attempt}");
+        assert_eq!(header(&response, "content-length"), None, "GET {attempt}");
+        assert_eq!(
+            response.body().size_hint().exact(),
+            Some(css.len() as u64),
+            "GET {attempt}"
+        );
+        assert_eq!(body(response).await.len(), css.len(), "GET {attempt}");
+    }
+
+    let response = router
+        .handle(request(Method::HEAD, "/big.css", &accept))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "content-encoding"), None);
+    assert_eq!(
+        header(&response, "content-length").as_deref(),
+        Some(length.as_str())
+    );
+    assert_eq!(body(response).await.len(), 0);
 }
 
 #[tokio::test]

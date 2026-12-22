@@ -21,7 +21,7 @@ use crate::{
         BoxFuture, EndpointScope, ErasedEndpoint, Incoming, ParamRanges, PathParams,
         status_response,
     },
-    layer::{self, ServerFuture, ServerLayer, ServerRequest},
+    layer::{self, HeadBodyRequested, ServerFuture, ServerLayer, ServerRequest},
     method::Method,
     middleware::{Complete, GroupDef},
     prefix,
@@ -159,6 +159,9 @@ pub struct Router {
     fallbacks: Vec<FallbackEntry>,
     invalid_prefixes: Vec<&'static str>,
     layers: Vec<Arc<dyn ServerLayer>>,
+    /// `layers` as shared by every fallback `HEAD` request's
+    /// [`HeadBodyRequested`], rebuilt when a layer is added.
+    head_layers: OnceLock<Arc<[Arc<dyn ServerLayer>]>>,
     routes: OnceLock<RouteTable>,
     validation: OnceLock<Result<(), ValidationError>>,
 }
@@ -172,6 +175,7 @@ impl Default for Router {
             fallbacks: Vec::new(),
             invalid_prefixes: Vec::new(),
             layers: Vec::new(),
+            head_layers: OnceLock::new(),
             routes: OnceLock::new(),
             validation: OnceLock::new(),
         }
@@ -534,6 +538,7 @@ impl Router {
             endpoint.push_layer(Arc::clone(&layer));
         }
         self.layers.push(layer);
+        self.head_layers = OnceLock::new();
         self.validation = OnceLock::new();
         self
     }
@@ -875,15 +880,26 @@ impl Router {
             return for_head(response, method);
         }
 
-        let metadata = ServerRequest::new(&parts);
+        // Shared with a fallback `HEAD` request's marker, so layers judge it
+        // against the same metadata they wrap.
+        let metadata = Arc::new(ServerRequest::new(&parts));
         let response: ServerFuture = if allowed.is_empty() {
             if let Some(fallback) = self.fallback_for(path) {
                 let handler = Arc::clone(&fallback.handler);
                 let prefix = fallback.prefix.clone();
+                let head_body = (method == Some(Method::Head)).then(|| {
+                    let layers = self
+                        .head_layers
+                        .get_or_init(|| self.layers.as_slice().into());
+                    HeadBodyRequested::new(Arc::clone(layers), Arc::clone(&metadata))
+                });
                 Box::pin(async move {
                     let mut parts = parts;
                     if !prefix.is_empty() {
                         parts.uri = relative_uri(&parts.uri, &prefix);
+                    }
+                    if let Some(head_body) = head_body {
+                        parts.extensions.insert(head_body);
                     }
                     handler
                         .call(HttpRequest::from_parts(parts, Body::new(body)))
@@ -919,6 +935,7 @@ impl Router {
             fallbacks,
             invalid_prefixes,
             layers: _,
+            head_layers: _,
             routes: _,
             validation: _,
         } = other;
@@ -964,6 +981,7 @@ impl fmt::Debug for Router {
             .field("fallbacks", &self.fallbacks)
             .field("invalid_prefixes", &self.invalid_prefixes)
             .field("layers", &self.layers.len())
+            .field("head_layers", &self.head_layers.get().is_some())
             .field("routes", &self.routes.get().is_some())
             .field("validation", &self.validation.get().is_some())
             .finish()

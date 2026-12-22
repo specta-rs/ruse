@@ -31,6 +31,8 @@ futures-channel = "0.3"
 futures-core = "0.3"
 futures-sink = "0.3"
 futures-util = { version = "0.3", default-features = false }
+brotli = "8"
+flate2 = "1"
 multer = "3"
 quick-xml = { version = "0.42", features = ["serialize"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

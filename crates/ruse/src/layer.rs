@@ -220,6 +220,11 @@ impl ServerRequest {
 /// The last layer added is the outermost: it sees the request first and the
 /// response last. A layer wraps the typed [`middleware`](crate::middleware)
 /// stack, decoding and the handler alike.
+///
+/// Responses may already carry a `Content-Length`, such as `HEAD` responses
+/// from `ruse-static`. A layer that replaces or rewrites the body must update
+/// or remove that header, or the response is sent with a length that doesn't
+/// match its body.
 pub trait ServerLayer: Send + Sync + 'static {
     /// Wraps one request.
     ///
@@ -232,6 +237,67 @@ pub trait ServerLayer: Send + Sync + 'static {
         request: &ServerRequest,
         next: ServerFuture,
     ) -> ServerFuture;
+
+    /// Whether this layer reads the body of a `HEAD` response with the given
+    /// `Content-Type` to `request`.
+    ///
+    /// The router drops the body of every `HEAD` response after the layers
+    /// run. Fallback handlers such as `ruse-static` skip building that body
+    /// unless a layer returns `true` here for the request and the response's
+    /// `Content-Type`, so a layer that derives headers from the body, such
+    /// as response compression setting `Content-Encoding` and
+    /// `Content-Length`, should return `true` when it would use the body.
+    /// Return `false` when the request means the body can't change the
+    /// response, such as compression with no acceptable encoding, so the
+    /// handler doesn't read it for nothing. Defaults to `false`.
+    fn reads_head_body(&self, request: &ServerRequest, content_type: &str) -> bool {
+        let _ = (request, content_type);
+        false
+    }
+}
+
+/// The `Content-Type` of the representation a `304 Not Modified` revalidates,
+/// as a response extension.
+///
+/// RFC 9110 discourages representation metadata such as `Content-Type` on a
+/// `304`, so handlers such as `ruse-static` attach it here instead, for
+/// layers that decide how to treat the `304` from the type of the `200` it
+/// stands for, such as response compression.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct NotModifiedContentType(pub HeaderValue);
+
+/// Internal marker inserted on fallback `HEAD` requests that run through
+/// layers (see [`ServerLayer::reads_head_body`]).
+///
+/// Handlers ask [`wants`](Self::wants) whether to build a `HEAD` body the
+/// router discards, so they only do so when a layer will read it.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct HeadBodyRequested {
+    layers: Arc<[Arc<dyn ServerLayer>]>,
+    request: Arc<ServerRequest>,
+}
+
+impl HeadBodyRequested {
+    pub(crate) fn new(layers: Arc<[Arc<dyn ServerLayer>]>, request: Arc<ServerRequest>) -> Self {
+        Self { layers, request }
+    }
+
+    /// Whether a layer reads this request's `HEAD` body with this
+    /// `Content-Type`.
+    #[must_use]
+    pub fn wants(&self, content_type: &str) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| layer.reads_head_body(&self.request, content_type))
+    }
+}
+
+impl fmt::Debug for HeadBodyRequested {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeadBodyRequested").finish_non_exhaustive()
+    }
 }
 
 /// Wraps `next` in every layer, oldest first so the newest is outermost.

@@ -13,7 +13,7 @@ use std::{
 use futures_core::Stream;
 use http::{
     HeaderMap, HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode,
-    header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, ETAG},
+    header::{ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG},
 };
 use ruse::{
     Body, Router,
@@ -533,11 +533,25 @@ impl StaticAssets {
 
     /// Handles one request against the static site.
     ///
-    /// [`attach`](Self::attach) and [`into_router`](Self::into_router) call
-    /// this from the router fallback; call it directly to serve the site from
-    /// a custom fallback or another server. Only the method, path and
-    /// `If-None-Match` headers are read; the query string and body are
-    /// ignored.
+    /// [`attach`](Self::attach) and [`into_router`](Self::into_router) serve
+    /// the same site from the router fallback; call this directly to serve the
+    /// site from a custom fallback or another server. Only the method, path,
+    /// `If-None-Match` headers and the router's internal `HEAD` body marker
+    /// are read; the query string and body are ignored. When called from a
+    /// router fallback whose layers read the `HEAD` body for this request
+    /// and the file's `Content-Type` (see
+    /// [`ServerLayer::reads_head_body`](ruse::ServerLayer::reads_head_body)),
+    /// such as response compression for text when the client accepts an
+    /// encoding, a `HEAD` request gets the representation body so those
+    /// layers can see it, and the router discards the body.
+    ///
+    /// A `200` for `HEAD` carries the file's `Content-Length`, since its body
+    /// is empty or discarded. `GET` responses leave the length to the server,
+    /// which takes it from the body, so router layers can rewrite those bodies
+    /// freely. A `304` carries the file's `Content-Type` as a
+    /// [`NotModifiedContentType`](ruse::NotModifiedContentType) response
+    /// extension rather than a header, so layers such as compression can
+    /// treat it like the `200` it revalidates.
     ///
     /// The path is handled as follows:
     ///
@@ -549,9 +563,9 @@ impl StaticAssets {
     /// 2. `/` resolves to `index.html`, `/dir/` to `dir/index.html`, and
     ///    `/name` to the file `name`, else `name/index.html`.
     /// 3. A `GET` or `HEAD` for a resolved file gets `200` with
-    ///    `Content-Type`, `Cache-Control` and `ETag` (and no body for
-    ///    `HEAD`), or an empty `304 Not Modified` with `ETag` and
-    ///    `Cache-Control` when `If-None-Match` matches (see
+    ///    `Content-Type`, `Cache-Control` and `ETag` (and no body but a
+    ///    `Content-Length` for `HEAD`), or an empty `304 Not Modified` with
+    ///    `ETag` and `Cache-Control` when `If-None-Match` matches (see
     ///    [`EntityHeaders::matches_headers`](crate::EntityHeaders::matches_headers)).
     /// 4. Otherwise, unless the path is under an
     ///    [excluded prefix](Self::exclude_prefix), the
@@ -686,7 +700,6 @@ impl StaticAssets {
         relative: &str,
         resource: Resource,
     ) -> HttpResponse<Body> {
-        let head = request.method() == http::Method::HEAD;
         match resource {
             Resource::Embedded {
                 bytes,
@@ -695,14 +708,15 @@ impl StaticAssets {
                 cache_control,
             } => {
                 if etag_matches_headers(request.headers(), &etag) {
-                    return not_modified(etag, cache_control);
+                    return not_modified(content_type, etag, cache_control);
                 }
-                let body = if head {
+                let len = bytes.len() as u64;
+                let body = if strip_head_body(request, &content_type) {
                     Body::empty()
                 } else {
                     Body::from(bytes)
                 };
-                ok(body, content_type, cache_control, etag)
+                ok(request, body, len, content_type, cache_control, etag)
             }
             Resource::Disk {
                 file,
@@ -713,7 +727,7 @@ impl StaticAssets {
                 let Source::Disk(site) = &self.source else {
                     return empty(StatusCode::INTERNAL_SERVER_ERROR);
                 };
-                match respond_disk(site, request, relative, head, file, path, stamp, etag) {
+                match respond_disk(site, request, relative, file, path, stamp, etag) {
                     Ok(response) => response,
                     Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR),
                 }
@@ -781,7 +795,6 @@ fn respond_disk(
     site: &DiskSite,
     request: &HttpRequest<Body>,
     relative: &str,
-    head: bool,
     mut file: File,
     path: PathBuf,
     stamp: Stamp,
@@ -790,6 +803,10 @@ fn respond_disk(
     let len = stamp.len;
     let content_type = HeaderValue::from_static(content_type(relative));
     let cache_control = HeaderValue::from_static(cache_control(relative));
+    // Files over `SMALL_FILE` are streamed, which layers can't encode, so
+    // their `HEAD` body is never worth building.
+    let head = strip_head_body(request, &content_type)
+        || (request.method() == http::Method::HEAD && len > SMALL_FILE);
 
     // With no cached `ETag`, a small file is read once, hashed, and served
     // from the same buffer.
@@ -816,16 +833,23 @@ fn respond_disk(
     };
 
     if etag_matches_headers(request.headers(), &etag) {
-        return Ok(not_modified(etag, cache_control));
+        return Ok(not_modified(content_type, etag, cache_control));
     }
 
+    // Files over `SMALL_FILE` are always streamed, even when they were just
+    // buffered for hashing, so layers such as compression treat a file the
+    // same whether or not its `ETag` was cached.
     let body = if head || len == 0 {
         Body::empty()
-    } else if let Some(bytes) = buffered {
-        Body::from(bytes)
     } else if len <= SMALL_FILE {
-        Body::from(read_exact_len(&mut file, len)?)
+        match buffered {
+            Some(bytes) => Body::from(bytes),
+            None => Body::from(read_exact_len(&mut file, len)?),
+        }
     } else {
+        if buffered.is_some() {
+            file.seek(SeekFrom::Start(0))?;
+        }
         Body::from_stream(FileChunks {
             file,
             remaining: len,
@@ -833,7 +857,7 @@ fn respond_disk(
         })
         .with_length(len)
     };
-    Ok(ok(body, content_type, cache_control, etag))
+    Ok(ok(request, body, len, content_type, cache_control, etag))
 }
 
 fn header_etag(etag: &str) -> HeaderValue {
@@ -848,23 +872,60 @@ fn read_exact_len(file: &mut File, len: u64) -> io::Result<Bytes> {
     Ok(Bytes::from(bytes))
 }
 
+/// Builds a `200` for a file of `len` bytes.
+///
+/// A `HEAD` response gets `Content-Length`, as its body is empty or
+/// discarded by the router, so its headers match `GET` and layers can tell
+/// an empty file from a body skipped for `HEAD`. `GET` leaves it to the
+/// server, which takes it from the body, so a layer that rewrites the body
+/// doesn't send a stale length.
 fn ok(
+    request: &HttpRequest<Body>,
     body: Body,
+    len: u64,
     content_type: HeaderValue,
     cache_control: HeaderValue,
     etag: HeaderValue,
 ) -> HttpResponse<Body> {
     let mut response = HttpResponse::new(body);
     let headers = response.headers_mut();
-    *headers = HeaderMap::with_capacity(4);
+    *headers = HeaderMap::with_capacity(5);
     headers.insert(CONTENT_TYPE, content_type);
+    if request.method() == http::Method::HEAD {
+        headers.insert(CONTENT_LENGTH, HeaderValue::from(len));
+    }
     headers.insert(CACHE_CONTROL, cache_control);
     headers.insert(ETAG, etag);
     response
 }
 
-fn not_modified(etag: HeaderValue, cache_control: HeaderValue) -> HttpResponse<Body> {
+/// Whether a `HEAD` response can skip its body.
+///
+/// The router discards it anyway, so it's only built when a router layer
+/// reads `HEAD` bodies of this `Content-Type`, such as response compression.
+fn strip_head_body(request: &HttpRequest<Body>, content_type: &HeaderValue) -> bool {
+    request.method() == http::Method::HEAD
+        && !request
+            .extensions()
+            .get::<ruse::HeadBodyRequested>()
+            .is_some_and(|marker| {
+                content_type
+                    .to_str()
+                    .is_ok_and(|content_type| marker.wants(content_type))
+            })
+}
+
+fn not_modified(
+    content_type: HeaderValue,
+    etag: HeaderValue,
+    cache_control: HeaderValue,
+) -> HttpResponse<Body> {
     let mut response = empty(StatusCode::NOT_MODIFIED);
+    // RFC 9110 discourages representation metadata on a `304`, so the type
+    // travels as an extension for layers rather than as a header.
+    response
+        .extensions_mut()
+        .insert(ruse::NotModifiedContentType(content_type));
     let headers = response.headers_mut();
     *headers = HeaderMap::with_capacity(2);
     headers.insert(ETAG, etag);
