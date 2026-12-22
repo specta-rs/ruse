@@ -488,7 +488,7 @@ impl StaticAssets {
     /// ```
     pub fn into_router(self) -> Router {
         Router::new().fallback(move |request| {
-            let response = self.serve_routed(&request);
+            let response = self.serve(&request);
             async move { response }
         })
     }
@@ -526,7 +526,7 @@ impl StaticAssets {
     /// ```
     pub fn attach(self, router: Router) -> Router {
         router.fallback(move |request| {
-            let response = self.serve_routed(&request);
+            let response = self.serve(&request);
             async move { response }
         })
     }
@@ -535,9 +535,11 @@ impl StaticAssets {
     ///
     /// [`attach`](Self::attach) and [`into_router`](Self::into_router) serve
     /// the same site from the router fallback; call this directly to serve the
-    /// site from a custom fallback or another server. Only the method, path and
-    /// `If-None-Match` headers are read; the query string and body are
-    /// ignored.
+    /// site from a custom fallback or another server. Only the method, path,
+    /// `If-None-Match` headers and the router's internal layer marker are
+    /// read; the query string and body are ignored. When called from a router
+    /// fallback with response layers, a `HEAD` request gets the representation
+    /// body so layers can see it, and the router discards the body.
     ///
     /// The path is handled as follows:
     ///
@@ -590,15 +592,6 @@ impl StaticAssets {
     /// assert_eq!(post.headers()["allow"], "GET, HEAD");
     /// ```
     pub fn serve(&self, request: &HttpRequest<Body>) -> HttpResponse<Body> {
-        self.serve_inner(request, true)
-    }
-
-    /// Serves a router fallback request.
-    ///
-    /// `HEAD` gets the same body as `GET` so layers such as response
-    /// compression see the representation; the router discards the body after
-    /// wrapping the response.
-    fn serve_routed(&self, request: &HttpRequest<Body>) -> HttpResponse<Body> {
         let layered = request
             .extensions()
             .get::<ruse::ResponseLayersPresent>()

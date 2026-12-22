@@ -230,6 +230,23 @@ async fn head_reaches_layers_with_the_representation_body() {
         capture.0.lock().unwrap().as_deref(),
         Some(b"<html>root</html>".as_slice())
     );
+
+    let capture = Capture(Arc::new(Mutex::new(None)));
+    let assets = site.assets();
+    let router = Router::new()
+        .fallback(move |request| {
+            let assets = assets.clone();
+            async move { assets.serve(&request) }
+        })
+        .layer(capture.clone());
+
+    let response = router.handle(request(Method::HEAD, "/", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await.len(), 0);
+    assert_eq!(
+        capture.0.lock().unwrap().as_deref(),
+        Some(b"<html>root</html>".as_slice())
+    );
 }
 
 #[tokio::test]

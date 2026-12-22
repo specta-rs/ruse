@@ -337,20 +337,26 @@ async fn skips_small_streamed_incompressible_encoded_and_range_responses() {
 }
 
 #[tokio::test]
-async fn leaves_validators_alone_when_response_is_not_encoded() {
+async fn weakens_validators_when_encoding_is_negotiated_even_if_not_encoded() {
     let tiny = router(usize::MAX);
     let response = send(&tiny, "/json", Some("br"), false).await;
     assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
     assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
-    assert_eq!(response.headers()[header::ETAG], r#""abc""#);
+    assert_eq!(response.headers()[header::ETAG], r#"W/"abc""#);
     for name in ["content-digest", "repr-digest", "digest"] {
-        assert!(response.headers().contains_key(name));
+        assert!(!response.headers().contains_key(name));
     }
 
     let streaming = router(0);
     let response = send(&streaming, "/stream", Some("br"), false).await;
     assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+    assert_eq!(response.headers()[header::ETAG], r#"W/"abc""#);
+
+    let response = send(&tiny, "/json", None, false).await;
     assert_eq!(response.headers()[header::ETAG], r#""abc""#);
+    for name in ["content-digest", "repr-digest", "digest"] {
+        assert!(response.headers().contains_key(name));
+    }
 }
 
 #[tokio::test]
@@ -382,9 +388,9 @@ async fn not_modified_keeps_vary_and_weak_etag_consistent() {
         )
         .await;
         assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
-        assert_eq!(response.headers()[header::ETAG], r#""abc""#);
+        assert_eq!(response.headers()[header::ETAG], r#"W/"abc""#);
         assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
-        assert_eq!(response.headers()["digest"], "sha-256=abc");
+        assert!(!response.headers().contains_key("digest"));
     }
 
     let response = send_headers(
