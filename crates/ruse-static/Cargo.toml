@@ -9,7 +9,14 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = []
+# Serve embedded files stored Brotli-compressed (`StaticAssets::embedded_with_brotli`),
+# decompressing them in memory for clients that don't accept `br`.
+brotli = ["dep:brotli-decompressor"]
+
 [dependencies]
+brotli-decompressor = { workspace = true, optional = true }
 futures-core.workspace = true
 http.workspace = true
 ruse.workspace = true
@@ -18,6 +25,7 @@ sha2.workspace = true
 specta = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
+brotli.workspace = true
 ruse = { workspace = true, features = ["compression"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 # Path-only, so it is stripped on publish: the `bundled!` docs show a build

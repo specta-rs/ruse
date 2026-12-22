@@ -32,6 +32,7 @@ futures-core = "0.3"
 futures-sink = "0.3"
 futures-util = { version = "0.3", default-features = false }
 brotli = "8"
+brotli-decompressor = "5"
 # `runtime_detection` lets zlib-rs use SIMD the CPU supports, such as AVX2.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 multer = "3"

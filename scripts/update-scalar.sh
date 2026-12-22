@@ -1,6 +1,8 @@
 #!/bin/sh
 # Download a pinned Scalar browser bundle, verify it, and regenerate the
 # constants and asset that ruse-openapi's Scalar UI ships.
+#
+# The asset is stored Brotli-compressed, so this needs the `brotli` CLI.
 set -eu
 
 version="${1:?usage: scripts/update-scalar.sh <version>}"
@@ -14,7 +16,9 @@ curl -fsSL "$url" -o "$tmp"
 integrity="sha384-$(openssl dgst -sha384 -binary "$tmp" | openssl base64 -A)"
 
 mkdir -p "$root/crates/ruse-openapi/assets/scalar" "$root/crates/ruse-openapi/src/scalar"
-cp "$tmp" "$root/crates/ruse-openapi/assets/scalar/standalone.js"
+# Quality 11 with the largest browser-supported window gives the smallest
+# file; ruse-openapi embeds it as-is.
+brotli -q 11 -w 24 -f -o "$root/crates/ruse-openapi/assets/scalar/standalone.js.br" "$tmp"
 
 cat > "$root/crates/ruse-openapi/src/scalar/generated.rs" <<EOF
 //! The pinned Scalar browser bundle used by CDN mode.

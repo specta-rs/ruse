@@ -1612,6 +1612,8 @@ dependencies = [
 name = "ruse-static"
 version = "0.2.10"
 dependencies = [
+ "brotli",
+ "brotli-decompressor",
  "futures-core",
  "http",
  "ruse",
@@ -1625,6 +1627,10 @@ dependencies = [
 [[package]]
 name = "ruse-static-build"
 version = "0.2.10"
+dependencies = [
+ "brotli",
+ "sha2",
+]
 
 [[package]]
 name = "ruse-tracing"

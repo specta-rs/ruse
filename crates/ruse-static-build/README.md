@@ -15,6 +15,18 @@ ruse-static = "0.2"
 ruse-static-build = "0.2"
 ```
 
+## Feature flags
+
+- `brotli` (off by default): release builds compress each file with Brotli (quality 11) and embed the compressed bytes when that saves at least a tenth of the file. Already-compressed types such as images and fonts are embedded as they are, and compressed output is cached in `OUT_DIR` by content hash, so only changed files are compressed again. Adds the `brotli` and `sha2` build dependencies. It requires `ruse-static`'s `brotli` feature; enabling only this one fails to compile with a message saying so.
+
+```toml
+[dependencies]
+ruse-static = { version = "0.2", features = ["brotli"] }
+
+[build-dependencies]
+ruse-static-build = { version = "0.2", features = ["brotli"] }
+```
+
 ## Documentation
 
 - [API documentation](https://docs.rs/ruse-static-build)

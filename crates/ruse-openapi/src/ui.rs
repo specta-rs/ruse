@@ -4,6 +4,11 @@ use ruse::{Endpoint, ErasedEndpoint, Input, Response, Responses, WithHeaders, re
 use specta::{Type, Types, datatype::DataType};
 
 use ruse_static::conditional::{self, ConditionalHeaders, EntityHeaders};
+#[cfg(any(
+    all(feature = "scalar-bundled", not(feature = "scalar-cdn")),
+    all(feature = "swagger-bundled", not(feature = "swagger-cdn")),
+))]
+use ruse_static::precompressed::{Precompressed, accepts_brotli_values};
 
 /// The content type of a generated HTML page.
 pub(crate) const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
@@ -37,12 +42,40 @@ impl From<Asset> for ruse::bytes::Bytes {
     }
 }
 
-/// An endpoint serving one [`Asset`].
+/// The request header that picks a bundled asset's representation.
 #[cfg(any(
     all(feature = "scalar-bundled", not(feature = "scalar-cdn")),
     all(feature = "swagger-bundled", not(feature = "swagger-cdn")),
 ))]
-type AssetApi = Endpoint<Input, response::Ok<ruse::Bytes<Asset>>>;
+#[derive(Debug, serde::Deserialize, Type)]
+pub(crate) struct AcceptEncoding {
+    /// Every `Accept-Encoding` field line.
+    #[serde(rename = "accept-encoding")]
+    accept_encoding: Option<Vec<String>>,
+}
+
+/// The headers of a bundled asset response.
+#[cfg(any(
+    all(feature = "scalar-bundled", not(feature = "scalar-cdn")),
+    all(feature = "swagger-bundled", not(feature = "swagger-cdn")),
+))]
+#[derive(Debug, serde::Serialize, Type)]
+pub(crate) struct EncodingHeaders {
+    /// `br` when the embedded Brotli bytes are sent as they are; absent
+    /// when they were decompressed.
+    #[serde(rename = "content-encoding")]
+    content_encoding: Option<&'static str>,
+    /// Always `accept-encoding`: the representation depends on it.
+    vary: &'static str,
+}
+
+/// An endpoint serving one Brotli-compressed asset.
+#[cfg(any(
+    all(feature = "scalar-bundled", not(feature = "scalar-cdn")),
+    all(feature = "swagger-bundled", not(feature = "swagger-cdn")),
+))]
+type AssetApi =
+    Endpoint<Input<(), (), AcceptEncoding>, response::Ok<ruse::Bytes<Asset>, EncodingHeaders>>;
 
 /// An endpoint serving one revalidatable HTML page.
 type PageApi = Endpoint<
@@ -53,8 +86,12 @@ type PageApi = Endpoint<
     ),
 >;
 
-/// Builds an endpoint that serves `asset` as `content_type` with a fixed
-/// `cache_control` header.
+/// Builds an endpoint that serves the Brotli-compressed `asset` as
+/// `content_type` with a fixed `cache_control` header.
+///
+/// The binary only holds the compressed bytes. A client that accepts `br`
+/// gets them as they are, with `Content-Encoding: br`; any other client gets
+/// them decompressed in memory, once per process, on its first request.
 ///
 /// Its operation id is `"{docs}.{id}"`, namespaced by the docs path so
 /// several docs routers can be merged into one router.
@@ -68,7 +105,7 @@ pub(crate) fn asset_endpoint(
     path: &'static str,
     content_type: &'static str,
     cache_control: &'static str,
-    asset: Asset,
+    asset: &'static Precompressed,
 ) -> ErasedEndpoint {
     // Operation ids are `&'static str`. A docs router is built once, so the
     // few bytes leaked per asset are bounded by the number of docs routers.
@@ -80,9 +117,25 @@ pub(crate) fn asset_endpoint(
                 .content_type(content_type)
                 .header("cache-control", cache_control),
         )
-        .handle(move |_request| {
-            let asset = asset.clone();
-            async move { Ok(Responses::new(asset)) }
+        .handle(move |request| {
+            let brotli = request
+                .headers
+                .accept_encoding
+                .as_deref()
+                .is_some_and(|values| accepts_brotli_values(values.iter().map(String::as_str)));
+            let (bytes, content_encoding) = if brotli {
+                (ruse::bytes::Bytes::from_static(asset.brotli()), Some("br"))
+            } else {
+                let bytes = asset
+                    .decompressed()
+                    .expect("the bundled documentation assets are valid Brotli");
+                (bytes, None)
+            };
+            let headers = EncodingHeaders {
+                content_encoding,
+                vary: "accept-encoding",
+            };
+            async move { Ok(Responses::new(WithHeaders(Asset(bytes), headers))) }
         })
 }
 

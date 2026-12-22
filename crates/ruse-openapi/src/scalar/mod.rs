@@ -42,6 +42,11 @@
 //! When both features are enabled, `scalar-cdn` takes precedence. Bundled
 //! assets are served with an immutable cache header and a versioned URL, while
 //! the page itself is revalidated every time.
+//!
+//! The bundled script is compiled in Brotli-compressed, which keeps it to
+//! about a quarter of its size. Browsers that accept `br` are sent those
+//! bytes as they are; other clients get the script decompressed in memory,
+//! once per process, on their first request.
 #![forbid(unsafe_code)]
 
 use ruse::Router;
@@ -55,9 +60,12 @@ mod generated;
 #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
 const JAVASCRIPT_CONTENT_TYPE: &str = "application/javascript; charset=utf-8";
 
-/// The pinned Scalar browser bundle.
+/// The pinned Scalar browser bundle, Brotli-compressed.
 #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
-const STANDALONE: &str = include_str!("../../assets/scalar/standalone.js");
+static STANDALONE: ruse_static::precompressed::Precompressed =
+    ruse_static::precompressed::Precompressed::new(include_bytes!(
+        "../../assets/scalar/standalone.js.br"
+    ));
 
 /// Serves the Scalar API reference at `path`, reading the document from
 /// `spec_url`.
@@ -233,7 +241,7 @@ impl Docs {
             "/scalar.js",
             JAVASCRIPT_CONTENT_TYPE,
             ui::IMMUTABLE_CACHE,
-            Asset(ruse::bytes::Bytes::from_static(STANDALONE.as_bytes())),
+            &STANDALONE,
         ));
 
         ui::mount(path, docs)
@@ -310,7 +318,7 @@ mod tests {
                 .strip_prefix("sha384-")
                 .expect("the integrity hash is SHA-384");
             let actual = base64::engine::general_purpose::STANDARD
-                .encode(Sha384::digest(STANDALONE.as_bytes()));
+                .encode(Sha384::digest(STANDALONE.decompressed().unwrap()));
             assert_eq!(actual, expected);
         }
     }

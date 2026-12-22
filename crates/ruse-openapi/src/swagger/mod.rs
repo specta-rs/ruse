@@ -42,6 +42,11 @@
 //! When both features are enabled, `swagger-cdn` takes precedence. Bundled
 //! assets are served with an immutable cache header and a versioned URL, while
 //! the page itself is revalidated every time.
+//!
+//! The bundled assets are compiled in Brotli-compressed, which keeps them to
+//! about a fifth of their size. Browsers that accept `br` are sent those
+//! bytes as they are; other clients get the assets decompressed in memory,
+//! once per process, on their first request.
 #![forbid(unsafe_code)]
 
 use ruse::Router;
@@ -59,13 +64,19 @@ const JAVASCRIPT_CONTENT_TYPE: &str = "application/javascript; charset=utf-8";
 #[cfg(all(feature = "swagger-bundled", not(feature = "swagger-cdn")))]
 const CSS_CONTENT_TYPE: &str = "text/css; charset=utf-8";
 
-/// The pinned Swagger UI bundle.
+/// The pinned Swagger UI bundle, Brotli-compressed.
 #[cfg(all(feature = "swagger-bundled", not(feature = "swagger-cdn")))]
-const BUNDLE: &str = include_str!("../../assets/swagger/swagger-ui-bundle.js");
+static BUNDLE: ruse_static::precompressed::Precompressed =
+    ruse_static::precompressed::Precompressed::new(include_bytes!(
+        "../../assets/swagger/swagger-ui-bundle.js.br"
+    ));
 
-/// The pinned Swagger UI stylesheet.
+/// The pinned Swagger UI stylesheet, Brotli-compressed.
 #[cfg(all(feature = "swagger-bundled", not(feature = "swagger-cdn")))]
-const CSS: &str = include_str!("../../assets/swagger/swagger-ui.css");
+static CSS: ruse_static::precompressed::Precompressed =
+    ruse_static::precompressed::Precompressed::new(include_bytes!(
+        "../../assets/swagger/swagger-ui.css.br"
+    ));
 
 /// Serves Swagger UI at `path`, reading the document from `spec_url`.
 ///
@@ -241,7 +252,7 @@ impl Docs {
                 "/swagger-ui.css",
                 CSS_CONTENT_TYPE,
                 ui::IMMUTABLE_CACHE,
-                Asset(ruse::bytes::Bytes::from_static(CSS.as_bytes())),
+                &CSS,
             ))
             .with(ui::asset_endpoint(
                 path,
@@ -249,7 +260,7 @@ impl Docs {
                 "/swagger-ui.js",
                 JAVASCRIPT_CONTENT_TYPE,
                 ui::IMMUTABLE_CACHE,
-                Asset(ruse::bytes::Bytes::from_static(BUNDLE.as_bytes())),
+                &BUNDLE,
             ));
 
         ui::mount(path, docs)
@@ -330,14 +341,14 @@ mod tests {
         #[test]
         fn the_bundled_assets_match_the_cdn_integrity_hashes() {
             for (asset, integrity) in [
-                (BUNDLE, generated::CDN_BUNDLE_INTEGRITY),
-                (CSS, generated::CDN_CSS_INTEGRITY),
+                (&BUNDLE, generated::CDN_BUNDLE_INTEGRITY),
+                (&CSS, generated::CDN_CSS_INTEGRITY),
             ] {
                 let expected = integrity
                     .strip_prefix("sha384-")
                     .expect("the integrity hash is SHA-384");
                 let actual = base64::engine::general_purpose::STANDARD
-                    .encode(Sha384::digest(asset.as_bytes()));
+                    .encode(Sha384::digest(asset.decompressed().unwrap()));
                 assert_eq!(actual, expected);
             }
         }

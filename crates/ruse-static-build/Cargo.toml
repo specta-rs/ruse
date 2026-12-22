@@ -9,7 +9,15 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = []
+# Compress release bundles with Brotli at build time. Requires the `brotli`
+# feature of `ruse-static` in the package that loads the bundle.
+brotli = ["dep:brotli", "dep:sha2"]
+
 [dependencies]
+brotli = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true

@@ -60,12 +60,64 @@ async fn serves_the_page_and_the_bundled_script() {
         "public, max-age=31536000, immutable"
     );
     assert!(body.starts_with(b"(function(){try{"));
-    let expected = std::fs::read(concat!(
+    assert!(headers.get("content-encoding").is_none());
+    assert_eq!(headers.get("vary").unwrap(), "accept-encoding");
+    let compressed = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/assets/scalar/standalone.js"
+        "/assets/scalar/standalone.js.br"
     ))
     .unwrap();
+    let expected = ruse_static::precompressed::Precompressed::new(compressed.leak())
+        .decompressed()
+        .unwrap();
     assert_eq!(body, expected);
+
+    // A client that accepts Brotli gets the embedded bytes as they are.
+    let (status, headers, body) = send_with_headers(
+        &router,
+        "/docs/scalar.js",
+        &[("accept-encoding", "gzip, deflate, br")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("content-encoding").unwrap(), "br");
+    assert_eq!(headers.get("vary").unwrap(), "accept-encoding");
+    assert_eq!(
+        headers.get("content-type").unwrap(),
+        "application/javascript; charset=utf-8"
+    );
+    let compressed = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/scalar/standalone.js.br"
+    ))
+    .unwrap();
+    assert_eq!(body, compressed);
+}
+
+#[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
+#[tokio::test]
+async fn a_compression_layer_leaves_the_brotli_script_alone() {
+    let router =
+        ruse_openapi::scalar::docs("/docs", "/openapi.json").layer(ruse::Compression::new());
+
+    let (status, headers, body) =
+        send_with_headers(&router, "/docs/scalar.js", &[("accept-encoding", "br")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("content-encoding").unwrap(), "br");
+    assert_eq!(headers.get_all("vary").iter().count(), 1);
+    let compressed = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/scalar/standalone.js.br"
+    ))
+    .unwrap();
+    assert_eq!(body, compressed);
+
+    // A gzip-only client gets the decompressed script, gzipped by the layer.
+    let (status, headers, _) =
+        send_with_headers(&router, "/docs/scalar.js", &[("accept-encoding", "gzip")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("content-encoding").unwrap(), "gzip");
+    assert_eq!(headers.get_all("vary").iter().count(), 1);
 }
 
 #[tokio::test]

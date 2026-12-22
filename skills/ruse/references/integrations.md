@@ -139,3 +139,11 @@ win and a router can have only one attached site (use `into_router()` +
 `Router::nest` for several). Assets get `ETag`s and answer conditional
 `GET`/`HEAD` with `304`. Use `.exclude_prefix("/api")` so unknown API paths
 404 instead of getting the SPA index.
+
+To keep embedded assets small, enable the `brotli` feature on **both**
+crates (`ruse-static = { features = ["brotli"] }` and
+`ruse-static-build = { features = ["brotli"] }` under build-dependencies).
+Release builds then embed files Brotli-compressed; `br` clients get them
+as-is and others get an in-memory decompressed copy. Enabling only the
+build crate's feature is a compile error that names the missing feature.
+`ruse-openapi`'s `*-bundled` features already enable `ruse-static/brotli`.

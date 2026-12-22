@@ -21,6 +21,8 @@ use ruse::{
 };
 
 use crate::conditional::{etag, etag_matches_headers, etag_reader};
+#[cfg(feature = "brotli")]
+use crate::precompressed::{BrotliFile, Precompressed, accepts_brotli, brotli_etag};
 
 const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
 const HTML_CACHE: &str = "no-cache";
@@ -78,10 +80,26 @@ struct EmbeddedSite {
 /// An embedded file with its response headers computed up front.
 #[derive(Debug)]
 struct EmbeddedEntry {
-    bytes: &'static [u8],
+    body: EmbeddedBody,
+    /// The `ETag` of the uncompressed bytes.
     etag: HeaderValue,
     content_type: HeaderValue,
     cache_control: HeaderValue,
+}
+
+#[derive(Debug)]
+enum EmbeddedBody {
+    Plain(&'static [u8]),
+    /// Brotli bytes, sent as they are to clients that accept `br` and
+    /// decompressed once for the rest.
+    #[cfg(feature = "brotli")]
+    Brotli {
+        file: Precompressed,
+        /// The decompressed length.
+        len: u64,
+        /// The `ETag` of the Brotli representation.
+        etag: HeaderValue,
+    },
 }
 
 #[derive(Debug)]
@@ -191,13 +209,8 @@ enum Source {
 }
 
 /// A file that exists, ready to answer a request.
-enum Resource {
-    Embedded {
-        bytes: &'static [u8],
-        etag: HeaderValue,
-        content_type: HeaderValue,
-        cache_control: HeaderValue,
-    },
+enum Resource<'s> {
+    Embedded(&'s EmbeddedEntry),
     Disk {
         file: File,
         path: PathBuf,
@@ -336,13 +349,92 @@ impl StaticAssets {
     /// # }
     /// ```
     pub fn embedded(files: &'static [EmbeddedFile]) -> Self {
-        let mut entries: HashMap<&'static str, EmbeddedEntry> = HashMap::with_capacity(files.len());
-        for file in files {
+        Self::new(Source::Embedded(Arc::new(EmbeddedSite {
+            files: embedded_entries(files, 0),
+        })))
+    }
+
+    /// Serves files embedded in the binary, some of them Brotli-compressed.
+    ///
+    /// `files` are served like [`embedded`](Self::embedded). Each
+    /// [`BrotliFile`] is kept compressed in the binary and served two ways:
+    ///
+    /// - a client whose `Accept-Encoding` allows `br` (see
+    ///   [`accepts_brotli`](crate::precompressed::accepts_brotli)) gets the
+    ///   compressed bytes as they are, with `Content-Encoding: br` and the
+    ///   file's `ETag` with `-br` added inside the quotes;
+    /// - any other client gets the decompressed bytes and the file's `ETag`.
+    ///   The file is decompressed in memory on its first such request, and the
+    ///   copy is kept for the life of the site.
+    ///
+    /// Both representations carry `Vary: Accept-Encoding`. A `304` only
+    /// matches the `ETag` of the representation the request would get. The
+    /// `br` representation already has a `Content-Encoding`, so a
+    /// [`Compression`](https://docs.rs/ruse/latest/ruse/struct.Compression.html)
+    /// layer passes it through untouched; the decompressed one may still be
+    /// encoded by it, for example with gzip.
+    ///
+    /// `ETag`s of `files` are computed here; those of `brotli` come from
+    /// [`BrotliFile::etag`], so nothing is decompressed up front. When two
+    /// entries have the same path (after removing a leading `/`), the first
+    /// one wins, with `files` before `brotli`.
+    /// [`bundled!`](crate::bundled) calls this in release builds when
+    /// `ruse-static-build`'s `brotli` feature is enabled.
+    ///
+    /// Requires the `brotli` feature.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use http::{Request, StatusCode};
+    /// use ruse::{Body, Router};
+    /// use ruse_static::{BrotliFile, EmbeddedFile, StaticAssets};
+    ///
+    /// static FILES: &[EmbeddedFile] = &[EmbeddedFile { path: "index.html", bytes: b"<h1>Hi</h1>" }];
+    /// static BROTLI: &[BrotliFile] = &[BrotliFile {
+    ///     path: "app.js",
+    ///     // `printf 'console.log(1)' | brotli -q 11`
+    ///     bytes: &[
+    ///         0x8f, 0x06, 0x80, 0x63, 0x6f, 0x6e, 0x73, 0x6f, 0x6c, 0x65, 0x2e, 0x6c,
+    ///         0x6f, 0x67, 0x28, 0x31, 0x29, 0x03,
+    ///     ],
+    ///     etag: "\"0a286891c11c056e1ab5bfc25bf5d6b2f5b06d38eac10944f678fd8a2e70c393\"",
+    ///     len: 14,
+    /// }];
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = StaticAssets::embedded_with_brotli(FILES, BROTLI).attach(Router::new());
+    ///
+    /// let request = Request::get("/app.js").header("accept-encoding", "gzip, br");
+    /// let response = router.handle(request.body(Body::empty()).unwrap()).await;
+    /// assert_eq!(response.headers()["content-encoding"], "br");
+    /// assert_eq!(response.headers()["vary"], "accept-encoding");
+    /// assert_eq!(response.into_body().collect().await.unwrap().len(), 18);
+    ///
+    /// let response = router.handle(Request::get("/app.js").body(Body::empty()).unwrap()).await;
+    /// assert_eq!(response.status(), StatusCode::OK);
+    /// assert!(response.headers().get("content-encoding").is_none());
+    /// assert_eq!(&response.into_body().collect().await.unwrap()[..], b"console.log(1)");
+    /// # }
+    /// ```
+    #[cfg(feature = "brotli")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "brotli")))]
+    pub fn embedded_with_brotli(
+        files: &'static [EmbeddedFile],
+        brotli: &'static [BrotliFile],
+    ) -> Self {
+        let mut entries = embedded_entries(files, brotli.len());
+        for file in brotli {
             entries
                 .entry(file.path.trim_start_matches('/'))
                 .or_insert_with_key(|path| EmbeddedEntry {
-                    bytes: file.bytes,
-                    etag: header_etag(&etag(file.bytes)),
+                    body: EmbeddedBody::Brotli {
+                        file: Precompressed::new(file.bytes),
+                        len: file.len,
+                        etag: header_etag(&brotli_etag(file.etag)),
+                    },
+                    etag: header_etag(file.etag),
                     content_type: HeaderValue::from_static(content_type(path)),
                     cache_control: HeaderValue::from_static(cache_control(path)),
                 });
@@ -665,7 +757,7 @@ impl StaticAssets {
         &self,
         relative: &'a str,
         trailing_slash: bool,
-    ) -> io::Result<Option<(Cow<'a, str>, Resource)>> {
+    ) -> io::Result<Option<(Cow<'a, str>, Resource<'_>)>> {
         if relative.is_empty() {
             return Ok(self
                 .read("index.html")?
@@ -682,14 +774,9 @@ impl StaticAssets {
             .map(|resource| (Cow::Owned(index), resource)))
     }
 
-    fn read(&self, relative: &str) -> io::Result<Option<Resource>> {
+    fn read(&self, relative: &str) -> io::Result<Option<Resource<'_>>> {
         match &self.source {
-            Source::Embedded(site) => Ok(site.files.get(relative).map(|file| Resource::Embedded {
-                bytes: file.bytes,
-                etag: file.etag.clone(),
-                content_type: file.content_type.clone(),
-                cache_control: file.cache_control.clone(),
-            })),
+            Source::Embedded(site) => Ok(site.files.get(relative).map(Resource::Embedded)),
             Source::Disk(site) => read_disk(site, relative),
         }
     }
@@ -698,26 +785,10 @@ impl StaticAssets {
         &self,
         request: &HttpRequest<Body>,
         relative: &str,
-        resource: Resource,
+        resource: Resource<'_>,
     ) -> HttpResponse<Body> {
         match resource {
-            Resource::Embedded {
-                bytes,
-                etag,
-                content_type,
-                cache_control,
-            } => {
-                if etag_matches_headers(request.headers(), &etag) {
-                    return not_modified(content_type, etag, cache_control);
-                }
-                let len = bytes.len() as u64;
-                let body = if strip_head_body(request, &content_type) {
-                    Body::empty()
-                } else {
-                    Body::from(bytes)
-                };
-                ok(request, body, len, content_type, cache_control, etag)
-            }
+            Resource::Embedded(entry) => respond_embedded(request, entry),
             Resource::Disk {
                 file,
                 path,
@@ -738,7 +809,7 @@ impl StaticAssets {
 
 /// Opens `relative` below the disk root, if it's a regular file whose real
 /// path is inside the root.
-fn read_disk(site: &DiskSite, relative: &str) -> io::Result<Option<Resource>> {
+fn read_disk(site: &DiskSite, relative: &str) -> io::Result<Option<Resource<'static>>> {
     let Some(path) = disk_path(&site.root, relative) else {
         return Ok(None);
     };
@@ -860,6 +931,119 @@ fn respond_disk(
     Ok(ok(request, body, len, content_type, cache_control, etag))
 }
 
+/// The entries for plain embedded `files`, with room for `extra` more.
+fn embedded_entries(
+    files: &'static [EmbeddedFile],
+    extra: usize,
+) -> HashMap<&'static str, EmbeddedEntry> {
+    let mut entries = HashMap::with_capacity(files.len() + extra);
+    for file in files {
+        entries
+            .entry(file.path.trim_start_matches('/'))
+            .or_insert_with_key(|path| EmbeddedEntry {
+                body: EmbeddedBody::Plain(file.bytes),
+                etag: header_etag(&etag(file.bytes)),
+                content_type: HeaderValue::from_static(content_type(path)),
+                cache_control: HeaderValue::from_static(cache_control(path)),
+            });
+    }
+    entries
+}
+
+fn respond_embedded(request: &HttpRequest<Body>, entry: &EmbeddedEntry) -> HttpResponse<Body> {
+    let content_type = entry.content_type.clone();
+    let cache_control = entry.cache_control.clone();
+    match &entry.body {
+        EmbeddedBody::Plain(bytes) => {
+            let etag = entry.etag.clone();
+            if etag_matches_headers(request.headers(), &etag) {
+                return not_modified(content_type, etag, cache_control);
+            }
+            let body = if strip_head_body(request, &content_type) {
+                Body::empty()
+            } else {
+                Body::from(*bytes)
+            };
+            ok(
+                request,
+                body,
+                bytes.len() as u64,
+                content_type,
+                cache_control,
+                etag,
+            )
+        }
+        #[cfg(feature = "brotli")]
+        EmbeddedBody::Brotli {
+            file,
+            len,
+            etag: brotli_etag,
+        } if accepts_brotli(request.headers()) => {
+            let etag = brotli_etag.clone();
+            let mut response = if etag_matches_headers(request.headers(), &etag) {
+                // Unlike `not_modified`, no `NotModifiedContentType`: the
+                // `200` this revalidates is already encoded, so a compression
+                // layer leaves its `ETag` alone, and must do the same here.
+                let mut response = empty(StatusCode::NOT_MODIFIED);
+                let headers = response.headers_mut();
+                *headers = HeaderMap::with_capacity(3);
+                headers.insert(ETAG, etag);
+                headers.insert(CACHE_CONTROL, cache_control);
+                response
+            } else {
+                let bytes = file.brotli();
+                // No layer transforms a body that already has a
+                // `Content-Encoding`, so `HEAD` never needs it.
+                let body = if request.method() == http::Method::HEAD {
+                    Body::empty()
+                } else {
+                    Body::from(bytes)
+                };
+                let mut response = ok(
+                    request,
+                    body,
+                    bytes.len() as u64,
+                    content_type,
+                    cache_control,
+                    etag,
+                );
+                response.headers_mut().insert(
+                    http::header::CONTENT_ENCODING,
+                    HeaderValue::from_static("br"),
+                );
+                response
+            };
+            response.headers_mut().insert(
+                http::header::VARY,
+                HeaderValue::from_static("accept-encoding"),
+            );
+            response
+        }
+        #[cfg(feature = "brotli")]
+        EmbeddedBody::Brotli { file, len, .. } => {
+            let etag = entry.etag.clone();
+            let mut response = if etag_matches_headers(request.headers(), &etag) {
+                not_modified(content_type, etag, cache_control)
+            } else {
+                let body = if strip_head_body(request, &content_type) {
+                    Body::empty()
+                } else {
+                    match file.decompressed_with_len(*len) {
+                        Some(bytes) => Body::from(bytes),
+                        None => return empty(StatusCode::INTERNAL_SERVER_ERROR),
+                    }
+                };
+                ok(request, body, *len, content_type, cache_control, etag)
+            };
+            response.headers_mut().insert(
+                http::header::VARY,
+                HeaderValue::from_static("accept-encoding"),
+            );
+            response
+        }
+    }
+}
+
 fn header_etag(etag: &str) -> HeaderValue {
     HeaderValue::from_str(etag).unwrap_or(HeaderValue::from_static(""))
 }
@@ -889,7 +1073,7 @@ fn ok(
 ) -> HttpResponse<Body> {
     let mut response = HttpResponse::new(body);
     let headers = response.headers_mut();
-    *headers = HeaderMap::with_capacity(5);
+    *headers = HeaderMap::with_capacity(6);
     headers.insert(CONTENT_TYPE, content_type);
     if request.method() == http::Method::HEAD {
         headers.insert(CONTENT_LENGTH, HeaderValue::from(len));
@@ -927,7 +1111,7 @@ fn not_modified(
         .extensions_mut()
         .insert(ruse::NotModifiedContentType(content_type));
     let headers = response.headers_mut();
-    *headers = HeaderMap::with_capacity(2);
+    *headers = HeaderMap::with_capacity(3);
     headers.insert(ETAG, etag);
     headers.insert(CACHE_CONTROL, cache_control);
     response

@@ -12,13 +12,16 @@ categories.workspace = true
 [features]
 default = []
 # Compile the Scalar browser bundle into the binary and serve it locally.
-scalar-bundled = []
+# The bundle is embedded Brotli-compressed, so this enables `ruse-static/brotli`.
+scalar-bundled = ["ruse-static/brotli"]
 # Load the Scalar browser bundle from jsDelivr. Takes precedence over
 # `scalar-bundled` when both are enabled, so the bundle is never compiled in.
 scalar-cdn = []
 # Compile the Swagger UI bundle and stylesheet into the binary and serve them
 # locally.
-swagger-bundled = []
+# The assets are embedded Brotli-compressed, so this enables
+# `ruse-static/brotli`.
+swagger-bundled = ["ruse-static/brotli"]
 # Load the Swagger UI bundle and stylesheet from jsDelivr. Takes precedence
 # over `swagger-bundled` when both are enabled, so the assets are never
 # compiled in.
@@ -35,6 +38,7 @@ specta-serde.workspace = true
 specta-jsonschema.workspace = true
 
 [dev-dependencies]
+ruse = { workspace = true, features = ["compression", "multipart"] }
 base64.workspace = true
 futures-util.workspace = true
 http.workspace = true

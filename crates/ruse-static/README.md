@@ -12,6 +12,15 @@ ruse = "0.2"
 ruse-static = "0.2"
 ```
 
+## Feature flags
+
+- `brotli` (off by default): serve embedded files that are stored Brotli-compressed, which keeps the binary small. Clients that accept `br` get the compressed bytes as they are; other clients get them decompressed in memory, once, on first request. Adds the `brotli-decompressor` dependency and enables `StaticAssets::embedded_with_brotli`, `BrotliFile` and the `precompressed` module. Pair it with `ruse-static-build`'s `brotli` feature so release bundles are compressed at build time.
+
+```toml
+[dependencies]
+ruse-static = { version = "0.2", features = ["brotli"] }
+```
+
 ## Documentation
 
 - [API documentation](https://docs.rs/ruse-static)

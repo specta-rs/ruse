@@ -1,6 +1,8 @@
 #!/bin/sh
 # Download pinned Swagger UI assets, verify them, and regenerate the
 # constants and assets that ruse-openapi's Swagger UI ships.
+#
+# The assets are stored Brotli-compressed, so this needs the `brotli` CLI.
 set -eu
 
 version="${1:?usage: scripts/update-swagger.sh <version>}"
@@ -18,7 +20,11 @@ bundle_integrity="sha384-$(openssl dgst -sha384 -binary "$tmp/swagger-ui-bundle.
 css_integrity="sha384-$(openssl dgst -sha384 -binary "$tmp/swagger-ui.css" | openssl base64 -A)"
 
 mkdir -p "$root/crates/ruse-openapi/assets/swagger" "$root/crates/ruse-openapi/src/swagger"
-cp "$tmp/swagger-ui-bundle.js" "$tmp/swagger-ui.css" "$root/crates/ruse-openapi/assets/swagger/"
+# Quality 11 with the largest browser-supported window gives the smallest
+# files; ruse-openapi embeds them as-is.
+for asset in swagger-ui-bundle.js swagger-ui.css; do
+  brotli -q 11 -w 24 -f -o "$root/crates/ruse-openapi/assets/swagger/$asset.br" "$tmp/$asset"
+done
 
 cat > "$root/crates/ruse-openapi/src/swagger/generated.rs" <<EOF
 //! The pinned Swagger UI assets used by CDN mode.

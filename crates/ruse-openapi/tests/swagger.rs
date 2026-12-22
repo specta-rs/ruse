@@ -60,12 +60,26 @@ async fn serves_the_page_and_the_bundled_assets() {
         headers.get("cache-control").unwrap(),
         "public, max-age=31536000, immutable"
     );
-    let expected = std::fs::read(concat!(
+    assert!(headers.get("content-encoding").is_none());
+    assert_eq!(headers.get("vary").unwrap(), "accept-encoding");
+    let compressed = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/assets/swagger/swagger-ui.css"
+        "/assets/swagger/swagger-ui.css.br"
     ))
     .unwrap();
+    let expected = ruse_static::precompressed::Precompressed::new(compressed.clone().leak())
+        .decompressed()
+        .unwrap();
     assert_eq!(body, expected);
+    let (status, headers, body) = send_with_headers(
+        &router,
+        "/docs/swagger-ui.css",
+        &[("accept-encoding", "br")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("content-encoding").unwrap(), "br");
+    assert_eq!(body, compressed);
 
     let (status, headers, body) = send(&router, "/docs/swagger-ui.js").await;
     assert_eq!(status, StatusCode::OK);
@@ -77,12 +91,22 @@ async fn serves_the_page_and_the_bundled_assets() {
         headers.get("cache-control").unwrap(),
         "public, max-age=31536000, immutable"
     );
-    let expected = std::fs::read(concat!(
+    assert!(headers.get("content-encoding").is_none());
+    assert_eq!(headers.get("vary").unwrap(), "accept-encoding");
+    let compressed = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/assets/swagger/swagger-ui-bundle.js"
+        "/assets/swagger/swagger-ui-bundle.js.br"
     ))
     .unwrap();
+    let expected = ruse_static::precompressed::Precompressed::new(compressed.clone().leak())
+        .decompressed()
+        .unwrap();
     assert_eq!(body, expected);
+    let (status, headers, body) =
+        send_with_headers(&router, "/docs/swagger-ui.js", &[("accept-encoding", "br")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("content-encoding").unwrap(), "br");
+    assert_eq!(body, compressed);
 }
 
 #[tokio::test]

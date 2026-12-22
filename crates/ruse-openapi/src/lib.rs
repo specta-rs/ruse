@@ -364,9 +364,9 @@
 //!
 //! | Feature | Adds | Assets |
 //! | --- | --- | --- |
-//! | `scalar-bundled` | [`scalar`](https://docs.rs/ruse-openapi/latest/ruse_openapi/scalar/) | The pinned Scalar bundle is compiled into the binary and served from `{path}/scalar.js`. Works offline. |
+//! | `scalar-bundled` | [`scalar`](https://docs.rs/ruse-openapi/latest/ruse_openapi/scalar/) | The pinned Scalar bundle is compiled into the binary Brotli-compressed and served from `{path}/scalar.js`. Works offline. Enables `ruse-static/brotli`. |
 //! | `scalar-cdn` | [`scalar`](https://docs.rs/ruse-openapi/latest/ruse_openapi/scalar/) | The page loads the pinned bundle from jsDelivr with a SHA-384 subresource integrity hash. Nothing is compiled in. |
-//! | `swagger-bundled` | [`swagger`](https://docs.rs/ruse-openapi/latest/ruse_openapi/swagger/) | The pinned Swagger UI script and stylesheet are compiled in and served from `{path}/swagger-ui.js` and `{path}/swagger-ui.css`. Works offline. |
+//! | `swagger-bundled` | [`swagger`](https://docs.rs/ruse-openapi/latest/ruse_openapi/swagger/) | The pinned Swagger UI script and stylesheet are compiled in Brotli-compressed and served from `{path}/swagger-ui.js` and `{path}/swagger-ui.css`. Works offline. Enables `ruse-static/brotli`. |
 //! | `swagger-cdn` | [`swagger`](https://docs.rs/ruse-openapi/latest/ruse_openapi/swagger/) | The page loads the pinned assets from jsDelivr with SHA-384 integrity hashes. Nothing is compiled in. |
 //!
 //! When both variants of one UI are enabled, for example by two crates in the
@@ -374,6 +374,13 @@
 //! compiled in. Bundled assets are served with an immutable cache header and
 //! a versioned URL; the pages themselves are revalidated with an `ETag` on
 //! every request.
+//!
+//! Bundled assets are stored Brotli-compressed, about a quarter of their
+//! original size. Browsers that accept `br` get those bytes as they are;
+//! other clients get the assets decompressed in memory, once per process, on
+//! their first request. This is why the bundled features enable
+//! `ruse-static`'s `brotli` feature (and its `brotli-decompressor`
+//! dependency); the CDN features add neither.
 //!
 //! ```toml
 //! [dependencies]
