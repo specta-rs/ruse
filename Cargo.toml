@@ -32,7 +32,8 @@ futures-core = "0.3"
 futures-sink = "0.3"
 futures-util = { version = "0.3", default-features = false }
 brotli = "8"
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+# `runtime_detection` lets zlib-rs use SIMD the CPU supports, such as AVX2.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 multer = "3"
 quick-xml = { version = "0.42", features = ["serialize"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

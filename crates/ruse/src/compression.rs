@@ -53,8 +53,9 @@
 //! them after encoding, and skips reading files for other `HEAD` requests.
 //!
 //! Each thread that encodes responses keeps a reusable gzip stream (about
-//! 256 KiB of window and hash tables) and an output buffer of up to 512 KiB,
-//! so encoding a response allocates little beyond the encoded body. No
+//! 256 KiB of window and hash tables), up to 4 MiB of Brotli buffers and an
+//! output buffer of up to 512 KiB, so encoding a response allocates little
+//! beyond the encoded body. No
 //! encoded output is cached: every response is encoded again, including the
 //! same static file on every request.
 //! `ruse-static` buffers files up to 256 KiB, so each `GET` of such a file
@@ -769,7 +770,7 @@ fn brotli(bytes: &[u8], out: &mut Vec<u8>, max: Option<usize>) -> Option<usize> 
     };
     use brotli::enc::interface;
 
-    let mut state = BrotliEncoderStateStruct::new(brotli::enc::StandardAlloc::default());
+    let mut state = BrotliEncoderStateStruct::new(BrotliPool);
     state.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, BROTLI_QUALITY);
     state.set_parameter(
         BrotliEncoderParameter::BROTLI_PARAM_LGWIN,
@@ -783,7 +784,7 @@ fn brotli(bytes: &[u8], out: &mut Vec<u8>, max: Option<usize>) -> Option<usize> 
         |_: &mut interface::PredictionModeContextMap<interface::InputReferenceMut<'_>>,
          _: &mut [interface::StaticCommand],
          _: interface::InputPair<'_>,
-         _: &mut brotli::enc::StandardAlloc| {};
+         _: &mut BrotliPool| {};
     let mut end = output_end(out, bytes.len(), max);
     let mut available_in = bytes.len();
     let mut in_offset = 0;
@@ -821,6 +822,113 @@ fn brotli(bytes: &[u8], out: &mut Vec<u8>, max: Option<usize>) -> Option<usize> 
     result
 }
 
+/// A Brotli allocator that keeps freed buffers per thread for the next
+/// encoder.
+///
+/// Brotli allocates about 20 buffers per stream, including hash tables of
+/// half a megabyte, even for small bodies. Freeing those large buffers
+/// returns them to the OS, so the next response pays for the system calls
+/// and page faults again. Reusing them keeps encoding allocation free once
+/// a thread has warmed up. Buffers are still filled with default values
+/// before Brotli sees them, as its allocator contract requires.
+#[derive(Clone, Copy, Debug, Default)]
+struct BrotliPool;
+
+/// The most buffer memory, in bytes, a thread keeps for Brotli.
+const MAX_POOLED_BYTES: usize = 4 * 1024 * 1024;
+
+/// Freed Brotli buffers, as a `Vec<Vec<T>>` per element type.
+#[derive(Default)]
+struct PooledBuffers {
+    lists: Vec<(std::any::TypeId, Box<dyn std::any::Any>)>,
+    bytes: usize,
+}
+
+impl PooledBuffers {
+    fn list<T: 'static>(&mut self) -> &mut Vec<Vec<T>> {
+        let id = std::any::TypeId::of::<T>();
+        let index = if let Some(index) = self.lists.iter().position(|(list, _)| *list == id) {
+            index
+        } else {
+            self.lists.push((id, Box::new(Vec::<Vec<T>>::new())));
+            self.lists.len() - 1
+        };
+        self.lists[index]
+            .1
+            .downcast_mut()
+            .expect("lists are keyed by their element type")
+    }
+}
+
+thread_local! {
+    static BROTLI_BUFFERS: std::cell::RefCell<PooledBuffers> = std::cell::RefCell::default();
+}
+
+/// A buffer from [`BrotliPool`].
+#[derive(Debug, Default)]
+struct PooledBuffer<T>(Vec<T>);
+
+impl<T> brotli::SliceWrapper<T> for PooledBuffer<T> {
+    fn slice(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T> brotli::SliceWrapperMut<T> for PooledBuffer<T> {
+    fn slice_mut(&mut self) -> &mut [T] {
+        &mut self.0
+    }
+}
+
+impl<T: Clone + Default + 'static> brotli::Allocator<T> for BrotliPool {
+    type AllocatedMemory = PooledBuffer<T>;
+
+    fn alloc_cell(&mut self, len: usize) -> PooledBuffer<T> {
+        if len == 0 {
+            return PooledBuffer(Vec::new());
+        }
+        let reused = BROTLI_BUFFERS
+            .try_with(|pool| {
+                let mut pool = pool.borrow_mut();
+                let list = pool.list::<T>();
+                // The smallest buffer that fits, so large ones stay
+                // available for large requests.
+                let index = list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, buffer)| buffer.capacity() >= len)
+                    .min_by_key(|(_, buffer)| buffer.capacity())
+                    .map(|(index, _)| index)?;
+                let buffer = list.swap_remove(index);
+                pool.bytes -= buffer.capacity() * size_of::<T>();
+                Some(buffer)
+            })
+            .ok()
+            .flatten();
+        let mut buffer = reused.unwrap_or_default();
+        buffer.clear();
+        buffer.resize(len, T::default());
+        PooledBuffer(buffer)
+    }
+
+    fn free_cell(&mut self, data: PooledBuffer<T>) {
+        let bytes = data.0.capacity() * size_of::<T>();
+        if bytes == 0 {
+            return;
+        }
+        // Dropped instead when the thread is shutting down or the pool is
+        // full.
+        let _ = BROTLI_BUFFERS.try_with(|pool| {
+            let mut pool = pool.borrow_mut();
+            if pool.bytes + bytes <= MAX_POOLED_BYTES {
+                pool.bytes += bytes;
+                pool.list::<T>().push(data.0);
+            }
+        });
+    }
+}
+
+impl brotli::enc::BrotliAlloc for BrotliPool {}
 /// The smallest Brotli window that holds `len` bytes, up to the default.
 ///
 /// A window larger than the body only costs memory: Brotli sizes its ring
