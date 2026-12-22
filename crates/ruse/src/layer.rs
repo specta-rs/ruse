@@ -232,16 +232,27 @@ pub trait ServerLayer: Send + Sync + 'static {
         request: &ServerRequest,
         next: ServerFuture,
     ) -> ServerFuture;
+
+    /// Whether this layer reads the body of `HEAD` responses.
+    ///
+    /// The router drops the body of every `HEAD` response after the layers
+    /// run. Fallback handlers such as `ruse-static` skip building that body
+    /// unless a layer returns `true` here, so a layer that derives headers
+    /// from the body, such as response compression setting
+    /// `Content-Encoding` and `Content-Length`, should return `true`.
+    /// Defaults to `false`.
+    fn reads_head_body(&self) -> bool {
+        false
+    }
 }
 
-/// Internal marker inserted on fallback requests when response layers run.
+/// Internal marker inserted on fallback requests when a layer reads the body
+/// of `HEAD` responses (see [`ServerLayer::reads_head_body`]).
 ///
-/// Layers such as response compression need the full representation body on a
-/// `HEAD` request; routers without layers can let handlers skip building it.
+/// Without it, handlers can skip building a `HEAD` body the router discards.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
-pub struct ResponseLayersPresent;
-
+pub struct HeadBodyRequested;
 /// Wraps `next` in every layer, oldest first so the newest is outermost.
 pub(crate) fn wrap(
     layers: &[Arc<dyn ServerLayer>],

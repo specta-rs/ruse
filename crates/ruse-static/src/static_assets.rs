@@ -536,10 +536,13 @@ impl StaticAssets {
     /// [`attach`](Self::attach) and [`into_router`](Self::into_router) serve
     /// the same site from the router fallback; call this directly to serve the
     /// site from a custom fallback or another server. Only the method, path,
-    /// `If-None-Match` headers and the router's internal layer marker are
-    /// read; the query string and body are ignored. When called from a router
-    /// fallback with response layers, a `HEAD` request gets the representation
-    /// body so layers can see it, and the router discards the body.
+    /// `If-None-Match` headers and the router's internal `HEAD` body marker
+    /// are read; the query string and body are ignored. When called from a
+    /// router fallback whose layers read `HEAD` bodies (see
+    /// [`ServerLayer::reads_head_body`](ruse::ServerLayer::reads_head_body)),
+    /// such as response compression, a `HEAD` request gets the
+    /// representation body so those layers can see it, and the router
+    /// discards the body.
     ///
     /// The path is handled as follows:
     ///
@@ -592,11 +595,11 @@ impl StaticAssets {
     /// assert_eq!(post.headers()["allow"], "GET, HEAD");
     /// ```
     pub fn serve(&self, request: &HttpRequest<Body>) -> HttpResponse<Body> {
-        let layered = request
+        let head_body = request
             .extensions()
-            .get::<ruse::ResponseLayersPresent>()
+            .get::<ruse::HeadBodyRequested>()
             .is_some();
-        self.serve_inner(request, !layered)
+        self.serve_inner(request, !head_body)
     }
 
     fn serve_inner(

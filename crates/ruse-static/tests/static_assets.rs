@@ -199,9 +199,13 @@ async fn head_reaches_layers_with_the_representation_body() {
     use ruse::{ErasedEndpoint, ServerFuture, ServerLayer, ServerRequest};
 
     #[derive(Clone)]
-    struct Capture(Arc<Mutex<Option<Vec<u8>>>>);
+    struct Capture(Arc<Mutex<Option<Vec<u8>>>>, bool);
 
     impl ServerLayer for Capture {
+        fn reads_head_body(&self) -> bool {
+            self.1
+        }
+
         fn wrap(
             &self,
             _endpoint: Option<&ErasedEndpoint>,
@@ -220,7 +224,7 @@ async fn head_reaches_layers_with_the_representation_body() {
     }
 
     let site = TempSite::new(&[("index.html", "<html>root</html>")]);
-    let capture = Capture(Arc::new(Mutex::new(None)));
+    let capture = Capture(Arc::new(Mutex::new(None)), true);
     let router = site.assets().attach(Router::new()).layer(capture.clone());
 
     let response = router.handle(request(Method::HEAD, "/", &[])).await;
@@ -231,7 +235,7 @@ async fn head_reaches_layers_with_the_representation_body() {
         Some(b"<html>root</html>".as_slice())
     );
 
-    let capture = Capture(Arc::new(Mutex::new(None)));
+    let capture = Capture(Arc::new(Mutex::new(None)), true);
     let assets = site.assets();
     let router = Router::new()
         .fallback(move |request| {
@@ -247,6 +251,13 @@ async fn head_reaches_layers_with_the_representation_body() {
         capture.0.lock().unwrap().as_deref(),
         Some(b"<html>root</html>".as_slice())
     );
+
+    // Layers that don't read HEAD bodies don't make the site build one.
+    let capture = Capture(Arc::new(Mutex::new(None)), false);
+    let router = site.assets().attach(Router::new()).layer(capture.clone());
+    let response = router.handle(request(Method::HEAD, "/", &[])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(capture.0.lock().unwrap().as_deref(), Some(b"".as_slice()));
 }
 
 #[tokio::test]

@@ -23,8 +23,10 @@
 //! `Content-Encoding` and an updated `Content-Length`. Responses for requests
 //! that negotiated no encoding keep their validators. The layer respects
 //! `Cache-Control: no-transform`, `Range` requests and `Content-Range`
-//! responses, and returns `406 Not Acceptable` when `identity` is excluded
-//! and the response is left unencoded. `304 Not Modified` responses derive
+//! responses. When `identity` is excluded, a compressible response is
+//! encoded whatever its size, and a successful response that still can't be
+//! sent in an acceptable coding becomes `406 Not Acceptable`; errors and
+//! redirects keep their status. `304 Not Modified` responses derive
 //! `Vary` from their `Content-Type` and the negotiated encoding; a `304`
 //! whose `Content-Type` is compressible and whose request negotiated an
 //! encoding also gets a weak `ETag` and has integrity headers removed. A
@@ -38,8 +40,9 @@
 //! body still encodes it so its `Content-Encoding` and `Content-Length` match
 //! the `GET` response before the router discards the body. Handlers that
 //! return an empty body for `HEAD` are not compressed, so their headers may
-//! differ from `GET`; `ruse-static` returns the body to layers through the
-//! router and lets the router discard it after encoding.
+//! differ from `GET`. `Compression` reports that it reads `HEAD` bodies
+//! (see [`ServerLayer::reads_head_body`]), so `ruse-static` returns the body
+//! through the router, which discards it after encoding.
 
 use std::io::Write;
 
@@ -64,8 +67,9 @@ const GZIP_LEVEL: u32 = 6;
 ///
 /// Brotli is preferred when the client accepts both. A response is only
 /// encoded when it is a single buffered body, has a compressible
-/// `Content-Type`, is at least [`min_size`](Self::min_size) bytes and does
-/// not already have a `Content-Encoding` or `Content-Range`. Negotiating an
+/// `Content-Type`, is at least [`min_size`](Self::min_size) bytes (unless the
+/// client refuses `identity`) and does not already have a `Content-Encoding`
+/// or `Content-Range`. Negotiating an
 /// encoding still weakens the validators of compressible responses, even
 /// when the body is left unencoded, so `304` responses stay consistent with
 /// the `200` they revalidate. Compression failures leave the response
@@ -116,6 +120,10 @@ impl Compression {
 }
 
 impl ServerLayer for Compression {
+    fn reads_head_body(&self) -> bool {
+        true
+    }
+
     fn wrap(
         &self,
         _endpoint: Option<&ErasedEndpoint>,
@@ -145,7 +153,10 @@ impl ServerLayer for Compression {
                 }
                 return response;
             }
-            let response = compress_response(response, negotiation.encoding, min_size);
+            // A client that refuses identity gets an encoded body whenever the
+            // layer can produce one, even if it is small or doesn't shrink.
+            let required = !negotiation.identity_acceptable();
+            let response = compress_response(response, negotiation.encoding, min_size, required);
             if unacceptable(&negotiation, &response) {
                 return not_acceptable();
             }
@@ -173,6 +184,7 @@ fn compress_response(
     mut response: HttpResponse<Body>,
     encoding: Option<Encoding>,
     min_size: usize,
+    required: bool,
 ) -> HttpResponse<Body> {
     if response.status() == StatusCode::NOT_MODIFIED {
         return handle_not_modified(response, encoding);
@@ -199,13 +211,13 @@ fn compress_response(
     let Some(encoding) = encoding else {
         return HttpResponse::from_parts(parts, Body::from(bytes));
     };
-    if bytes.is_empty() || bytes.len() < min_size {
+    if bytes.is_empty() || (!required && bytes.len() < min_size) {
         return HttpResponse::from_parts(parts, Body::from(bytes));
     }
     let Some(compressed) = encode(&bytes, encoding) else {
         return HttpResponse::from_parts(parts, Body::from(bytes));
     };
-    if compressed.len() >= bytes.len() {
+    if !required && compressed.len() >= bytes.len() {
         return HttpResponse::from_parts(parts, Body::from(bytes));
     }
     parts.headers.insert(
@@ -260,8 +272,14 @@ fn not_modified_is_compressible(headers: &HeaderMap) -> bool {
         .is_none_or(is_compressible)
 }
 
+/// Whether a successful response is in a coding the client refused.
+///
+/// Errors and redirects keep their status: replacing them with `406` would
+/// hide what actually happened, and RFC 9110 lets a server send them without
+/// an acceptable coding.
 fn unacceptable(negotiation: &Negotiation, response: &HttpResponse<Body>) -> bool {
-    response_can_have_body(response.status())
+    response.status().is_success()
+        && response_can_have_body(response.status())
         && !negotiation.identity_acceptable()
         && !negotiation.accepts_response_encoding(response.headers())
 }

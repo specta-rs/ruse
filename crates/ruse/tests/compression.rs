@@ -568,6 +568,24 @@ async fn negotiates_quality_identity_and_min_size_boundaries() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
 
+    // Refusing identity encodes bodies below `min_size` or that don't shrink.
+    let default_size = router(1024);
+    let response = send(&default_size, "/small", Some("gzip, identity;q=0"), false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+    let body = bytes(response).await;
+    let mut decoded = String::new();
+    GzDecoder::new(body.as_slice())
+        .read_to_string(&mut decoded)
+        .unwrap();
+    assert_eq!(decoded, r#"{"ok":true}"#);
+
+    // Errors keep their status instead of becoming 406.
+    let response = send(&default_size, "/missing", Some("gzip, identity;q=0"), false).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = send(&default_size, "/png", Some("*;q=0"), false).await;
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+
     let body_length = "hello world ".repeat(200).len();
     let boundary = router(body_length);
     let response = send(&boundary, "/text", Some("br"), false).await;

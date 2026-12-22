@@ -21,7 +21,7 @@ use crate::{
         BoxFuture, EndpointScope, ErasedEndpoint, Incoming, ParamRanges, PathParams,
         status_response,
     },
-    layer::{self, ResponseLayersPresent, ServerFuture, ServerLayer, ServerRequest},
+    layer::{self, HeadBodyRequested, ServerFuture, ServerLayer, ServerRequest},
     method::Method,
     middleware::{Complete, GroupDef},
     prefix,
@@ -880,12 +880,16 @@ impl Router {
             if let Some(fallback) = self.fallback_for(path) {
                 let handler = Arc::clone(&fallback.handler);
                 let prefix = fallback.prefix.clone();
+                let head_body = method == Some(Method::Head)
+                    && self.layers.iter().any(|layer| layer.reads_head_body());
                 Box::pin(async move {
                     let mut parts = parts;
                     if !prefix.is_empty() {
                         parts.uri = relative_uri(&parts.uri, &prefix);
                     }
-                    parts.extensions.insert(ResponseLayersPresent);
+                    if head_body {
+                        parts.extensions.insert(HeadBodyRequested);
+                    }
                     handler
                         .call(HttpRequest::from_parts(parts, Body::new(body)))
                         .await
