@@ -23,7 +23,8 @@
 //! `Content-Encoding` and an updated `Content-Length`. Responses for requests
 //! that negotiated no encoding keep their validators. The layer respects
 //! `Cache-Control: no-transform`, `Range` requests and `Content-Range`
-//! responses. When `identity` is excluded, a compressible response is
+//! responses. A malformed `Accept-Encoding` header, including any weight
+//! outside RFC 9110's `qvalue` grammar, is treated as absent. When `identity` is excluded, a compressible response is
 //! encoded whatever its size, and a successful response that still can't be
 //! sent in an acceptable coding becomes `406 Not Acceptable`; errors,
 //! redirects and empty responses keep their status. `304 Not Modified` responses derive
@@ -457,50 +458,119 @@ impl Negotiation {
     }
 }
 
+/// Parses `Accept-Encoding` into a [`Negotiation`].
+///
+/// A header that doesn't follow RFC 9110's grammar is treated as absent, so
+/// the response is sent unencoded and never becomes `406`. Guessing what a
+/// malformed header meant could send a coding the client can't decode or
+/// refuse a response it would have accepted.
 fn negotiated_encoding(headers: &HeaderMap) -> Negotiation {
+    parse_accept_encoding(headers).unwrap_or_else(|| negotiate(Vec::new()))
+}
+
+fn parse_accept_encoding(headers: &HeaderMap) -> Option<Negotiation> {
+    let mut accepted: Vec<(&str, f32)> = Vec::new();
+    for value in headers.get_all(header::ACCEPT_ENCODING) {
+        for member in value.to_str().ok()?.split(',') {
+            let member = member.trim_matches([' ', '\t']);
+            if member.is_empty() {
+                continue;
+            }
+            let (coding, quality) = parse_member(member)?;
+            // A repeated coding takes its last weight.
+            accepted.retain(|(name, _)| !name.eq_ignore_ascii_case(coding));
+            accepted.push((coding, quality));
+        }
+    }
+    Some(negotiate(accepted))
+}
+
+/// Parses one `coding [ OWS ";" OWS "q=" qvalue ]` member.
+///
+/// `Accept-Encoding` defines no parameters other than the weight, so any
+/// other parameter makes the member, and the header, malformed.
+fn parse_member(member: &str) -> Option<(&str, f32)> {
+    let (coding, weight) = match member.split_once(';') {
+        Some((coding, weight)) => (
+            coding.trim_end_matches([' ', '\t']),
+            Some(weight.trim_start_matches([' ', '\t'])),
+        ),
+        None => (member, None),
+    };
+    if coding.is_empty() || !coding.bytes().all(is_tchar) {
+        return None;
+    }
+    let quality = match weight {
+        None => 1.0,
+        Some(weight) => {
+            let value = weight
+                .strip_prefix("q=")
+                .or_else(|| weight.strip_prefix("Q="))?;
+            parse_qvalue(value)?
+        }
+    };
+    Some((coding, quality))
+}
+
+/// Parses `qvalue = ( "0" [ "." 0*3DIGIT ] ) / ( "1" [ "." 0*3("0") ] )`.
+fn parse_qvalue(value: &str) -> Option<f32> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    match whole {
+        "0" => {
+            let thousandths = fraction
+                .bytes()
+                .chain(std::iter::repeat(b'0'))
+                .take(3)
+                .fold(0_u16, |total, digit| total * 10 + u16::from(digit - b'0'));
+            Some(f32::from(thousandths) / 1000.0)
+        }
+        "1" if fraction.bytes().all(|byte| byte == b'0') => Some(1.0),
+        _ => None,
+    }
+}
+
+/// Whether `byte` is a `tchar`, from which RFC 9110 builds tokens.
+const fn is_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+fn negotiate(accepted: Vec<(&str, f32)>) -> Negotiation {
     let mut brotli = None;
     let mut gzip = None;
     let mut identity = None;
     let mut wildcard = None;
     let mut other_codings: Vec<(String, f32)> = Vec::new();
-    for value in headers.get_all(header::ACCEPT_ENCODING) {
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
-        for entry in value.split(',') {
-            let mut parts = entry.split(';');
-            let coding = parts.next().unwrap_or_default().trim();
-            if coding.is_empty() {
-                continue;
-            }
-            let mut quality = 1.0_f32;
-            for parameter in parts {
-                let Some((name, value)) = parameter.split_once('=') else {
-                    continue;
-                };
-                if name.trim().eq_ignore_ascii_case("q")
-                    && let Ok(parsed) = value.trim().parse::<f32>()
-                    && parsed.is_finite()
-                {
-                    quality = parsed.clamp(0.0, 1.0);
-                }
-            }
-            if coding.eq_ignore_ascii_case("br") {
-                brotli = Some(quality);
-            } else if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
-                gzip = Some(quality);
-            } else if coding.eq_ignore_ascii_case("identity") {
-                identity = Some(quality);
-            } else if coding.eq_ignore_ascii_case("*") {
-                wildcard = Some(quality);
-            } else if let Some((_, previous)) = other_codings
-                .iter_mut()
-                .find(|(name, _)| name.eq_ignore_ascii_case(coding))
-            {
-                *previous = quality;
-            } else {
-                other_codings.push((coding.to_owned(), quality));
-            }
+    for (coding, quality) in accepted {
+        if coding.eq_ignore_ascii_case("br") {
+            brotli = Some(quality);
+        } else if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
+            gzip = Some(quality);
+        } else if coding.eq_ignore_ascii_case("identity") {
+            identity = Some(quality);
+        } else if coding == "*" {
+            wildcard = Some(quality);
+        } else {
+            other_codings.push((coding.to_owned(), quality));
         }
     }
     let brotli = brotli.or(wildcard).unwrap_or(0.0);

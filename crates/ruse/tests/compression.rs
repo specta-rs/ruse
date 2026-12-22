@@ -292,10 +292,60 @@ async fn uses_gzip_when_brotli_is_not_accepted() {
 }
 
 #[tokio::test]
-async fn ignores_malformed_q_values() {
+async fn treats_a_malformed_accept_encoding_as_absent() {
     let router = router(0);
-    let response = send(&router, "/json", Some("gzip;q=0.1, br;q=nope"), false).await;
-    assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
+    for accept in [
+        "gzip;q=0.1, br;q=nope",
+        "br;q=.5",
+        "br;q=1.01",
+        "br;q=1.5",
+        "br;q=2",
+        "br;q=-1",
+        "br;q=0.5000",
+        "br;q=1e-1",
+        "br;q=00.5",
+        "br;q= 0.5",
+        "br;q=inf",
+        "br;level=1",
+        "br;q=0.5;q=0.6",
+        "gzip, b@r",
+        "gzip, ;q=1",
+    ] {
+        let response = send(&router, "/json", Some(accept), false).await;
+        assert_eq!(response.status(), StatusCode::OK, "{accept}");
+        assert!(
+            !response.headers().contains_key(header::CONTENT_ENCODING),
+            "{accept}"
+        );
+        assert_eq!(response.headers()[header::ETAG], r#""abc""#, "{accept}");
+    }
+
+    // A malformed header can't refuse identity, so it never causes a 406.
+    for accept in ["gzip, identity;q=0x", "identity;q=0, br;q=nope"] {
+        let response = send(&router, "/png", Some(accept), false).await;
+        assert_eq!(response.status(), StatusCode::OK, "{accept}");
+    }
+}
+
+#[tokio::test]
+async fn parses_well_formed_weights_and_whitespace() {
+    let router = router(0);
+    for (accept, expected) in [
+        ("gzip;q=0.999, br;q=0.998", "gzip"),
+        ("gzip;q=1.000, br;q=0.5", "gzip"),
+        ("gzip;q=0., br;q=1.", "br"),
+        ("gzip ; q=0.8 ,\tbr\t;\tQ=0.9", "br"),
+        ("GZIP;q=1, BR;q=0.1", "gzip"),
+        ("gzip;q=0.5, , br;q=0.1", "gzip"),
+        ("br;q=1, br;q=0, gzip;q=0.5", "gzip"),
+    ] {
+        let response = send(&router, "/json", Some(accept), false).await;
+        assert_eq!(
+            response.headers()[header::CONTENT_ENCODING],
+            expected,
+            "{accept}"
+        );
+    }
 }
 
 #[tokio::test]
