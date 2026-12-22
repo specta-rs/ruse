@@ -255,20 +255,18 @@ fn negotiated_encoding(headers: &HeaderMap) -> Option<Encoding> {
                     continue;
                 };
                 if name.trim().eq_ignore_ascii_case("q") {
-                    quality = value.trim().parse::<f32>().map_or(0.0, |quality| {
-                        if quality.is_finite() {
-                            quality.clamp(0.0, 1.0)
-                        } else {
-                            0.0
+                    if let Ok(parsed) = value.trim().parse::<f32>() {
+                        if parsed.is_finite() {
+                            quality = parsed.clamp(0.0, 1.0);
                         }
-                    });
+                    }
                 }
             }
             if coding.eq_ignore_ascii_case("br") {
                 brotli = Some(quality);
             } else if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
                 gzip = Some(quality);
-            } else if coding == "*" {
+            } else if coding.eq_ignore_ascii_case("*") {
                 wildcard = Some(quality);
             }
         }

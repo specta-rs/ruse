@@ -177,6 +177,13 @@ async fn uses_gzip_when_brotli_is_not_accepted() {
 }
 
 #[tokio::test]
+async fn ignores_malformed_q_values() {
+    let router = router(0);
+    let response = send(&router, "/json", Some("gzip;q=0.1, br;q=nope"), false).await;
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
+}
+
+#[tokio::test]
 async fn leaves_identity_and_disallowed_encodings_alone() {
     let router = router(0);
     for accept in [None, Some("gzip;q=0, br;q=0"), Some("deflate")] {
