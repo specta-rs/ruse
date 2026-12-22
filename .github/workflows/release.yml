@@ -53,6 +53,19 @@ jobs:
             exit 1
           fi
 
+      # crates.io shows the package's README as the crate's landing page. Cargo
+      # picks up `README.md` from each crate's directory, so fail the release
+      # if any publishable crate has none.
+      - name: Every published crate must have a README
+        run: |
+          set -euo pipefail
+          missing="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.publish != []) | select(.readme == null) | .name')"
+          if [ -n "$missing" ]; then
+            echo "::error::crates without a README.md: $missing"
+            exit 1
+          fi
+
       - run: cargo build --all-features
       - run: cargo test --all-features
       - run: cargo build --all --no-default-features
