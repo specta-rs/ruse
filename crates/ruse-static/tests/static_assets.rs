@@ -182,6 +182,7 @@ async fn serves_head_without_a_body() {
         Some("public, max-age=3600")
     );
     assert!(header(&response, "etag").is_some());
+    assert_eq!(header(&response, "content-length").as_deref(), Some("4"));
     assert_eq!(body(response).await.len(), 0);
 
     let direct = site
@@ -189,6 +190,7 @@ async fn serves_head_without_a_body() {
         .serve(&request(Method::HEAD, "/favicon.ico", &[]));
     assert_eq!(direct.status(), StatusCode::OK);
     assert!(header(&direct, "etag").is_some());
+    assert_eq!(header(&direct, "content-length").as_deref(), Some("4"));
     assert_eq!(body(direct).await.len(), 0);
 }
 
@@ -272,6 +274,29 @@ async fn head_reaches_layers_with_the_representation_body() {
     let response = router.handle(request(Method::HEAD, "/logo.png", &[])).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(capture.0.lock().unwrap().as_deref(), Some(b"".as_slice()));
+}
+
+#[tokio::test]
+async fn empty_files_match_between_get_and_head_when_identity_is_refused() {
+    let site = TempSite::new(&[("index.html", "<html>root</html>"), ("empty.css", "")]);
+    let router = site
+        .assets()
+        .attach(Router::new())
+        .layer(ruse::Compression::new());
+    let refuse_identity = [("accept-encoding", "br, identity;q=0")];
+
+    for method in [Method::GET, Method::HEAD] {
+        let response = router
+            .handle(request(method.clone(), "/empty.css", &refuse_identity))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{method}");
+        assert_eq!(
+            header(&response, "content-length").as_deref(),
+            Some("0"),
+            "{method}"
+        );
+        assert_eq!(header(&response, "content-encoding"), None, "{method}");
+    }
 }
 
 #[tokio::test]

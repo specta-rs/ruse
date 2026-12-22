@@ -13,7 +13,7 @@ use std::{
 use futures_core::Stream;
 use http::{
     HeaderMap, HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode,
-    header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, ETAG},
+    header::{ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG},
 };
 use ruse::{
     Body, Router,
@@ -555,8 +555,8 @@ impl StaticAssets {
     /// 2. `/` resolves to `index.html`, `/dir/` to `dir/index.html`, and
     ///    `/name` to the file `name`, else `name/index.html`.
     /// 3. A `GET` or `HEAD` for a resolved file gets `200` with
-    ///    `Content-Type`, `Cache-Control` and `ETag` (and no body for
-    ///    `HEAD`), or an empty `304 Not Modified` with `ETag`, `Content-Type` and
+    ///    `Content-Type`, `Content-Length`, `Cache-Control` and `ETag` (and no
+    ///    body for `HEAD`), or an empty `304 Not Modified` with `ETag`, `Content-Type` and
     ///    `Cache-Control` when `If-None-Match` matches (see
     ///    [`EntityHeaders::matches_headers`](crate::EntityHeaders::matches_headers)).
     /// 4. Otherwise, unless the path is under an
@@ -702,12 +702,13 @@ impl StaticAssets {
                 if etag_matches_headers(request.headers(), &etag) {
                     return not_modified(content_type, etag, cache_control);
                 }
+                let len = bytes.len() as u64;
                 let body = if strip_head_body(request, &content_type) {
                     Body::empty()
                 } else {
                     Body::from(bytes)
                 };
-                ok(body, content_type, cache_control, etag)
+                ok(body, len, content_type, cache_control, etag)
             }
             Resource::Disk {
                 file,
@@ -838,7 +839,7 @@ fn respond_disk(
         })
         .with_length(len)
     };
-    Ok(ok(body, content_type, cache_control, etag))
+    Ok(ok(body, len, content_type, cache_control, etag))
 }
 
 fn header_etag(etag: &str) -> HeaderValue {
@@ -853,16 +854,23 @@ fn read_exact_len(file: &mut File, len: u64) -> io::Result<Bytes> {
     Ok(Bytes::from(bytes))
 }
 
+/// Builds a `200` for a file of `len` bytes.
+///
+/// `Content-Length` is the file's length even when `body` is empty for
+/// `HEAD`, so the headers match `GET` and layers can tell an empty file from
+/// a body skipped for `HEAD`.
 fn ok(
     body: Body,
+    len: u64,
     content_type: HeaderValue,
     cache_control: HeaderValue,
     etag: HeaderValue,
 ) -> HttpResponse<Body> {
     let mut response = HttpResponse::new(body);
     let headers = response.headers_mut();
-    *headers = HeaderMap::with_capacity(4);
+    *headers = HeaderMap::with_capacity(5);
     headers.insert(CONTENT_TYPE, content_type);
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(len));
     headers.insert(CACHE_CONTROL, cache_control);
     headers.insert(ETAG, etag);
     response

@@ -40,7 +40,9 @@
 //! body still encodes it so its `Content-Encoding` and `Content-Length` match
 //! the `GET` response before the router discards the body. Handlers that
 //! return an empty body for `HEAD` are not compressed, so their headers may
-//! differ from `GET`. `Compression` reports that it reads `HEAD` bodies with
+//! differ from `GET`; when the client refuses `identity`, such a `HEAD`
+//! response becomes `406` unless it sets `Content-Length: 0` for an empty
+//! representation. `Compression` reports that it reads `HEAD` bodies with
 //! a compressible `Content-Type` (see [`ServerLayer::reads_head_body`]), so
 //! `ruse-static` returns those bodies through the router, which discards them
 //! after encoding, and skips reading other files for `HEAD`.
@@ -76,6 +78,13 @@ const GZIP_LEVEL: u32 = 6;
 /// the `200` they revalidate. Compression failures leave the response
 /// without `Content-Encoding`, though compressible responses still carry
 /// the layer's `Vary` header and weakened validators.
+///
+/// Weak `ETag`s only match under weak comparison. `If-None-Match` still
+/// works, but `If-Match` and `If-Range` use strong comparison, so a client
+/// that sends back the weakened `ETag` there never matches. Handlers that
+/// check `If-Match` for optimistic concurrency behind this layer should strip
+/// a leading `W/` before comparing, or send `Cache-Control: no-transform`
+/// to keep their `ETag` strong.
 ///
 /// # Examples
 ///
