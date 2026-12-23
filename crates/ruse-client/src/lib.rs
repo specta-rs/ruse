@@ -151,7 +151,8 @@ use std::fmt;
 
 // Re-exported so depending on `ruse-client` is enough to build and call a client.
 pub use ruse::client::{
-    Args, Client, ClientError, ClientPayload, Routes, Transport, TransportFuture,
+    Accept, AcceptDeclared, Args, Client, ClientError, ClientPayload, Routes, Transport,
+    TransportFuture,
 };
 
 /// A [`Transport`] that sends requests with [`reqwest`](https://docs.rs/reqwest).

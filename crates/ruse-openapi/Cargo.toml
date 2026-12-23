@@ -38,7 +38,7 @@ specta-serde.workspace = true
 specta-jsonschema.workspace = true
 
 [dev-dependencies]
-ruse = { workspace = true, features = ["compression", "multipart"] }
+ruse = { workspace = true, features = ["compression", "multipart", "yaml"] }
 base64.workspace = true
 futures-util.workspace = true
 http.workspace = true

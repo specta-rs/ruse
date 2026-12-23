@@ -200,6 +200,46 @@ impl<In: InputType, P> Request<In, P> {
         &self.raw.0
     }
 
+    /// The representation the request's `Accept` header selects from `C`.
+    ///
+    /// `C` is the endpoint's [`Representations`](crate::Representations)
+    /// response body, or a tuple of codecs. Naming the response body keeps
+    /// the two in step. See [`Negotiated`](crate::Negotiated) for the rules;
+    /// it never fails, and falls back to the first entry.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Body, Endpoint, Json, Representations, Responses, Router, Text, codec, one_of::Two, response, Input};
+    ///
+    /// #[derive(serde::Serialize, specta::Type)]
+    /// struct Greeting {
+    ///     text: String,
+    /// }
+    ///
+    /// type GreetingBody = Representations<(Json<Greeting>, Text)>;
+    /// const GREET: Endpoint<Input, response::Ok<GreetingBody>> = Endpoint::get("greet", "/greet");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(GREET.handle(|req| async move {
+    ///     let text = "hello".to_owned();
+    ///     if req.negotiated::<GreetingBody>().is::<codec::Text, _>() {
+    ///         Ok(Responses::new(Two::B(text)))
+    ///     } else {
+    ///         Ok(Responses::new(Two::A(Greeting { text })))
+    ///     }
+    /// }));
+    ///
+    /// let request = http::Request::get("/greet").header("accept", "text/*").body(Body::empty()).unwrap();
+    /// let response = router.handle(request).await;
+    /// assert_eq!(response.into_body().collect().await.unwrap(), "hello");
+    /// # }
+    /// ```
+    pub fn negotiated<C: crate::representations::Negotiable>(&self) -> crate::Negotiated<C> {
+        crate::Negotiated::from_headers(&self.raw.0.headers)
+    }
+
     /// The value of the request's `name` cookie, if it sent one.
     ///
     /// Cookies aren't an input part. This reads the `Cookie` headers, unquotes
@@ -1344,8 +1384,12 @@ impl NegotiationNeeds {
         for meta in responses.iter().chain(errors) {
             let body = meta.body_ref();
             match body.kind_ref() {
+                // A `Representations` body is sent in the entry the handler
+                // picked, so encoding never reads `Accept`.
                 BodyKind::Encoded
-                    if body.declared_media().len() > 1 && !body.is_overridden_ref() =>
+                    if body.declared_media().len() > 1
+                        && !body.is_overridden_ref()
+                        && !body.has_representations() =>
                 {
                     needs.accept = true;
                 }

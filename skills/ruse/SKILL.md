@@ -140,6 +140,7 @@ so tests can build the same router.
   `H` the headers (fields are lowercase header names, use
   `#[serde(rename = "x-request-id")]`), and `B` one payload:
   `Json<T>`, `Form<T>`, `Text`, `Bytes`, `Xml<T>` (feature `xml`),
+  `Yaml<T>` (feature `yaml`),
   `Accepts<T, (codec::Json, codec::Form)>`, `OneOf<(Json<A>, Text)>`,
   `Multipart<T>`, `MultipartStream<T>`, `Body` (raw stream), `Raw<P>`
   (undecoded, documented as `P`). `GET`/`HEAD`/`OPTIONS` can't have a payload.
@@ -155,7 +156,10 @@ so tests can build the same router.
   Unauthorized, Conflict, ...}` (use `response::Of<errors::NotFound>`).
   No `Out` at all → `204 No Content` (`Ok(Responses::empty())`).
   Response bodies: plain `T` (JSON; request payloads must be `Json<T>`), `Text`, `Bytes`, `Form<T>`,
-  `Accepts<T, ..>` (by `Accept`), `Body` (stream), `Sse<T, E>`,
+  `Accepts<T, ..>` (by `Accept`), `Representations<(Json<A>, Yaml<B>)>`
+  (a different type per media type, picked by `Accept`; hand over
+  `one_of::Two::A(a)`/`Two::B(b)`, ask with `req.negotiated::<Body>()`),
+  `Body` (stream), `Sse<T, E>`,
   `WebSocket<In, Out>` (as `response::SwitchingProtocols<..>` on a `GET`).
   `Json<serde_json::Value>` is supported for dynamic JSON bodies.
   `response::Tagged<Status, Body, Headers>` (`Headers` defaults to
@@ -257,8 +261,11 @@ async fn gets_a_user() {
 `errors.is::<T, _>()`. `call_with_raw` also returns the response parts
 (headers). Authenticate a client for security middleware with
 `client.authenticate::<SessionAuth>(Redacted::new(token))` (for a middleware
-with several schemes, pass the `one_of` variant: `Two::B(key)`). Always keep a
-`router().validate().unwrap()` test: some rules (path params, duplicate
+with several schemes, pass the `one_of` variant: `Two::B(key)`). Ask for one
+representation with `Args::default().accept::<codec::Yaml>()` and read a
+`Representations` entry with `reply.take_representation::<codec::Yaml, _>()`.
+`Args` has a second type parameter for this (`Args<In, A = AcceptDeclared>`);
+build it with `Args::new`/`Args::default`, not a struct literal. Always keep a`router().validate().unwrap()` test: some rules (path params, duplicate
 routes/statuses, payload on GET) are checked at run time, not compile time.
 
 ## Troubleshooting compile errors
@@ -273,6 +280,8 @@ routes/statuses, payload on GET) are checked at run time, not compile time.
 | `the middleware ... still need layers` | A declared middleware has no implementation | `.middleware(layer)` / `.state(value)` on the group/API declaring it |
 | `` `T` is not in the list `Nil` `` / `Has<T, _>` | A middleware `Requires` a value nothing outside it provides | Order the stack so a provider runs first (API → group → endpoint) |
 | `the client hasn't authenticated for this endpoint's security middleware` | Calling a secured endpoint from the Rust client | `client.authenticate::<Mw>(credential)` |
+| `` `Accept<C>` asks for a codec none of the endpoint's success responses declare `` | `Args::accept::<C>()` with a codec no `Json`/`Accepts`/`Representations` response lists | Pick a declared codec, or add it to the response |
+| `` `X` can't be an entry of `Representations` `` / `Representations<..>: ResponseBody` not satisfied | An entry with several codecs (`Accepts`) or a stream | One codec per entry: `Json<T>`, `Yaml<T>`, `Text`, … |
 | `this endpoint has no payload to annotate` | `.payload(..)` on an endpoint without a payload | Declare the payload as `In`'s fourth parameter or drop `.payload` |
 | `` `Body: Default` is not satisfied `` on `.no_content()` | `no_content()` needs a `Default` body | Use `()` or a `Default` type |
 | `Serialize`/`Deserialize`/`Type` not implemented | Missing derives | Derive `serde` + `specta::Type` on every part/body type |

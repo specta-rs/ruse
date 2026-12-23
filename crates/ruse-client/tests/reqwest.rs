@@ -204,3 +204,59 @@ async fn declared_redirects_are_not_followed() {
 
     server.abort();
 }
+
+type ReportBody = ruse::Representations<(Json<User>, ruse::Text)>;
+type ReportApi = Endpoint<Input, response::Ok<ReportBody>>;
+const REPORT: ReportApi = Endpoint::get("getReport", "/report");
+
+async fn report(req: RequestOf<ReportApi>) -> ReplyOf<ReportApi> {
+    let user = User {
+        id: 1,
+        name: "ferris".to_owned(),
+    };
+    if req.negotiated::<ReportBody>().is::<ruse::codec::Text, _>() {
+        Ok(Responses::new(ruse::one_of::Two::B(format!(
+            "{}#{}",
+            user.name, user.id
+        ))))
+    } else {
+        Ok(Responses::new(ruse::one_of::Two::A(user)))
+    }
+}
+
+#[tokio::test]
+async fn representations_round_trip_over_a_real_server() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new().with(REPORT.handle(report));
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+    let client = ruse_client::client(format!("http://{address}"));
+
+    let reply = REPORT
+        .call(
+            &client,
+            ruse_client::Args::default().accept::<ruse::codec::Text>(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reply.take_representation::<ruse::codec::Text, _>().unwrap(),
+        "ferris#1"
+    );
+
+    let (reply, parts) = REPORT
+        .call_with_raw(&client, ruse_client::Args::default())
+        .await
+        .unwrap();
+    assert_eq!(parts.headers["content-type"], "application/json");
+    assert_eq!(parts.headers["vary"], "accept");
+    assert_eq!(
+        reply
+            .take_representation::<ruse::codec::Json, _>()
+            .unwrap()
+            .name,
+        "ferris"
+    );
+
+    server.abort();
+}

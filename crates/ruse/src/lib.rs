@@ -222,7 +222,8 @@
 //! A response body type picks its encoding the way a payload does, except
 //! that a plain type is JSON (a request payload is always wrapped, as in
 //! `Json<T>`); and [`Text`], [`Bytes`], [`Form`], [`Accepts`] (negotiated by
-//! `Accept`), [`Body`] (streamed), [`Sse`] (server-sent events) and
+//! `Accept`), [`Representations`] (a different type per media type, picked
+//! by `Accept`), [`Body`] (streamed), [`Sse`] (server-sent events) and
 //! [`WebSocket`] (a `101` upgrade) choose another. Typed response headers are
 //! the third parameter: `response::Created<User, Location>` makes the handler
 //! return [`WithHeaders(user, location)`](WithHeaders).
@@ -428,6 +429,7 @@ pub mod one_of;
 mod panic;
 mod payload;
 mod prefix;
+pub mod representations;
 pub mod response;
 mod router;
 pub mod security;
@@ -482,6 +484,7 @@ pub use multipart::{File, Multipart, MultipartStream};
 pub use one_of::OneOf;
 pub use panic::Panicked;
 pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
+pub use representations::{Negotiated, Representations};
 pub use response::{NoHeaders, Response, WithHeaders, WithStatus};
 pub use router::Router;
 pub use spawner::Spawner;

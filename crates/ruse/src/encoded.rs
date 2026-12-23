@@ -237,7 +237,8 @@ pub type Xml<T> = Encoded<codec::Xml, T>;
 /// [`Encoded`] for the other failure statuses.
 ///
 /// To serve the same resource as JSON and YAML, list both codecs with
-/// [`Accepts`].
+/// [`Accepts`], or use [`Representations`](crate::Representations) when the
+/// YAML is a different shape.
 ///
 /// # Feature flags
 ///
@@ -355,7 +356,12 @@ pub type Bytes<T = bytes::Bytes> = Encoded<codec::Binary, T>;
 /// prefers: the highest `q` value that matches, ties going to the earlier
 /// codec. With no usable `Accept` header, or when nothing matches, the first
 /// codec is used, so Ruse never answers `406 Not Acceptable`. The response
-/// gets `Vary: Accept`.
+/// gets `Vary: Accept`. A typed client asks for one codec with
+/// [`Args::accept`](crate::client::Args::accept).
+///
+/// Every codec encodes the same `T`. When the representations need
+/// different types, such as a full JSON value and a pruned YAML projection,
+/// use [`Representations`](crate::Representations).
 ///
 /// # Examples
 ///

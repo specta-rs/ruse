@@ -6,8 +6,12 @@ use crate::{
     Endpoint,
     body::Body,
     client::{
-        Args, Client, ClientError, Transport, args::ClientPayload, decode, decode::DecodeBodyless,
-        error::RequestError, url,
+        Args, Client, ClientError, Transport,
+        args::{AcceptHeader, ClientPayload},
+        decode,
+        decode::DecodeBodyless,
+        error::RequestError,
+        url,
     },
     method::Method,
     middleware::{Authenticated, ErrorsWith, SecuredOf, Stack},
@@ -135,13 +139,15 @@ where
     /// the endpoint's stack, when a response can't be decoded (use
     /// [`call_raw`](Self::call_raw)), or when the payload has no client
     /// encoder (`Multipart`, `MultipartStream` and `OneOf` payloads).
-    pub fn call<'a, T: Transport + Sync, A, Idx>(
+    pub fn call<'a, T: Transport + Sync, A, Idx, Ac, AcIdx>(
         &'a self,
         client: &'a Client<T, A>,
-        args: Args<In>,
+        args: Args<In, Ac>,
     ) -> CallFuture<'a, Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>>
     where
         A: Authenticated<SecuredOf<G>, Idx>,
+        Ac: AcceptHeader<Out, AcIdx> + 'a,
+        AcIdx: 'a,
         Out: ResponseSet + DecodeResponses + DecodeBodyless + Send + Sync,
         ErrorsWith<G, Err>: DecodeResponses + DecodeBodyless + Send + Sync,
         Err: Send + Sync,
@@ -193,13 +199,14 @@ where
     ///
     /// The same as [`call`](Self::call); the raw parts are only returned with
     /// a decoded response.
-    pub async fn call_with_raw<T: Transport, A, Idx>(
+    pub async fn call_with_raw<T: Transport, A, Idx, Ac, AcIdx>(
         &self,
         client: &Client<T, A>,
-        args: Args<In>,
+        args: Args<In, Ac>,
     ) -> Result<(Responses<Out>, http::response::Parts), ClientError<Errors<ErrorsWith<G, Err>>>>
     where
         A: Authenticated<SecuredOf<G>, Idx>,
+        Ac: AcceptHeader<Out, AcIdx>,
         Out: ResponseSet + DecodeResponses + DecodeBodyless,
         ErrorsWith<G, Err>: DecodeResponses + DecodeBodyless,
     {
@@ -254,33 +261,43 @@ where
     ///
     /// Only [`ClientError::Transport`], [`ClientError::Encode`] and
     /// [`ClientError::Route`]; every response the server sends is `Ok`.
-    pub async fn call_raw<T: Transport, A, Idx>(
+    pub async fn call_raw<T: Transport, A, Idx, Ac, AcIdx>(
         &self,
         client: &Client<T, A>,
-        args: Args<In>,
+        args: Args<In, Ac>,
     ) -> Result<http::Response<Body>, ClientError<Errors<ErrorsWith<G, Err>>>>
     where
         A: Authenticated<SecuredOf<G>, Idx>,
+        Out: ResponseSet,
+        Ac: AcceptHeader<Out, AcIdx>,
     {
         self.send(client, args).await
     }
 
     /// Builds the request and sends it.
-    async fn send<T: Transport, A>(
+    async fn send<T: Transport, A, Ac, AcIdx>(
         &self,
         client: &Client<T, A>,
-        args: Args<In>,
-    ) -> Result<http::Response<Body>, ClientError<Errors<ErrorsWith<G, Err>>>> {
+        args: Args<In, Ac>,
+    ) -> Result<http::Response<Body>, ClientError<Errors<ErrorsWith<G, Err>>>>
+    where
+        Out: ResponseSet,
+        Ac: AcceptHeader<Out, AcIdx>,
+    {
         let request = self.request(client, args)?;
         Ok(client.execute(request).await?)
     }
 
     /// Builds the request a call sends.
-    fn request<T, A>(
+    fn request<T, A, Ac, AcIdx>(
         &self,
         client: &Client<T, A>,
-        args: Args<In>,
-    ) -> Result<http::Request<Body>, RequestError> {
+        args: Args<In, Ac>,
+    ) -> Result<http::Request<Body>, RequestError>
+    where
+        Out: ResponseSet,
+        Ac: AcceptHeader<Out, AcIdx>,
+    {
         let endpoint_path = self.resolved_path().0;
         let full_path = client.route(self.method(), self.id(), &endpoint_path)?;
         let path_pairs = In::path_pairs(&args.path)?;
@@ -316,6 +333,14 @@ where
             .map(|slot| slot.key)
             .collect();
         client.authenticate_request(&keys, &mut request);
+        if !request.headers().contains_key(header::ACCEPT)
+            && let Some(accept) = Ac::header(
+                &self.response_values().metas(),
+                &self.merged_error_values().metas(),
+            )
+        {
+            request.headers_mut().insert(header::ACCEPT, accept);
+        }
         if let Some(content_type) = content_type
             && !request.headers().contains_key(header::CONTENT_TYPE)
         {

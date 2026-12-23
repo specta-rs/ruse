@@ -10,6 +10,7 @@
 //! | [`Form<T>`](crate::Form), `Xml<T>`, [`Text`](crate::Text) | `T` / a `String` |
 //! | [`Bytes<T>`](crate::Bytes)  | anything `Into<bytes::Bytes>` |
 //! | [`Accepts<T, (Json, Xml)>`](crate::Accepts) | `T`, negotiated by `Accept` |
+//! | [`Representations<(Json<A>, Yaml<B>)>`](crate::Representations) | [`Two::A(a)`](crate::one_of::Two) or `Two::B(b)`; see [`Request::negotiated`](crate::Request::negotiated) |
 //! | [`Body`]                     | a streamed body               |
 //! | [`Sse<T, E>`](crate::sse::Sse) | a stream of events          |
 //! | [`WebSocket<In, Out>`](crate::ws::WebSocket) | an upgrade    |

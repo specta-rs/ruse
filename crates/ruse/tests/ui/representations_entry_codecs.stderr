@@ -1,0 +1,57 @@
+error[E0277]: the trait bound `Representations<(ruse::Encoded<(Json, Form), Report>, ruse::Encoded<ruse::codec::Text, String>)>: ruse::response::ResponseBody` is not satisfied
+  --> tests/ui/representations_entry_codecs.rs:12:5
+   |
+12 | > = Endpoint::get("report", "/report");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+   = help: the trait `ruse::response::ResponseBody` is not implemented for `Representations<(ruse::Encoded<(Json, Form), Report>, ruse::Encoded<ruse::codec::Text, String>)>`
+help: the following other types implement trait `ruse::response::ResponseBody`
+  --> src/representations.rs
+   |
+   |           impl<$($entry: Representation),+> ResponseBody for Representations<($($entry,)+)> {
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |           |
+   |           `Representations<(A, B)>`
+   |           `Representations<(A, B, C)>`
+   |           `Representations<(A, B, C, D)>`
+   |           `Representations<(A, B, C, D, E)>`
+...
+   | / representations! {
+   | |     Two: A 0, B 1;
+   | |     Three: A 0, B 1, C 2;
+   | |     Four: A 0, B 1, C 2, D 3;
+   | |     Five: A 0, B 1, C 2, D 3, E 4;
+   | | }
+   | |_- in this macro invocation
+   = note: required for `Response<ruse::status::Code<200>, Representations<(ruse::Encoded<(Json, Form), Report>, ruse::Encoded<ruse::codec::Text, String>)>>` to implement `ruse::response::Declare`
+   = note: required for `Response<ruse::status::Code<200>, Representations<(ruse::Encoded<(Json, Form), Report>, ruse::Encoded<ruse::codec::Text, String>)>>` to implement `ruse::ResponseSet`
+note: required by a bound in `Endpoint::<In, Out, Err, G>::get`
+  --> src/endpoint.rs
+   |
+   | impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
+...
+   |     Out: ResponseSet,
+   |          ^^^^^^^^^^^ required by this bound in `Endpoint::<In, Out, Err, G>::get`
+...
+   |     pub const fn get(id: &'static str, path: &'static str) -> Self {
+   = note: this error originates in the macro `representations` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: the method `handle` exists for struct `Endpoint<Input, Response<ruse::status::Code<200>, Representations<(ruse::Encoded<(Json, Form), Report>, ruse::Encoded<ruse::codec::Text, String>)>>>`, but its trait bounds were not satisfied
+  --> tests/ui/representations_entry_codecs.rs:15:20
+   |
+15 |     let _ = REPORT.handle(|_req| async { Ok(Responses::new(Two::B(String::new()))) });
+   |                    ^^^^^^ method cannot be called due to unsatisfied trait bounds
+   |
+  ::: src/response.rs
+   |
+   | pub struct Response<S, B = (), H = NoHeaders> {
+   | --------------------------------------------- doesn't satisfy `_: ResponseSet`
+   |
+  ::: src/representations.rs
+   |
+   | pub struct Representations<L> {
+   | ----------------------------- doesn't satisfy `_: ResponseBody`
+   |
+   = note: the following trait bounds were not satisfied:
+           `Representations<(ruse::Encoded<(Json, Form), Report>, ruse::Encoded<ruse::codec::Text, String>)>: ruse::response::ResponseBody`
+           which is required by `Response<ruse::status::Code<200>, Representations<(ruse::Encoded<(Json, Form), Report>, ruse::Encoded<ruse::codec::Text, String>)>>: ruse::ResponseSet`

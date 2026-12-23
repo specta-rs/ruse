@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 futures-util.workspace = true
 http.workspace = true
-ruse = { workspace = true, features = ["multipart"] }
+ruse = { workspace = true, features = ["multipart", "yaml"] }
 ruse-hyper.workspace = true
 ruse-openapi = { workspace = true, features = ["scalar-bundled"] }
 serde = { workspace = true, features = ["derive"] }

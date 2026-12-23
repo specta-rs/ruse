@@ -646,3 +646,135 @@ fn static_response_headers_are_valid_http() {
         .validate()
         .unwrap();
 }
+
+// Representations -------------------------------------------------------------
+
+#[derive(Serialize, Type)]
+struct Problem {
+    detail: String,
+}
+
+/// `application/problem+json`, which `application/json` also matches.
+struct ProblemJson;
+
+impl ruse::codec::Codec for ProblemJson {
+    const MEDIA_TYPE: ruse::MediaType =
+        ruse::MediaType::new("application/problem+json", ruse::Format::Structured);
+}
+
+impl<T: Serialize> ruse::codec::Encoder<T> for ProblemJson {
+    fn encode(value: T) -> std::result::Result<bytes::Bytes, ruse::BoxError> {
+        Ok(serde_json::to_vec(&value)?.into())
+    }
+}
+
+impl<T: serde::de::DeserializeOwned> ruse::codec::Decoder<T> for ProblemJson {
+    fn decode(body: bytes::Bytes) -> std::result::Result<T, String> {
+        serde_json::from_slice(&body).map_err(|error| error.to_string())
+    }
+}
+
+#[test]
+fn representations_must_be_distinguishable_by_accept() {
+    use ruse::{Accepts, Encoded, Representations, Text, codec, one_of::Two};
+
+    // Two entries with the same media type.
+    type Duplicate = Endpoint<Input, response::Ok<Representations<(Json<User>, Problem)>>>;
+    // `application/json` first also answers `Accept: application/problem+json`.
+    type Shadowed =
+        Endpoint<Input, response::Ok<Representations<(Json<User>, Encoded<ProblemJson, Problem>)>>>;
+    // The specific one first is fine.
+    type Specific =
+        Endpoint<Input, response::Ok<Representations<(Encoded<ProblemJson, Problem>, Json<User>)>>>;
+    // The same rule covers an `Accepts` response, including an error.
+    type AcceptsTwice = Endpoint<
+        Input,
+        response::Ok,
+        response::BadRequest<Accepts<User, (codec::Json, codec::Json)>>,
+    >;
+    // A content type override would hide which entry was sent.
+    type Overridden = Endpoint<Input, response::Ok<Representations<(Json<User>, Text)>>>;
+
+    let duplicate = Router::new().with(Duplicate::get("duplicate", "/x").handle(|_| async {
+        Ok(Responses::new(Two::B(Problem {
+            detail: String::new(),
+        })))
+    }));
+    assert_eq!(
+        duplicate.validate().unwrap_err().kind(),
+        ValidationErrorKind::AmbiguousRepresentation
+    );
+
+    let shadowed = Router::new().with(Shadowed::get("shadowed", "/x").handle(|_| async {
+        Ok(Responses::new(Two::B(Problem {
+            detail: String::new(),
+        })))
+    }));
+    assert_eq!(
+        shadowed.validate().unwrap_err().kind(),
+        ValidationErrorKind::AmbiguousRepresentation
+    );
+
+    Router::new()
+        .with(Specific::get("specific", "/x").handle(|_| async {
+            Ok(Responses::new(Two::A(Problem {
+                detail: String::new(),
+            })))
+        }))
+        .validate()
+        .unwrap();
+
+    let accepts = Router::new()
+        .with(AcceptsTwice::get("accepts", "/x").handle(|_| async { Ok(Responses::new(())) }));
+    assert_eq!(
+        accepts.validate().unwrap_err().kind(),
+        ValidationErrorKind::AmbiguousRepresentation
+    );
+
+    let overridden = Router::new().with(
+        Overridden::get("overridden", "/x")
+            .responses(Response::new().content_type("text/csv"))
+            .handle(|_| async { Ok(Responses::new(Two::B(String::new()))) }),
+    );
+    assert_eq!(
+        overridden.validate().unwrap_err().kind(),
+        ValidationErrorKind::UnsupportedBody
+    );
+}
+
+#[test]
+fn an_earlier_payload_codec_must_not_shadow_a_later_one() {
+    use ruse::{Accepts, Encoded, OneOf};
+
+    #[derive(Deserialize, Type)]
+    struct Body {
+        detail: String,
+    }
+
+    // A `Content-Type: application/problem+json` request would always take
+    // the JSON codec.
+    type Shadowed = Endpoint<Input<(), (), (), Accepts<Body, (ruse::codec::Json, ProblemJson)>>>;
+    type Alternatives =
+        Endpoint<Input<(), (), (), OneOf<(Json<Body>, Encoded<ProblemJson, Body>)>>>;
+    type Specific = Endpoint<Input<(), (), (), Accepts<Body, (ProblemJson, ruse::codec::Json)>>>;
+
+    let shadowed = Router::new()
+        .with(Shadowed::post("shadowed", "/x").handle(|_| async { Ok(Responses::empty()) }));
+    assert_eq!(
+        shadowed.validate().unwrap_err().kind(),
+        ValidationErrorKind::AmbiguousPayload
+    );
+
+    let alternatives = Router::new().with(
+        Alternatives::post("alternatives", "/x").handle(|_| async { Ok(Responses::empty()) }),
+    );
+    assert_eq!(
+        alternatives.validate().unwrap_err().kind(),
+        ValidationErrorKind::AmbiguousPayload
+    );
+
+    Router::new()
+        .with(Specific::post("specific", "/x").handle(|_| async { Ok(Responses::empty()) }))
+        .validate()
+        .unwrap();
+}

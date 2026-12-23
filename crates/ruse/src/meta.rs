@@ -218,6 +218,7 @@ pub struct BodyMeta {
     media: &'static [MediaType],
     content_type: Option<&'static str>,
     kind: BodyKind,
+    representations: &'static [BodyMeta],
 }
 
 impl BodyMeta {
@@ -234,7 +235,58 @@ impl BodyMeta {
             media,
             content_type: None,
             kind,
+            representations: &[],
         }
+    }
+
+    /// Returns a copy whose value is one of `representations`.
+    #[inline]
+    pub(crate) const fn with_representations(self, representations: &'static [BodyMeta]) -> Self {
+        Self {
+            representations,
+            ..self
+        }
+    }
+
+    /// Each representation of a
+    /// [`Representations`](crate::Representations) body, in declaration
+    /// order; empty for every other body.
+    ///
+    /// Each one has a single media type and its own
+    /// [`schema`](Self::schema), so an exporter documents one `content`
+    /// entry per media type with that representation's schema. The body
+    /// itself lists every representation's media type in
+    /// [`media`](Self::media) and reports the first one's schema, so an
+    /// exporter that doesn't know about representations still documents the
+    /// first one correctly.
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Json, Representations, Responses, Text, one_of::Two, response, Input};
+    ///
+    /// #[derive(serde::Serialize, specta::Type)]
+    /// struct Config {
+    ///     name: String,
+    /// }
+    ///
+    /// const GET_CONFIG: Endpoint<Input, response::Ok<Representations<(Json<Config>, Text)>>> =
+    ///     Endpoint::get("getConfig", "/config");
+    ///
+    /// let endpoint = GET_CONFIG.handle(|_req| async { Ok(Responses::new(Two::B("name: api".to_owned()))) });
+    /// let body = endpoint.responses()[0].body();
+    /// let media: Vec<_> = body
+    ///     .representations()
+    ///     .map(|representation| representation.media().next().unwrap().content_type())
+    ///     .collect();
+    /// assert_eq!(media, ["application/json", "text/plain; charset=utf-8"]);
+    /// ```
+    pub fn representations(self) -> impl Iterator<Item = BodyMeta> {
+        self.representations.iter().copied()
+    }
+
+    /// Whether the body is a [`Representations`](crate::Representations).
+    #[inline(always)]
+    pub(crate) const fn has_representations(&self) -> bool {
+        !self.representations.is_empty()
     }
 
     /// The [`TypeId`] of the underlying encoded body value.

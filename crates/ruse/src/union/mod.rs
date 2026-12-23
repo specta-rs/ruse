@@ -31,6 +31,7 @@ use crate::{
     body::Body,
     cookie::Cookie,
     meta::ResponseMeta,
+    representations::Represented,
     response::{Declare, Location, Response, WithHeaders, WithStatus},
 };
 
@@ -1009,6 +1010,58 @@ impl<L: ResponseSet> Responses<L> {
     {
         self.take::<WithStatus<S, B>, I>()
             .map(WithStatus::into_inner)
+    }
+
+    /// Takes the value of a [`Representations`](crate::Representations)
+    /// response's entry for the codec `C`, or returns `self` unchanged when
+    /// the response is another declaration or another entry.
+    ///
+    /// The value is the entry's own type: `B` for the `Yaml<B>` entry of
+    /// `Representations<(Json<A>, Yaml<B>)>`. It's a `Result` even after
+    /// [`Args::accept`](crate::client::Args::accept) asked for `C`, because
+    /// the server may answer with another entry. `I` locates the entry and
+    /// is inferred; write `_`. A codec no `Representations` declaration
+    /// lists fails to compile. Declarations with typed headers aren't
+    /// searched; [`take`](Self::take) their `WithHeaders` value instead.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Json, Representations, Responses, Router, Text, client::Args, codec, one_of::Two, response, Input};
+    ///
+    /// #[derive(Debug, serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct Greeting {
+    ///     text: String,
+    /// }
+    ///
+    /// const GREET: Endpoint<Input, response::Ok<Representations<(Json<Greeting>, Text)>>> =
+    ///     Endpoint::get("greet", "/greet");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().with(GREET.handle(|_req| async {
+    ///     Ok(Responses::new(Two::B("hello".to_owned())))
+    /// }));
+    /// let client = ruse::test::client(router);
+    ///
+    /// let reply = GREET.call(&client, Args::default().accept::<codec::Text>()).await.unwrap();
+    /// // The server sent the text entry, so the JSON one isn't there.
+    /// let reply = reply.take_representation::<codec::Json, _>().unwrap_err();
+    /// assert_eq!(reply.take_representation::<codec::Text, _>().unwrap(), "hello");
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns `self` when the response holds another declaration or entry.
+    pub fn take_representation<C, I>(self) -> Result<<L as Represented<C, I>>::Picked, Self>
+    where
+        L: Represented<C, I>
+            + Contains<<L as Represented<C, I>>::Handed, <L as Represented<C, I>>::Slot>,
+    {
+        let value =
+            self.take::<<L as Represented<C, I>>::Handed, <L as Represented<C, I>>::Slot>()?;
+        L::pick(value).map_err(Self::new::<_, <L as Represented<C, I>>::Slot>)
     }
 }
 
