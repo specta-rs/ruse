@@ -18,7 +18,7 @@ use crate::{
     union::{DecodeResponses, Errors, ResponseSet, Responses},
 };
 
-use std::{future::Future, pin::Pin};
+use std::{borrow::Cow, future::Future, pin::Pin};
 
 /// The boxed future [`Endpoint::call`] returns. Like
 /// [`TransportFuture`](super::TransportFuture), it's `Send` on native
@@ -344,9 +344,15 @@ where
         if let Some(content_type) = content_type
             && !request.headers().contains_key(header::CONTENT_TYPE)
         {
-            request
-                .headers_mut()
-                .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+            let value = match content_type {
+                Cow::Borrowed(content_type) => HeaderValue::from_static(content_type),
+                Cow::Owned(content_type) => {
+                    HeaderValue::try_from(content_type).map_err(|error| {
+                        RequestError::Encode(format!("invalid content type: {error}"))
+                    })?
+                }
+            };
+            request.headers_mut().insert(header::CONTENT_TYPE, value);
         }
         Ok(request)
     }

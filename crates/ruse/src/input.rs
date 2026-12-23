@@ -169,6 +169,9 @@ pub struct DecodeCx {
     pub(crate) limits: Limits,
     #[cfg_attr(not(feature = "multipart"), allow(dead_code))]
     pub(crate) content_type: Option<HeaderValue>,
+    /// The content types each `multipart` file field accepts.
+    #[cfg_attr(not(feature = "multipart"), allow(dead_code))]
+    pub(crate) file_types: crate::payload::FileContentTypes,
 }
 
 /// Why a payload could not be decoded. Users never build it.
@@ -181,6 +184,10 @@ pub enum PayloadError {
     Decode(String),
     /// The body failed while being read: `400`.
     Read(BoxError),
+    /// A part of the body has a content type the payload doesn't accept:
+    /// `415`.
+    #[cfg_attr(not(feature = "multipart"), allow(dead_code))]
+    UnsupportedMediaType,
 }
 
 impl From<CollectError> for PayloadError {
@@ -199,6 +206,7 @@ pub(crate) const fn payload_meta(body: BodyMeta, options: &PayloadOptions) -> Pa
         alternatives: &[],
         annotations: options.annotations,
         limits: options.limits,
+        file_types: options.file_types,
     }
 }
 

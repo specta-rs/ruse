@@ -778,3 +778,60 @@ fn an_earlier_payload_codec_must_not_shadow_a_later_one() {
         .validate()
         .unwrap();
 }
+
+#[cfg(feature = "multipart")]
+#[test]
+fn file_content_types_name_form_fields() {
+    use ruse::{File, Multipart, Payload};
+
+    #[derive(Deserialize, Type)]
+    struct Avatar {
+        avatar: File,
+    }
+
+    #[derive(Deserialize, Type)]
+    struct AvatarUrl {
+        avatar: String,
+    }
+
+    type AvatarApi = Endpoint<Input<(), (), (), Multipart<Avatar>>, (response::NoContent,)>;
+    type JsonApi = Endpoint<Input<(), (), (), Json<AvatarUrl>>, (response::NoContent,)>;
+
+    fn router(endpoint: &AvatarApi) -> Router {
+        Router::new().with(endpoint.handle(|_req| async { Ok(Responses::new(())) }))
+    }
+
+    let unknown_field = router(
+        &AvatarApi::put("avatar", "/avatar")
+            .payload(Payload::new().file_content_types(&[("photo", &["image/png"])])),
+    );
+    let error = unknown_field.validate().unwrap_err();
+    assert_eq!(error.kind(), ValidationErrorKind::FileContentTypes);
+    assert!(error.message().contains("`photo`"), "{error}");
+
+    let not_a_media_type = router(
+        &AvatarApi::put("avatar", "/avatar")
+            .payload(Payload::new().file_content_types(&[("avatar", &["png"])])),
+    );
+    assert_eq!(
+        not_a_media_type.validate().unwrap_err().kind(),
+        ValidationErrorKind::FileContentTypes
+    );
+
+    let not_multipart = Router::new().with(
+        JsonApi::put("avatar", "/avatar")
+            .payload(Payload::new().file_content_types(&[("avatar", &["image/png"])]))
+            .handle(|_req| async { Ok(Responses::new(())) }),
+    );
+    assert_eq!(
+        not_multipart.validate().unwrap_err().kind(),
+        ValidationErrorKind::FileContentTypes
+    );
+
+    router(
+        &AvatarApi::put("avatar", "/avatar")
+            .payload(Payload::new().file_content_types(&[("avatar", &["image/*", "*/*"])])),
+    )
+    .validate()
+    .unwrap();
+}

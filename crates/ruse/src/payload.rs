@@ -105,6 +105,7 @@ pub struct PayloadOptions {
     pub(crate) annotations: Annotations,
     pub(crate) content_type: Option<&'static str>,
     pub(crate) limits: Limits,
+    pub(crate) file_types: FileContentTypes,
 }
 
 impl PayloadOptions {
@@ -112,8 +113,14 @@ impl PayloadOptions {
         annotations: Annotations::EMPTY,
         content_type: None,
         limits: Limits::NONE,
+        file_types: &[],
     };
 }
+
+/// The content types each `multipart` file field accepts, as set with
+/// [`Payload::file_content_types`]: pairs of a field name and its allowed
+/// media types.
+pub type FileContentTypes = &'static [(&'static str, &'static [&'static str])];
 
 /// Options for an endpoint's payload: annotations, content type and limits.
 ///
@@ -281,6 +288,67 @@ impl<B> Payload<B> {
     #[must_use]
     pub const fn max_file_size(mut self, bytes: u64) -> Self {
         self.options.limits.max_file_size = Some(bytes);
+        self
+    }
+
+    /// Restricts the content types of `multipart` file fields.
+    ///
+    /// Each entry names a field of the form type and the media types its
+    /// files may have, such as `("avatar", &["image/png", "image/jpeg"])`.
+    /// A media type may end in `/*` to accept a whole family (`image/*`),
+    /// and `*/*` accepts anything, including a file sent without a
+    /// `Content-Type`. Matching ignores case and parameters. A field that
+    /// isn't listed accepts any content type.
+    ///
+    /// A file with another content type is answered with
+    /// `415 Unsupported Media Type` before the handler runs, the same as a
+    /// request whose own `Content-Type` doesn't match. A streamed form
+    /// reports it as
+    /// [`MultipartError::UnsupportedMediaType`](crate::multipart::MultipartError::UnsupportedMediaType)
+    /// from [`Parts::next_part`](crate::multipart::Parts::next_part) instead.
+    ///
+    /// The content type is whatever the client claimed, so this keeps honest
+    /// clients on the documented path; it doesn't prove what the bytes are.
+    /// Check the bytes before trusting them. Exporters document the list as
+    /// the form's `encoding`, and [`Router::validate`](crate::Router::validate)
+    /// rejects a field the form type doesn't have.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, File, Multipart, Payload, Responses, Router, response, Input};
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct Avatar {
+    ///     avatar: File,
+    /// }
+    ///
+    /// const SET_AVATAR: Endpoint<Input<(), (), (), Multipart<Avatar>>, response::NoContent> =
+    ///     Endpoint::put("setAvatar", "/avatar").payload(
+    ///         Payload::new().file_content_types(&[("avatar", &["image/png", "image/jpeg"])]),
+    ///     );
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router =
+    ///     Router::new().with(SET_AVATAR.handle(|_req| async { Ok(Responses::new(())) }));
+    /// let client = ruse::test::client(router);
+    ///
+    /// let send = |content_type: &'static str| {
+    ///     let avatar = File::new("me", content_type, &b"..."[..]);
+    ///     SET_AVATAR.call(&client, ruse::client::Args::new((), (), (), Avatar { avatar }))
+    /// };
+    /// assert!(send("image/png").await.is_ok());
+    /// let error = send("image/gif").await.unwrap_err();
+    /// assert!(matches!(
+    ///     error,
+    ///     ruse::client::ClientError::Unexpected { status, .. } if status == 415
+    /// ));
+    /// # }
+    /// ```
+    #[must_use]
+    pub const fn file_content_types(mut self, fields: FileContentTypes) -> Self {
+        self.options.file_types = fields;
         self
     }
 

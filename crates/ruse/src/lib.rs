@@ -211,6 +211,19 @@
 //! replacement set by `on_decode_error`), `413` when it's over a size limit,
 //! and `415` when its `Content-Type` doesn't match.
 //!
+//! ## Uploads
+//!
+//! A browser-style upload is a [`Multipart<T>`] payload with [`File`] fields,
+//! buffered and decoded before the handler runs. A large one is a
+//! [`MultipartStream<T>`], read part by part as it arrives. [`Payload`] sets
+//! size limits (`413`) and the content types each file field accepts
+//! (`415`, with [`Payload::file_content_types`]). The typed client sends a
+//! `Multipart<T>` when `T` is `Serialize`, with files built by
+//! [`File::new`]. A file sent as the whole body is a [`Body`] payload, and
+//! files too large to pass through the server go straight to object storage
+//! through presigned URLs. The [`multipart`] module covers each of these,
+//! and why a client's file name must never become a path.
+//!
 //! ## Responses and errors
 //!
 //! A declaration is [`Response<Status, Body, Headers = NoHeaders>`](Response).
@@ -483,7 +496,7 @@ pub use middleware::{
 pub use multipart::{File, Multipart, MultipartStream};
 pub use one_of::OneOf;
 pub use panic::Panicked;
-pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
+pub use payload::{DEFAULT_MAX_SIZE, FileContentTypes, Limits, Payload};
 pub use representations::{Negotiated, Representations};
 pub use response::{NoHeaders, Response, WithHeaders, WithStatus};
 pub use router::Router;

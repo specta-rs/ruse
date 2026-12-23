@@ -124,6 +124,11 @@ pub enum ValidationErrorKind {
     /// A response or error declares a fixed header whose name or value isn't
     /// valid HTTP, so serving it would silently drop the header.
     InvalidHeader,
+    /// [`Payload::file_content_types`](crate::Payload::file_content_types)
+    /// is set on a payload that isn't a multipart form, names a field the
+    /// form type doesn't have, or lists something that isn't a media type
+    /// such as `image/png`, `image/*` or `*/*`.
+    FileContentTypes,
 }
 
 impl fmt::Display for ValidationErrorKind {
@@ -150,6 +155,7 @@ impl fmt::Display for ValidationErrorKind {
             Self::HeaderName => "invalid header name",
             Self::BodylessStatus => "bodyless status declares a body",
             Self::InvalidHeader => "invalid static response header",
+            Self::FileContentTypes => "invalid file content types",
         })
     }
 }
@@ -320,6 +326,7 @@ fn validate_endpoint(
     validate_bodies(endpoint)?;
     validate_alternatives(endpoint)?;
     validate_representations(endpoint)?;
+    validate_file_content_types(endpoint)?;
     validate_responses(endpoint)?;
     if let Some(replacement) = decode_error {
         validate_decode_error(endpoint, replacement)?;
@@ -595,6 +602,76 @@ fn shadowed<'a>(media: &[&'a str]) -> Option<(&'a str, &'a str)> {
             .find(|earlier| crate::codec::media_matches(earlier, later))
             .map(|earlier| (*earlier, *later))
     })
+}
+
+/// Checks that the allowed file content types name fields of a multipart
+/// form, and that each is a media type a part's `Content-Type` can match.
+fn validate_file_content_types(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
+    let Some(payload) = endpoint.input().payload() else {
+        return Ok(());
+    };
+    let file_types = payload.file_content_types();
+    if file_types.is_empty() {
+        return Ok(());
+    }
+    let error = |message: String| {
+        ValidationError::new(
+            ValidationErrorKind::FileContentTypes,
+            format!("{} {message}", route(endpoint)),
+        )
+    };
+    let body = payload.body();
+    let (true, Some(schema)) = (
+        matches!(body.kind(), BodyKind::Multipart { .. }),
+        body.schema(),
+    ) else {
+        return Err(error(
+            "restricts file content types, but its payload isn't a multipart form".to_owned(),
+        ));
+    };
+    let mut types = Types::default();
+    let data_type = schema.data_type(&mut types);
+    let fields = types
+        .format(&specta_serde::Format)
+        .ok()
+        .and_then(|types| struct_fields(&data_type, &types))
+        .unwrap_or_default();
+    for (field, allowed) in file_types {
+        if !fields.iter().any(|(name, _)| name == field) {
+            return Err(error(format!(
+                "restricts the content types of `{field}`, which isn't a field of its form"
+            )));
+        }
+        if allowed.is_empty() {
+            return Err(error(format!(
+                "allows no content types for `{field}`; list at least one, or `*/*`"
+            )));
+        }
+        for media in *allowed {
+            if !is_media_range(media) {
+                return Err(error(format!(
+                    "allows `{media}` for `{field}`, which isn't a media type like `image/png` or `image/*`"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `value` is `type/subtype`, `type/*` or `*/*`, without parameters.
+fn is_media_range(value: &str) -> bool {
+    let token = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&byte))
+    };
+    match value.split_once('/') {
+        Some(("*", "*")) => true,
+        Some((kind, "*")) => token(kind),
+        Some((kind, subtype)) => token(kind) && token(subtype),
+        None => false,
+    }
 }
 
 /// The fields of a flat struct, checking that every field decodes from a

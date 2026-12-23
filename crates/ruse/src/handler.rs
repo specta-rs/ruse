@@ -1263,10 +1263,14 @@ async fn decode_request<In: InputType, P: Send + 'static>(
         content_type: In::Payload::NEEDS_CONTENT_TYPE
             .then(|| parts.headers.get(header::CONTENT_TYPE).cloned())
             .flatten(),
+        file_types: payload_meta.map_or(&[], PayloadMeta::file_types_ref),
     };
     let payload = match In::Payload::decode(body, cx).await {
         Ok(payload) => payload,
         Err(PayloadError::TooLarge) => return Err(status_response(StatusCode::PAYLOAD_TOO_LARGE)),
+        Err(PayloadError::UnsupportedMediaType) => {
+            return Err(status_response(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+        }
         Err(PayloadError::Decode(message)) => {
             return Err(decode_errors.response(&DecodeError::new(DecodeLocation::Body, message)));
         }
@@ -1318,11 +1322,15 @@ fn build_buffered_request<In: InputType, P: Send + 'static>(
         content_type: In::Payload::NEEDS_CONTENT_TYPE
             .then(|| parts.headers.get(header::CONTENT_TYPE).cloned())
             .flatten(),
+        file_types: payload_meta.map_or(&[], PayloadMeta::file_types_ref),
     };
     let payload = match In::Payload::decode_buffered(body, cx) {
         Some(Ok(payload)) => payload,
         Some(Err(PayloadError::TooLarge)) => {
             return Err(status_response(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        Some(Err(PayloadError::UnsupportedMediaType)) => {
+            return Err(status_response(StatusCode::UNSUPPORTED_MEDIA_TYPE));
         }
         Some(Err(PayloadError::Decode(message))) => {
             return Err(decode_errors.response(&DecodeError::new(DecodeLocation::Body, message)));

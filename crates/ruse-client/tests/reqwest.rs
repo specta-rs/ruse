@@ -260,3 +260,55 @@ async fn representations_round_trip_over_a_real_server() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn a_multipart_form_round_trips_over_a_real_server() {
+    use ruse::{File, Multipart, Text};
+
+    #[derive(Serialize, Deserialize, Type)]
+    struct Upload {
+        title: String,
+        files: Vec<File>,
+    }
+
+    type UploadApi = Endpoint<Input<(), (), (), Multipart<Upload>>, response::Created<Text>>;
+    const UPLOAD: UploadApi = Endpoint::post("upload", "/upload");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new().with(UPLOAD.handle(|req| async move {
+        let Upload { title, files } = req.payload;
+        let files = files
+            .iter()
+            .map(|file| {
+                format!(
+                    "{}:{}:{}",
+                    file.file_name().unwrap_or_default(),
+                    file.content_type().unwrap_or_default(),
+                    file.len()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        Ok(Responses::new(format!("{title} {files}")))
+    }));
+    let server = tokio::spawn(ruse_hyper::serve(listener, router));
+    let client = ruse_client::client(format!("http://{address}"));
+
+    let upload = Upload {
+        title: "Holiday".to_owned(),
+        files: vec![
+            File::new("a.png", "image/png", vec![0_u8; 70_000]),
+            File::new("b.txt", "text/plain", "hello"),
+        ],
+    };
+    let summary = UPLOAD
+        .call(&client, ruse_client::Args::new((), (), (), upload))
+        .await
+        .unwrap()
+        .take::<String, _>()
+        .unwrap();
+    assert_eq!(summary, "Holiday a.png:image/png:70000,b.txt:text/plain:5");
+
+    server.abort();
+}

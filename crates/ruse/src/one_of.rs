@@ -158,6 +158,7 @@ macro_rules! one_of {
                     alternatives: Self::BODIES,
                     annotations: options.annotations,
                     limits: options.limits,
+                    file_types: options.file_types,
                 })
             }
 

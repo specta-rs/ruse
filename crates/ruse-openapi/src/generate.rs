@@ -1167,12 +1167,35 @@ fn request_body(part: &PayloadMeta, types: &Types) -> Result<Value, Error> {
     }
     let mut merged = Map::new();
     for body in part.bodies() {
-        if let Value::Object(content) = content(body, types, Phase::Deserialize)? {
+        if let Value::Object(mut content) = content(body, types, Phase::Deserialize)? {
+            if matches!(body.kind(), BodyKind::Multipart { .. }) {
+                file_encoding(part, &mut content);
+            }
             merged.extend(content);
         }
     }
     request_body.insert("content".into(), Value::Object(merged));
     Ok(Value::Object(request_body))
+}
+
+/// Documents `Payload::file_content_types` as each multipart entry's
+/// `encoding`: `{ field: { contentType: "image/png, image/jpeg" } }`.
+fn file_encoding(part: &PayloadMeta, content: &mut Map<String, Value>) {
+    if part.file_content_types().is_empty() {
+        return;
+    }
+    let mut encoding = Map::new();
+    for (field, allowed) in part.file_content_types() {
+        encoding.insert(
+            (*field).to_owned(),
+            json!({ "contentType": allowed.join(", ") }),
+        );
+    }
+    for entry in content.values_mut() {
+        if let Value::Object(entry) = entry {
+            entry.insert("encoding".into(), Value::Object(encoding.clone()));
+        }
+    }
 }
 
 /// Whether a body accepts a request with any `Content-Type`.

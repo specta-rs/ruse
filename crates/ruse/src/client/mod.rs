@@ -98,7 +98,7 @@ use crate::{
     security::{CredentialOf, SchemeList},
 };
 
-mod args;
+pub(crate) mod args;
 mod call;
 pub use call::CallFuture;
 #[doc(hidden)]
