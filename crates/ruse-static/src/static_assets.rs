@@ -807,6 +807,28 @@ impl StaticAssets {
     }
 }
 
+/// Lets a [`TestRequest`](ruse::test::TestRequest) call the assets
+/// directly, without attaching them to a router:
+///
+/// ```
+/// use ruse::{StatusCode, test::TestRequest};
+/// use ruse_static::{EmbeddedFile, StaticAssets};
+///
+/// static FILES: &[EmbeddedFile] = &[EmbeddedFile { path: "index.html", bytes: b"app" }];
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let site = StaticAssets::embedded(FILES);
+/// let response = TestRequest::get(&site, "/").send().await.assert_status(StatusCode::OK);
+/// assert_eq!(response.text(), "app");
+/// # }
+/// ```
+impl ruse::test::TestService for StaticAssets {
+    fn call(&self, request: HttpRequest<Body>) -> impl Future<Output = HttpResponse<Body>> {
+        std::future::ready(self.serve(&request))
+    }
+}
+
 /// Opens `relative` below the disk root, if it's a regular file whose real
 /// path is inside the root.
 fn read_disk(site: &DiskSite, relative: &str) -> io::Result<Option<Resource<'static>>> {

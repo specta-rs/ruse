@@ -142,6 +142,8 @@ win and a router can have only one attached site (use `into_router()` +
 `Router::nest` for several). Assets get `ETag`s and answer conditional
 `GET`/`HEAD` with `304`. Use `.exclude_prefix("/api")` so unknown API paths
 404 instead of getting the SPA index.
+`StaticAssets` implements `ruse::test::TestService`, so
+`TestRequest::get(&site, "/app.js")` tests a site without a router.
 
 To keep embedded assets small, enable the `brotli` feature on **both**
 crates (`ruse-static = { features = ["brotli"] }` and

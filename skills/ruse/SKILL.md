@@ -275,6 +275,37 @@ representation with `Args::default().accept::<codec::Yaml>()` and read a
 build it with `Args::new`/`Args::default`, not a struct literal. Always keep a`router().validate().unwrap()` test: some rules (path params, duplicate
 routes/statuses, payload on GET) are checked at run time, not compile time.
 
+For HTTP-level checks use `ruse::test::TestRequest` (always compiled, no
+feature). Prefer `TestRequest::endpoint(&router, &ENDPOINT, args)` over
+hand-written URLs and JSON: it encodes path, query, headers and payload like
+the client and resolves group/`nest` prefixes.
+
+```rust
+let response = TestRequest::endpoint(&router, &GET_USER, Args::new(UserPath { id: 7 }, (), (), ruse::NoPayload))
+    .authenticate::<SessionAuth>(&Redacted::new(token)) // or .bearer(..) / .cookie(..) / .header(..)
+    .send()
+    .await
+    .assert_status(StatusCode::OK)
+    .assert_header("cache-control", "no-store");
+let user = response.decode(&GET_USER).await.unwrap().take::<User, _>().unwrap();
+
+// Declared error with a fixed status (`E: HttpStatus + Deserialize`):
+let error = TestRequest::get(&router, "/users/0").send().await.assert_error::<UserNotFound>();
+```
+
+- Builders: `get/post/put/patch/delete/head/options(&svc, path)`,
+  `method(&svc, "PROPFIND" | Method, path)`, `.query(&value)`,
+  `.cookie(name, value)`, `.json(&v)`, `.form(&[(k, v)])`,
+  `.encoded(codec::Form, &v)` (any codec), `.body(raw)`, `.unchecked()`
+  (skip router validation to test an invalid router).
+- Response: `status`, `headers`, `body`, `text()`, `json::<T>()`,
+  `assert_json(&expected)`, `assert_no_header(name)`, `cookie(name)`.
+- Streams: `.send_streaming().await` → `TestStream` with `next_chunk()`,
+  `next_event()` / `sse_events()` (parsed `SseEvent { event, data, id,
+  retry }`), `collect()`.
+- Targets: anything implementing `ruse::test::TestService`: `Router`,
+  `ruse_static::StaticAssets`, or a closure
+  `|req: http::Request<Body>| async { http::Response<Body> }`.
 ## Troubleshooting compile errors
 
 | Error mentions | Cause | Fix |

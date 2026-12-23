@@ -303,10 +303,51 @@ where
     {
         let endpoint_path = self.resolved_path().0;
         let full_path = client.route(self.method(), self.id(), &endpoint_path)?;
+        let request = self.encode_request(client.base_url_str(), &full_path, args)?;
+        let mut slots = Vec::new();
+        G::slots(&mut slots);
+        let endpoint = ClientEndpoint {
+            id: self.id(),
+            group: G::GROUP,
+            top_level: G::TOP_LEVEL,
+            path: full_path,
+            middleware: slots
+                .into_iter()
+                .map(|slot| ClientMiddleware {
+                    key: slot.key,
+                    name: slot.name,
+                    security: slot.security,
+                    scopes: slot.scopes,
+                    required: slot.client_required,
+                    has_scheme: slot.has_scheme,
+                })
+                .collect(),
+        };
+        Ok((request, endpoint))
+    }
+
+    /// Encodes `args` as a request to `path`, a full path pattern such as
+    /// `/v1/users/:id`, appended to `base_url` (which may be empty).
+    ///
+    /// This is everything a call sends except credentials: the method, the
+    /// URL with path parameters and query filled in, the typed headers and
+    /// the encoded payload with its content type. Shared by the client and
+    /// [`TestRequest::endpoint`](crate::test::TestRequest::endpoint), so a
+    /// test request and a real call can't drift apart.
+    pub(crate) fn encode_request<Ac, AcIdx>(
+        &self,
+        base_url: &str,
+        path: &str,
+        args: Args<In, Ac>,
+    ) -> Result<http::Request<Body>, RequestError>
+    where
+        Out: ResponseSet,
+        Ac: AcceptHeader<Out, AcIdx>,
+    {
         let path_pairs = In::path_pairs(&args.path)?;
         let query_pairs = In::query_pairs(&args.query)?;
-        let relative = url::join(&full_path, &path_pairs, &query_pairs);
-        let uri = url::absolute_url(client.base_url_str(), &relative);
+        let relative = url::join(path, &path_pairs, &query_pairs);
+        let uri = url::absolute_url(base_url, &relative);
         let uri = http::Uri::try_from(&uri)
             .map_err(|error| RequestError::Encode(format!("invalid URL `{uri}`: {error}")))?;
 
@@ -349,31 +390,12 @@ where
             };
             request.headers_mut().insert(header::CONTENT_TYPE, value);
         }
-        let mut slots = Vec::new();
-        G::slots(&mut slots);
-        let endpoint = ClientEndpoint {
-            id: self.id(),
-            group: G::GROUP,
-            top_level: G::TOP_LEVEL,
-            path: full_path,
-            middleware: slots
-                .into_iter()
-                .map(|slot| ClientMiddleware {
-                    key: slot.key,
-                    name: slot.name,
-                    security: slot.security,
-                    scopes: slot.scopes,
-                    required: slot.client_required,
-                    has_scheme: slot.has_scheme,
-                })
-                .collect(),
-        };
-        Ok((request, endpoint))
+        Ok(request)
     }
 }
 
 /// The `http` method for a Ruse method.
-fn http_method(method: Method) -> http::Method {
+pub(crate) fn http_method(method: Method) -> http::Method {
     match method {
         Method::Get => http::Method::GET,
         Method::Post => http::Method::POST,

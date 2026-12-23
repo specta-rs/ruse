@@ -156,6 +156,11 @@
 //! # }
 //! ```
 //!
+//! For HTTP-level checks, [`test::TestRequest`] sends a raw or typed
+//! request ([`TestRequest::endpoint`](test::TestRequest::endpoint)) and
+//! asserts on the status, headers, JSON body, declared errors and streamed
+//! server-sent events. See the [`test`] module.
+//!
 //! # Endpoints
 //!
 //! `Endpoint<In = Input, Out = (), Err = (), G = ()>` has four slots:

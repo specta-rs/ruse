@@ -728,3 +728,33 @@ async fn does_not_follow_symlinks_out_of_the_root() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body(response).await, b"app");
 }
+
+#[tokio::test]
+async fn test_request_calls_static_assets_directly() {
+    use ruse::test::TestRequest;
+
+    static FILES: &[EmbeddedFile] = &[EmbeddedFile {
+        path: "app.js",
+        bytes: b"console.log(1)",
+    }];
+    let site = StaticAssets::embedded(FILES);
+
+    let response = TestRequest::get(&site, "/app.js")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "text/javascript; charset=utf-8");
+    assert_eq!(response.text(), "console.log(1)");
+
+    let etag = response.header("etag").unwrap().to_owned();
+    TestRequest::get(&site, "/app.js")
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_MODIFIED);
+    TestRequest::post(&site, "/app.js")
+        .send()
+        .await
+        .assert_status(StatusCode::METHOD_NOT_ALLOWED)
+        .assert_header("allow", "GET, HEAD");
+}

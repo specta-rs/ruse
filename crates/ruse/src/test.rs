@@ -75,10 +75,11 @@
 //!
 //! # Raw requests
 //!
-//! [`TestRequest`] drives [`Router::handle`] directly for HTTP-level cases the
-//! typed client doesn't express, such as an unknown route, a malformed
-//! payload or a middleware header. It returns a [`TestResponse`] with the
-//! status, headers and buffered body, plus assertion and decoding helpers:
+//! [`TestRequest`] sends a request through [`Router::handle`] for the
+//! HTTP-level cases the typed client hides, such as a status or header on a
+//! declared response, an unknown route, a malformed payload or a middleware
+//! header. It returns a [`TestResponse`] with the status, headers and
+//! buffered body, plus assertion and decoding helpers:
 //!
 //! ```
 //! use ruse::{Endpoint, Input, Responses, Router, StatusCode, response, test::TestRequest};
@@ -90,25 +91,127 @@
 //! let router = Router::new()
 //!     .with(PING.handle(|_req| async { Ok(Responses::new("pong".to_owned())) }));
 //!
-//! let response = TestRequest::get(&router, "/ping")
+//! TestRequest::get(&router, "/ping")
 //!     .header("accept", "application/json")
 //!     .send()
 //!     .await
-//!     .assert_status(StatusCode::OK);
-//! assert_eq!(response.json::<String>(), "pong");
+//!     .assert_status(StatusCode::OK)
+//!     .assert_header("content-type", "application/json")
+//!     .assert_json(&"pong");
 //! # }
 //! ```
-
-use std::fmt;
+//!
+//! The builder covers the common request parts: [`query`](TestRequest::query)
+//! from a `Serialize` value, [`cookie`](TestRequest::cookie),
+//! [`bearer`](TestRequest::bearer), a body in any codec with
+//! [`encoded`](TestRequest::encoded), and a security middleware's credential
+//! with [`authenticate`](TestRequest::authenticate). The response checks
+//! [`assert_status`](TestResponse::assert_status),
+//! [`assert_header`](TestResponse::assert_header),
+//! [`assert_no_header`](TestResponse::assert_no_header),
+//! [`assert_json`](TestResponse::assert_json) and
+//! [`assert_error`](TestResponse::assert_error), and every failure names the
+//! request, the status and the body.
+//!
+//! # Typed requests with raw responses
+//!
+//! [`TestRequest::endpoint`] builds the request from an endpoint const and
+//! its [`Args`](crate::client::Args), with the same encoding the client uses,
+//! so a test doesn't spell out URLs or JSON by hand.
+//! [`TestResponse::decode`] then reads the typed body back from the raw
+//! response. See [`TestRequest::endpoint`] for an example.
+//!
+//! # Streaming responses
+//!
+//! [`TestRequest::send_streaming`] returns a [`TestStream`] as soon as the
+//! head is ready. Read it a chunk at a time, or as server-sent events
+//! ([`SseEvent`]) with [`TestStream::next_event`] or
+//! [`TestStream::sse_events`]. See [`TestStream`] for an example.
+//!
+//! # Other services
+//!
+//! A [`TestRequest`] can target anything that implements [`TestService`]:
+//! a [`Router`], a closure from `http::Request<Body>` to a response future,
+//! or another crate's service such as `ruse_static::StaticAssets`.
+use std::{fmt, future::Future};
 
 mod request;
+mod stream;
 pub use request::{TestRequest, TestResponse};
+pub use stream::{SseEvent, TestStream};
 
 use crate::{
     Body, Router,
     client::{Client, Routes, Transport, TransportFuture},
 };
 
+/// Anything a [`TestRequest`] can send a request to.
+///
+/// Implemented for [`Router`], for a closure from `http::Request<Body>` to
+/// a future of `http::Response<Body>`, and by other crates for their own
+/// services, such as `ruse_static::StaticAssets`. A closure is the way to
+/// test a hand-written fallback or an adapter-level wrapper:
+///
+/// ```
+/// use ruse::{Body, StatusCode, test::TestRequest};
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let teapot = |_request: http::Request<Body>| async {
+///     http::Response::builder().status(418).body(Body::empty()).unwrap()
+/// };
+/// TestRequest::get(&teapot, "/").send().await.assert_status(StatusCode::IM_A_TEAPOT);
+/// # }
+/// ```
+pub trait TestService {
+    /// Handles one request.
+    fn call(&self, request: http::Request<Body>) -> impl Future<Output = http::Response<Body>>;
+
+    /// Checks the service is valid before a request is sent.
+    ///
+    /// [`TestRequest`] panics with the message when this fails, unless the
+    /// request is [`unchecked`](TestRequest::unchecked). A [`Router`] runs
+    /// [`Router::validate`]; the default accepts everything.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description of why the service is invalid.
+    fn validate(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// The service's route table, used by [`TestRequest::endpoint`] to find
+    /// the full path of an endpoint behind a group or `nest` prefix.
+    ///
+    /// `None`, the default, sends an endpoint to its own path.
+    fn routes(&self) -> Option<Routes> {
+        None
+    }
+}
+
+impl TestService for Router {
+    fn call(&self, request: http::Request<Body>) -> impl Future<Output = http::Response<Body>> {
+        self.handle(request)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        Router::validate(self).map_err(|error| error.to_string())
+    }
+
+    fn routes(&self) -> Option<Routes> {
+        Some(Routes::of(self))
+    }
+}
+
+impl<F, Fut> TestService for F
+where
+    F: Fn(http::Request<Body>) -> Fut,
+    Fut: Future<Output = http::Response<Body>>,
+{
+    fn call(&self, request: http::Request<Body>) -> impl Future<Output = http::Response<Body>> {
+        self(request)
+    }
+}
 /// A [`Transport`] that calls a [`Router`] in memory.
 ///
 /// Build a client for it with [`client`]. Each request is passed to
