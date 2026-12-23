@@ -1,16 +1,17 @@
 //! Predefined errors, bodyless errors and decode error replacement.
 //!
 //! Run it and open <http://localhost:3000/docs>. Every API endpoint answers a
-//! malformed request with the same `422 ValidationError`, and the 404 has no
-//! body at all.
+//! malformed request with the same `422 ValidationError`, the 404 has no
+//! body at all, and a panicking handler answers with a declared
+//! `500 InternalServerError`.
 
 // Each endpoint's type is written once, on its const, rather than named by an
 // alias. Clippy counts those as complex types.
 #![allow(clippy::type_complexity)]
 
 use ruse::{
-    DecodeError, DecodeLocation, Endpoint, ErasedEndpoint, Errors, HttpStatus, Input, Json,
-    Response, Responses, Router, StatusCode, errors, response,
+    CatchPanic, CatchPanicLayer, DecodeError, DecodeLocation, Endpoint, ErasedEndpoint, Errors,
+    HttpStatus, Input, Json, Response, Responses, Router, StatusCode, With, errors, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -38,7 +39,7 @@ struct User {
     name: String,
 }
 
-#[derive(Debug, Deserialize, Type)]
+#[derive(Debug, Deserialize, Serialize, Type)]
 struct UserPath {
     id: u32,
 }
@@ -52,7 +53,7 @@ struct CreateUser {
 ///
 /// Any type that converts from `DecodeError` works. Its `HttpStatus` picks
 /// the status, and it is documented in place of the `400`.
-#[derive(Debug, Serialize, Type)]
+#[derive(Debug, Deserialize, Serialize, Type)]
 struct ValidationError {
     message: String,
     location: DecodeLocation,
@@ -156,12 +157,41 @@ fn delete_user() -> ErasedEndpoint {
     DELETE_USER.handle(|_req| async { Ok(Responses::new(())) })
 }
 
+// ---------------------------------------------------------------------------
+// Panics
+//
+// Every router answers a panicking handler with an empty `500` that no
+// endpoint declares. `CatchPanic` declares it instead: the error joins the
+// endpoint's errors, so the document lists it and the Rust client decodes
+// it. It catches panics in the middleware after it and in the handler, so
+// list it first; in an `ApiDef`, it covers every endpoint.
+// ---------------------------------------------------------------------------
+
+const AVATAR: Endpoint<
+    Input<UserPath>,
+    response::Ok<String>,
+    // The router's decode error replacement, as on the other endpoints.
+    response::Of<ValidationError>,
+    With<(), (CatchPanic,)>,
+> = Endpoint::get("getAvatar", "/users/:id/avatar");
+
+fn get_avatar() -> ErasedEndpoint {
+    // `CatchPanicLayer::new(|panicked| ..)` builds any other error type.
+    AVATAR.handle_with((CatchPanicLayer::default(),), |req| async move {
+        // A bug: only user 0 has an avatar, and indexing panics for others.
+        let avatars = ["ferris.png"];
+        let index = usize::try_from(req.path.id).unwrap_or(usize::MAX);
+        Ok(Responses::new(avatars[index].to_owned()))
+    })
+}
+
 /// Builds the router the example serves.
 fn build() -> Router {
     let api = Router::new()
         .with(get_user())
         .with(create_user())
         .with(delete_user())
+        .with(get_avatar())
         // Applies to every endpoint without its own replacement, including
         // the ones added above. Each of them declares the `422`.
         .on_decode_error::<ValidationError>();
@@ -189,5 +219,17 @@ mod tests {
         // Building the document validates the API router, and this checks the
         // merged one the example serves.
         build().validate().expect("the router is valid");
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_with_the_declared_error() {
+        use ruse::client::{Args, ClientError};
+
+        let client = ruse::test::client(build());
+        let args = Args::new(UserPath { id: 7 }, (), (), ruse::NoPayload);
+        let Err(ClientError::Declared(error)) = AVATAR.call(&client, args).await else {
+            panic!("expected a declared error");
+        };
+        assert!(error.is::<errors::InternalServerError, _>());
     }
 }

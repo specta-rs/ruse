@@ -130,6 +130,11 @@
 //!   handler runs on the server end. Text, binary and close frames reach the
 //!   handler; pings and pongs are answered by the runtime and are not
 //!   forwarded, and sending them is a no-op.
+//! - **No panic catching.** `wasm32-unknown-unknown` builds with
+//!   `panic = "abort"`, so the router's panic catch, which turns a panic into
+//!   a `500` with a [`Panicked`](ruse::Panicked) extension, and
+//!   [`CatchPanic`](ruse::CatchPanic) never run here: a panic aborts the
+//!   isolate and the runtime fails the request. Test panic handling natively.
 //!
 //! # Testing
 //!

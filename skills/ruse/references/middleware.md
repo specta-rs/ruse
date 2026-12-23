@@ -158,6 +158,34 @@ cx.on_response(|parts| {
 Server layers (`ServerLayer`) wrap outside and see the hooked response.
 Handlers can't register hooks; return headers in a typed response instead.
 
+## Panics
+
+Every router catches a panic in a handler (including decoding), middleware,
+fallback or server layer. That request gets an empty `500` with a
+`ruse::Panicked` response extension (`panicked.message()`); others carry
+on, and the message is never sent. Hooks registered before the panic still
+run on that `500`.
+
+To make it a declared error, list `CatchPanic<E>` first (it catches what's
+inside it) and supply `CatchPanicLayer`:
+
+```rust
+impl ApiDef for MyApi {
+    type Middleware = (CatchPanic, RequestIds); // CatchPanic = CatchPanic<errors::InternalServerError>
+    type Policy = ();
+}
+
+Api::<MyApi>::new()
+    .middleware(CatchPanicLayer::default())     // 500 {"_tag":"InternalServerError"}
+    // or a custom error: CatchPanicLayer::new(|panicked: &Panicked| Crashed { .. })
+```
+
+`response::Of<E>` then joins every endpoint's errors: handler types,
+OpenAPI and the client see it. The encoded error keeps `Panicked`. A
+streamed body that panics after the head ends with a `Panicked` error
+(truncated response). Under `panic = "abort"` (wasm32 default) nothing is
+caught.
+
 ## Supply
 
 ```rust
