@@ -6,7 +6,7 @@ use std::{
     fmt,
     future::Future,
     marker::PhantomData,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use http::{HeaderMap, Method, Response as HttpResponse, StatusCode, Uri};
@@ -49,7 +49,7 @@ impl Context {
         self.values.push((TypeId::of::<T>(), Box::new(value)));
     }
 
-    fn get<T: 'static>(&self) -> Option<&T> {
+    pub(crate) fn get<T: 'static>(&self) -> Option<&T> {
         let id = TypeId::of::<T>();
         self.values
             .iter()
@@ -177,14 +177,77 @@ impl<H: Send + Sync + 'static, T: TakeValues> TakeValues for Cons<H, T> {
 pub struct LayerRequest {
     request: Incoming,
     decoded_params: OnceCell<Vec<String>>,
+    chain: Arc<RequestChain>,
 }
 
 impl LayerRequest {
-    fn new(request: Incoming) -> Self {
+    fn new(request: Incoming, chain: Arc<RequestChain>) -> Self {
         Self {
             request,
             decoded_params: OnceCell::new(),
+            chain,
         }
+    }
+
+    /// Changes the response once the endpoint's middleware stack has
+    /// produced it.
+    ///
+    /// Hooks run in the order they were registered, after every layer has
+    /// returned, on whatever response the stack ends with: the handler's
+    /// response, a handler or inner middleware error, a decode error, or
+    /// this layer's own error. A hook sees any response produced after it
+    /// was registered, including ones that never reached the handler.
+    /// [`ServerLayer`](crate::ServerLayer)s wrap the stack, so they see the
+    /// changed response. Registering no hooks costs nothing.
+    ///
+    /// A layer that returns its own error can't add headers to it any other
+    /// way, so this is how a `401` gets a `WWW-Authenticate` header:
+    ///
+    /// ```
+    /// use http::{HeaderValue, Response as HttpResponse, header};
+    /// use ruse::{Body, Errors, Layer, LayerRequest, Middleware, Next, errors, response};
+    ///
+    /// struct RequireToken;
+    /// impl Middleware for RequireToken {
+    ///     type Provides = ();
+    ///     type Requires = ();
+    ///     type Errors = response::Of<errors::Unauthorized>;
+    ///     type Security = ();
+    /// }
+    ///
+    /// struct RequireTokenLayer;
+    /// impl Layer for RequireTokenLayer {
+    ///     type Middleware = RequireToken;
+    ///
+    ///     async fn call(
+    ///         &self,
+    ///         mut request: LayerRequest,
+    ///         next: Next<RequireToken>,
+    ///     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
+    ///         if !request.headers().contains_key(header::AUTHORIZATION) {
+    ///             request.on_response(|parts| {
+    ///                 parts
+    ///                     .headers
+    ///                     .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    ///             });
+    ///             return Err(Errors::new(errors::Unauthorized));
+    ///         }
+    ///         Ok(next.run(request, ()).await)
+    ///     }
+    /// }
+    /// ```
+    pub fn on_response(&mut self, hook: impl FnOnce(&mut http::response::Parts) + Send + 'static) {
+        self.chain.hooks.push(Box::new(hook));
+    }
+
+    /// How many hooks the request has so far.
+    pub(crate) fn hook_count(&self) -> usize {
+        self.chain.hooks.len()
+    }
+
+    /// Drops the hooks registered after the first `len`.
+    pub(crate) fn truncate_hooks(&self, len: usize) {
+        self.chain.hooks.truncate(len);
     }
 
     /// The request's method.
@@ -285,8 +348,10 @@ impl fmt::Debug for LayerRequest {
 /// [`Next::run`] with every value the declaration provides and returns the
 /// response it gets back, changed if it likes. Dependencies such as a session
 /// store are fields of the layer, not requirements. A security middleware
-/// implements [`SecurityLayer`](crate::security::SecurityLayer) instead,
-/// which is a `Layer` that receives the decoded credential.
+/// implements [`SecurityLayer`](crate::security::SecurityLayer) instead: it
+/// checks each decoded credential and returns the provided values, and ruse
+/// calls [`Next::run`] for it. Either kind can change the final response
+/// with [`LayerRequest::on_response`].
 ///
 /// # Examples
 ///
@@ -451,6 +516,11 @@ impl<M: Middleware> Next<M> {
             .expect("a required value is provided by outer middleware; the stack checks it")
     }
 
+    /// The values provided so far.
+    pub(crate) fn context(&self) -> &Context {
+        &self.cx
+    }
+
     /// Runs the rest of the stack with the values this middleware provides.
     ///
     /// `provided` is the declaration's `Provides` tuple, so every value has
@@ -502,12 +572,16 @@ impl<L: Layer> ErasedLayer for LayerAdapter<L> {
     ) -> BoxFuture<HttpResponse<Body>> {
         Box::pin(async move {
             let negotiation = Negotiation::of(&request, self.needs);
+            // `rest` starts after this layer, so the outermost layer sees 1.
+            let outermost = rest.index == 1;
+            let chain = Arc::clone(&rest.chain);
             let next = Next {
                 cx,
                 rest,
                 _marker: PhantomData,
             };
-            match self.layer.call(LayerRequest::new(request), next).await {
+            let request = LayerRequest::new(request, Arc::clone(&chain));
+            let response = match self.layer.call(request, next).await {
                 Ok(response) => response,
                 Err(errors) => encode_selected::<<L::Middleware as Middleware>::Errors>(
                     &self.errors,
@@ -515,6 +589,13 @@ impl<L: Layer> ErasedLayer for LayerAdapter<L> {
                     negotiation.as_deref(),
                     StatusCode::INTERNAL_SERVER_ERROR,
                 ),
+            };
+            // Every inner layer and the handler have returned: this is the
+            // stack's final response.
+            if outermost {
+                chain.hooks.apply(response)
+            } else {
+                response
             }
         })
     }
@@ -621,9 +702,66 @@ impl<L: Layer, T: Layers> Layers for Cons<L, T> {
     }
 }
 
+/// A response hook registered with [`LayerRequest::on_response`].
+type ResponseHook = Box<dyn FnOnce(&mut http::response::Parts) + Send>;
+
+/// The response hooks of one request, in registration order. An empty list
+/// doesn't allocate.
+#[derive(Default)]
+pub(crate) struct ResponseHooks(Mutex<Vec<ResponseHook>>);
+
+impl ResponseHooks {
+    fn hooks(&self) -> MutexGuard<'_, Vec<ResponseHook>> {
+        // Hooks run outside the lock, so even a poisoned lock holds a
+        // consistent list.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(&self, hook: ResponseHook) {
+        self.hooks().push(hook);
+    }
+
+    fn len(&self) -> usize {
+        self.hooks().len()
+    }
+
+    fn truncate(&self, len: usize) {
+        self.hooks().truncate(len);
+    }
+
+    /// Runs and removes every hook, in order.
+    fn apply(&self, response: HttpResponse<Body>) -> HttpResponse<Body> {
+        let hooks = std::mem::take(&mut *self.hooks());
+        if hooks.is_empty() {
+            return response;
+        }
+        let (mut parts, body) = response.into_parts();
+        for hook in hooks {
+            hook(&mut parts);
+        }
+        HttpResponse::from_parts(parts, body)
+    }
+}
+
+/// One request's trip through an endpoint's middleware: the layers, shared
+/// by every [`Rest`], and the response hooks they register.
+pub(crate) struct RequestChain {
+    layers: Vec<Arc<dyn ErasedLayer>>,
+    hooks: ResponseHooks,
+}
+
+impl RequestChain {
+    pub(crate) fn new(layers: Vec<Arc<dyn ErasedLayer>>) -> Arc<Self> {
+        Arc::new(Self {
+            layers,
+            hooks: ResponseHooks::default(),
+        })
+    }
+}
+
 /// The rest of the chain: layers from `index` on, then the handler.
 pub(crate) struct Rest {
-    pub(crate) layers: Arc<[Arc<dyn ErasedLayer>]>,
+    pub(crate) chain: Arc<RequestChain>,
     pub(crate) index: usize,
     pub(crate) handler: Arc<dyn ErasedHandler>,
     pub(crate) decode_errors: DecodeErrors,
@@ -632,7 +770,7 @@ pub(crate) struct Rest {
 impl Rest {
     /// Runs the next layer, or the handler after the last one.
     pub(crate) fn run(self, request: Incoming, cx: Context) -> ResponseFuture<'static> {
-        match self.layers.get(self.index).cloned() {
+        match self.chain.layers.get(self.index).cloned() {
             Some(layer) => ResponseFuture::from_boxed(layer.call(
                 request,
                 cx,

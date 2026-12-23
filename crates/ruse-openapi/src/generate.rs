@@ -937,6 +937,10 @@ fn security_scheme_value(scheme: &SchemeMeta) -> Value {
             value.insert("type".into(), Value::String("http".into()));
             value.insert("scheme".into(), Value::String("basic".into()));
         }
+        SchemeKind::Http { scheme } => {
+            value.insert("type".into(), Value::String("http".into()));
+            value.insert("scheme".into(), Value::String(scheme.into()));
+        }
         SchemeKind::ApiKey { key, location } => {
             value.insert("type".into(), Value::String("apiKey".into()));
             value.insert("name".into(), Value::String(key.into()));

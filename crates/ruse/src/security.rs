@@ -2,8 +2,9 @@
 //!
 //! A security middleware is an ordinary [`Middleware`] whose
 //! [`Security`](crate::Middleware::Security) lists the schemes it accepts.
-//! Its layer implements [`SecurityLayer`] and receives the credential
-//! already decoded from the request. Supported schemes:
+//! Its layer implements [`SecurityLayer`]: it receives a credential already
+//! decoded from the request and returns what the middleware provides.
+//! Supported schemes:
 //!
 //! | Scheme                 | Sent as                                   | Credential           |
 //! |------------------------|-------------------------------------------|----------------------|
@@ -12,6 +13,8 @@
 //! | [`ApiKey<N>`]          | a header, query parameter or cookie       | `Redacted<String>`   |
 //! | [`OAuth2<N>`]          | `Authorization: Bearer <token>`           | `Redacted<String>`   |
 //! | [`OpenIdConnect<N>`]   | `Authorization: Bearer <token>`           | `Redacted<String>`   |
+//!
+//! Anything else, such as `DPoP`, is a custom [`Scheme`].
 //!
 //! `N` is a marker type implementing [`Name`] (and [`ApiKeyName`],
 //! [`OAuth2Name`] or [`OpenIdConnectName`] where the scheme needs more): the
@@ -31,18 +34,25 @@
 //! As in Effect, a missing or malformed credential decodes to an empty one
 //! (an empty token, or empty [`Credentials`]); the layer decides whether
 //! that's a `401`. A middleware that lists several schemes accepts any of
-//! them: its layer receives a [`one_of`](crate::one_of) enum holding the
-//! first scheme the request carries, in declaration order, or the first
-//! scheme's empty credential when it carries none.
+//! them, and tries each credential the request carries in declaration order
+//! until one succeeds, answering with the last failure when none does (see
+//! [`SecurityLayer`]). Its layer receives a [`one_of`](crate::one_of) enum
+//! holding one credential per call.
+//!
+//! A layer can change the response with
+//! [`AuthCx::on_response`], for example to add `WWW-Authenticate` to a
+//! `401`.
 //!
 //! # Examples
 //!
 //! A group behind a session token, and a client that signs in:
 //!
 //! ```
-//! use http::Response as HttpResponse;
 //! use ruse::{
-//!     Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses, Router, client::{Args, ClientError}, errors, response, security::{Bearer, CredentialOf, Name, Redacted, SecurityLayer}, Input,
+//!     Endpoint, Errors, Group, GroupDef, Input, Middleware, Responses, Router,
+//!     client::{Args, ClientError},
+//!     errors, response,
+//!     security::{AuthCx, AuthResult, Bearer, CredentialOf, Name, Redacted, SecurityLayer},
 //! };
 //!
 //! /// The signed-in user, provided by `SessionAuth`.
@@ -72,15 +82,13 @@
 //!     async fn authenticate(
 //!         &self,
 //!         token: CredentialOf<SessionAuth>,
-//!         request: LayerRequest,
-//!         next: Next<SessionAuth>,
-//!     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
+//!         _cx: &mut AuthCx<'_, SessionAuth>,
+//!     ) -> AuthResult<SessionAuth> {
 //!         // A real layer would look the token up in a session store.
 //!         let Some(user) = token.expose().strip_prefix("token-") else {
 //!             return Err(Errors::new(errors::Unauthorized));
 //!         };
-//!         let session = Session { user: user.to_owned() };
-//!         Ok(next.run(request, (session,)).await)
+//!         Ok((Session { user: user.to_owned() },))
 //!     }
 //! }
 //!
@@ -126,18 +134,18 @@
 //! [`ruse-openapi`](https://docs.rs/ruse-openapi) documents `session` as an
 //! HTTP bearer scheme and adds `security: [{"session": []}]` to `GET /me`,
 //! alongside its `401` response.
-use std::{fmt, future::Future, marker::PhantomData};
+use std::{array, fmt, future::Future, iter, marker::PhantomData};
 
 use base64::Engine as _;
-use http::{Response as HttpResponse, header};
+use http::{HeaderMap, Response as HttpResponse, header};
 
 use crate::{
     body::Body,
     codec,
     cookie::{self, Cookie},
     middleware::{
-        Layer, LayerRequest, Middleware, Next,
-        list::{Cons, List},
+        Context, Layer, LayerRequest, Middleware, Next, ProvideValues,
+        list::{Cons, Has, List, TypeList},
     },
     one_of::{Four, Three, Two},
     union::Errors,
@@ -269,9 +277,12 @@ impl ApiKeyIn {
 /// authenticated:
 ///
 /// ```
-/// use http::Response as HttpResponse;
 /// use ruse::{
-///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With, client::Args, errors, response, security::{ApiKey, ApiKeyIn, ApiKeyName, CredentialOf, Name, Redacted, SecurityLayer}, Input,
+///     Endpoint, Errors, Input, Middleware, Responses, Router, With, client::Args, errors, response,
+///     security::{
+///         ApiKey, ApiKeyIn, ApiKeyName, AuthCx, AuthResult, CredentialOf, Name, Redacted,
+///         SecurityLayer,
+///     },
 /// };
 ///
 /// struct ServiceKey;
@@ -301,13 +312,12 @@ impl ApiKeyIn {
 ///     async fn authenticate(
 ///         &self,
 ///         key: CredentialOf<Service>,
-///         request: LayerRequest,
-///         next: Next<Service>,
-///     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
+///         _cx: &mut AuthCx<'_, Service>,
+///     ) -> AuthResult<Service> {
 ///         if *key.expose() != self.key {
 ///             return Err(Errors::new(errors::Unauthorized));
 ///         }
-///         Ok(next.run(request, ()).await)
+///         Ok(())
 ///     }
 /// }
 ///
@@ -428,6 +438,13 @@ pub enum SchemeKind {
     },
     /// `Authorization: Basic <base64(username:password)>`.
     Basic,
+    /// Another HTTP authentication scheme, `Authorization: <scheme> ...`,
+    /// such as `DPoP`, for a custom [`Scheme`]. Documented as
+    /// `{"type": "http", "scheme": <scheme>}`.
+    Http {
+        /// The auth scheme's name, as registered with IANA where it is.
+        scheme: &'static str,
+    },
     /// A key in a header, query parameter or cookie.
     ApiKey {
         /// The header, query parameter or cookie name.
@@ -462,13 +479,133 @@ pub struct SchemeMeta {
     pub kind: SchemeKind,
 }
 
-/// A security scheme: how a credential is read from a request.
+/// A security scheme: how a credential is read from a request and sent by a
+/// client.
 ///
-/// Implemented by [`Bearer`], [`Basic`], [`ApiKey`], [`OAuth2`] and
-/// [`OpenIdConnect`]. It decodes the credential on the server (for a
-/// [`SecurityLayer`]) and sends it from the client (for
-/// [`Client::authenticate`](crate::client::Client::authenticate)). Users
-/// never implement it.
+/// Ruse implements it for [`Bearer`], [`Basic`], [`ApiKey`], [`OAuth2`] and
+/// [`OpenIdConnect`]. Implement it for a scheme they don't cover, such as
+/// `DPoP` or a signed request, rather than dressing it up as an [`ApiKey`]:
+/// the custom scheme gets its own credential type, its own `OpenAPI` entry
+/// and works with
+/// [`Client::authenticate`](crate::client::Client::authenticate) like a
+/// built-in one.
+///
+/// - [`decode`](Self::decode) reads the credential on the server. It never
+///   fails: a missing or malformed credential decodes to an empty one, and
+///   the [`SecurityLayer`] decides what that means.
+/// - [`present`](Self::present) says whether the request carried it. A
+///   middleware with several schemes tries only the present ones.
+/// - [`apply`](Self::apply) adds it to an outgoing client request.
+///
+/// [`authorization`] and [`set_authorization`] read and write an
+/// `Authorization: <scheme> <parameters>` header.
+///
+/// # Examples
+///
+/// A DPoP-bound access token (RFC 9449), sent as `Authorization: DPoP
+/// <token>` with a `DPoP` proof header, and accepted alongside a plain bearer
+/// token. The proof here is `METHOD path`, standing in for a signed JWT:
+///
+/// ```
+/// use ruse::{
+///     Body, Endpoint, Errors, Input, LayerRequest, Middleware, Responses, Router, With,
+///     client::Args, errors, one_of::Two, response,
+///     security::{
+///         self, AuthCx, AuthResult, Bearer, CredentialOf, Name, Redacted, Scheme, SchemeKind,
+///         SchemeMeta, SecurityLayer,
+///     },
+/// };
+///
+/// /// The credential: the token and its proof.
+/// struct DpopToken {
+///     token: Redacted<String>,
+///     proof: Redacted<String>,
+/// }
+///
+/// struct Dpop;
+/// impl Scheme for Dpop {
+///     const META: SchemeMeta = SchemeMeta {
+///         name: "dpop",
+///         description: Some("A DPoP-bound access token"),
+///         // `{"type": "http", "scheme": "DPoP"}` in `OpenAPI`.
+///         kind: SchemeKind::Http { scheme: "DPoP" },
+///     };
+///     type Credential = DpopToken;
+///
+///     fn decode(request: &LayerRequest) -> DpopToken {
+///         let token = security::authorization(request.headers(), "dpop").unwrap_or_default();
+///         let proof = request
+///             .headers()
+///             .get("dpop")
+///             .and_then(|value| value.to_str().ok())
+///             .unwrap_or_default();
+///         DpopToken {
+///             token: Redacted::new(token.to_owned()),
+///             proof: Redacted::new(proof.to_owned()),
+///         }
+///     }
+///
+///     fn present(credential: &DpopToken) -> bool {
+///         !credential.token.expose().is_empty()
+///     }
+///
+///     fn apply(credential: &DpopToken, request: &mut http::Request<Body>) {
+///         security::set_authorization(request, "DPoP", credential.token.expose());
+///         if let Ok(proof) = http::HeaderValue::from_str(credential.proof.expose()) {
+///             request.headers_mut().insert("dpop", proof);
+///         }
+///     }
+/// }
+///
+/// struct AccessToken;
+/// impl Name for AccessToken {
+///     const NAME: &'static str = "accessToken";
+/// }
+///
+/// struct DeviceAuth;
+/// impl Middleware for DeviceAuth {
+///     type Provides = (String,);
+///     type Requires = ();
+///     type Errors = response::Of<errors::Unauthorized>;
+///     type Security = (Dpop, Bearer<AccessToken>);
+/// }
+///
+/// struct DeviceAuthLayer;
+/// impl SecurityLayer for DeviceAuthLayer {
+///     type Middleware = DeviceAuth;
+///
+///     async fn authenticate(
+///         &self,
+///         credential: CredentialOf<DeviceAuth>,
+///         cx: &mut AuthCx<'_, DeviceAuth>,
+///     ) -> AuthResult<DeviceAuth> {
+///         match credential {
+///             // The proof must be bound to this request.
+///             Two::A(dpop) if *dpop.proof.expose() == format!("{} {}", cx.method(), cx.uri().path()) => {
+///                 Ok((format!("device {}", dpop.token.expose()),))
+///             }
+///             Two::B(token) if !token.expose().is_empty() => Ok((format!("user {}", token.expose()),)),
+///             _ => Err(Errors::new(errors::Unauthorized)),
+///         }
+///     }
+/// }
+///
+/// const WHOAMI: Endpoint<Input, response::Ok<String>, (), With<(), (DeviceAuth,)>> =
+///     Endpoint::get("whoami", "/whoami");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router = Router::new().with(WHOAMI.handle_with((DeviceAuthLayer,), |req| async move {
+///     Ok(Responses::new(req.provided.get::<String, _>().clone()))
+/// }));
+/// let client = ruse::test::client(router).authenticate::<DeviceAuth>(Two::A(DpopToken {
+///     token: Redacted::new("t-1".to_owned()),
+///     proof: Redacted::new("GET /whoami".to_owned()),
+/// }));
+/// let caller = WHOAMI.call(&client, Args::new((), (), (), ruse::NoPayload)).await.unwrap();
+/// assert_eq!(caller.take::<String, _>().unwrap(), "device t-1");
+/// # }
+/// ```
 pub trait Scheme: 'static {
     /// The scheme's description.
     const META: SchemeMeta;
@@ -487,8 +624,10 @@ pub trait Scheme: 'static {
     fn apply(credential: &Self::Credential, request: &mut http::Request<Body>);
 }
 
-/// Sets `Authorization: {scheme} {parameters}`.
-fn set_authorization(request: &mut http::Request<Body>, scheme: &str, parameters: &str) {
+/// Sets an outgoing request's `Authorization: {scheme} {parameters}`
+/// header, for [`Scheme::apply`]. A value that isn't a valid header is
+/// skipped.
+pub fn set_authorization(request: &mut http::Request<Body>, scheme: &str, parameters: &str) {
     if let Ok(value) = http::HeaderValue::from_str(&format!("{scheme} {parameters}")) {
         request.headers_mut().insert(header::AUTHORIZATION, value);
     }
@@ -510,9 +649,11 @@ pub struct Bearer<N>(PhantomData<fn() -> N>);
 /// [`Credentials`].
 ///
 /// ```
-/// use http::Response as HttpResponse;
 /// use ruse::{
-///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With, client::Args, errors, response, security::{Basic, CredentialOf, Credentials, Name, Redacted, SecurityLayer}, Input,
+///     Endpoint, Errors, Input, Middleware, Responses, Router, With, client::Args, errors, response,
+///     security::{
+///         AuthCx, AuthResult, Basic, CredentialOf, Credentials, Name, Redacted, SecurityLayer,
+///     },
 /// };
 ///
 /// struct Admin;
@@ -535,13 +676,12 @@ pub struct Bearer<N>(PhantomData<fn() -> N>);
 ///     async fn authenticate(
 ///         &self,
 ///         credentials: CredentialOf<AdminAuth>,
-///         request: LayerRequest,
-///         next: Next<AdminAuth>,
-///     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
+///         _cx: &mut AuthCx<'_, AdminAuth>,
+///     ) -> AuthResult<AdminAuth> {
 ///         if credentials.username != "admin" || credentials.password.expose() != "hunter2" {
 ///             return Err(Errors::new(errors::Unauthorized));
 ///         }
-///         Ok(next.run(request, ()).await)
+///         Ok(())
 ///     }
 /// }
 ///
@@ -652,14 +792,20 @@ macro_rules! debug_marker {
 debug_marker!(Bearer, Basic, ApiKey, OAuth2, OpenIdConnect);
 
 /// The parameters of an `Authorization` header with the auth scheme
-/// `scheme`, matched case-insensitively (RFC 9110 §11.1).
-fn authorization<'a>(request: &'a LayerRequest, scheme: &str) -> Option<&'a str> {
-    let value = request
-        .headers()
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .trim();
+/// `scheme`, matched case-insensitively (RFC 9110 §11.1), for
+/// [`Scheme::decode`].
+///
+/// ```
+/// use http::{HeaderMap, HeaderValue, header};
+/// use ruse::security::authorization;
+///
+/// let mut headers = HeaderMap::new();
+/// headers.insert(header::AUTHORIZATION, HeaderValue::from_static("DPoP  abc"));
+/// assert_eq!(authorization(&headers, "dpop"), Some("abc"));
+/// assert_eq!(authorization(&headers, "bearer"), None);
+/// ```
+pub fn authorization<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
     let split = value.find([' ', '\t'])?;
     let (name, rest) = value.split_at(split);
     name.eq_ignore_ascii_case(scheme).then(|| rest.trim_start())
@@ -675,7 +821,7 @@ impl<N: Name> Scheme for Bearer<N> {
 
     fn decode(request: &LayerRequest) -> Self::Credential {
         Redacted(
-            authorization(request, "bearer")
+            authorization(request.headers(), "bearer")
                 .unwrap_or_default()
                 .to_owned(),
         )
@@ -700,7 +846,7 @@ impl<N: OAuth2Name> Scheme for OAuth2<N> {
 
     fn decode(request: &LayerRequest) -> Self::Credential {
         Redacted(
-            authorization(request, "bearer")
+            authorization(request.headers(), "bearer")
                 .unwrap_or_default()
                 .to_owned(),
         )
@@ -725,7 +871,7 @@ impl<N: OpenIdConnectName> Scheme for OpenIdConnect<N> {
 
     fn decode(request: &LayerRequest) -> Self::Credential {
         Redacted(
-            authorization(request, "bearer")
+            authorization(request.headers(), "bearer")
                 .unwrap_or_default()
                 .to_owned(),
         )
@@ -749,7 +895,7 @@ impl<N: Name> Scheme for Basic<N> {
     type Credential = Credentials;
 
     fn decode(request: &LayerRequest) -> Self::Credential {
-        let decoded = authorization(request, "basic")
+        let decoded = authorization(request.headers(), "basic")
             .and_then(|encoded| {
                 base64::engine::general_purpose::STANDARD
                     .decode(encoded)
@@ -887,17 +1033,24 @@ impl<N: ApiKeyName> ApiKey<N> {
 ///
 /// With one scheme the credential is that scheme's; with several it's a
 /// [`one_of`](crate::one_of) enum (`Two`, `Three` or `Four`) with a variant
-/// per scheme, in order. Users never implement it.
+/// per scheme, in order. Users never implement it; implement [`Scheme`]
+/// for a custom scheme instead.
 ///
 /// # Examples
 ///
-/// A middleware that accepts a bearer token or an API key. The client picks
-/// one by authenticating with the matching variant:
+/// A middleware that accepts a bearer token or an API key. The layer is
+/// called once per credential the request carries, so a request with an
+/// invalid token and a valid key gets in. The client picks one by
+/// authenticating with the matching variant:
 ///
 /// ```
-/// use http::Response as HttpResponse;
 /// use ruse::{
-///     Body, Endpoint, Errors, LayerRequest, Middleware, Next, Responses, Router, With, client::Args, errors, one_of::Two, response, security::{ApiKey, ApiKeyIn, ApiKeyName, Bearer, CredentialOf, Name, Redacted, SecurityLayer}, Input,
+///     Endpoint, Errors, Input, Middleware, Responses, Router, With, client::Args, errors,
+///     one_of::Two, response,
+///     security::{
+///         ApiKey, ApiKeyIn, ApiKeyName, AuthCx, AuthResult, Bearer, CredentialOf, Name, Redacted,
+///         SecurityLayer,
+///     },
 /// };
 ///
 /// struct UserToken;
@@ -929,16 +1082,16 @@ impl<N: ApiKeyName> ApiKey<N> {
 ///     async fn authenticate(
 ///         &self,
 ///         credential: CredentialOf<Caller>,
-///         request: LayerRequest,
-///         next: Next<Caller>,
-///     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
+///         _cx: &mut AuthCx<'_, Caller>,
+///     ) -> AuthResult<Caller> {
 ///         // A request with neither is `Two::A` with an empty token.
-///         let caller = match credential {
-///             Two::A(token) if !token.expose().is_empty() => format!("user {}", token.expose()),
-///             Two::B(key) => format!("service {}", key.expose()),
-///             Two::A(_) => return Err(Errors::new(errors::Unauthorized)),
-///         };
-///         Ok(next.run(request, (caller,)).await)
+///         match credential {
+///             Two::A(token) if token.expose().starts_with("u-") => {
+///                 Ok((format!("user {}", token.expose()),))
+///             }
+///             Two::B(key) if key.expose() == "k-1" => Ok((format!("service {}", key.expose()),)),
+///             _ => Err(Errors::new(errors::Unauthorized)),
+///         }
 ///     }
 /// }
 ///
@@ -966,10 +1119,12 @@ pub trait SchemeList: 'static {
     /// What the layer receives: one scheme's credential, or a
     /// [`one_of`](crate::one_of) enum of them.
     type Credential: Send + Sync + 'static;
+    /// The credentials [`decode`](Self::decode) yields.
+    type Decoded: Iterator<Item = Self::Credential> + Send;
 
-    /// The first scheme the request carries, or the first scheme's empty
-    /// credential.
-    fn decode(request: &LayerRequest) -> Self::Credential;
+    /// Every credential the request carries, in declaration order, or the
+    /// first scheme's empty credential when it carries none. Never empty.
+    fn decode(request: &LayerRequest) -> Self::Decoded;
 
     /// Sends the credential with an outgoing client request.
     fn apply(credential: &Self::Credential, request: &mut http::Request<Body>);
@@ -983,9 +1138,12 @@ pub trait SchemeList: 'static {
 impl SchemeList for () {
     const METAS: &'static [SchemeMeta] = &[];
     type Credential = ();
+    type Decoded = iter::Once<()>;
     type Keep<M: 'static, Rest: List> = Rest;
 
-    fn decode(_: &LayerRequest) {}
+    fn decode(_: &LayerRequest) -> Self::Decoded {
+        iter::once(())
+    }
 
     fn apply((): &(), _: &mut http::Request<Body>) {}
 }
@@ -993,10 +1151,11 @@ impl SchemeList for () {
 impl<A: Scheme> SchemeList for (A,) {
     const METAS: &'static [SchemeMeta] = &[A::META];
     type Credential = A::Credential;
+    type Decoded = iter::Once<A::Credential>;
     type Keep<M: 'static, Rest: List> = Cons<M, Rest>;
 
-    fn decode(request: &LayerRequest) -> Self::Credential {
-        A::decode(request)
+    fn decode(request: &LayerRequest) -> Self::Decoded {
+        iter::once(A::decode(request))
     }
 
     fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
@@ -1005,10 +1164,11 @@ impl<A: Scheme> SchemeList for (A,) {
 }
 
 macro_rules! scheme_lists {
-    ($($enum:ident: $first:ident $(, $rest:ident)+;)+) => {$(
+    ($($enum:ident($len:literal): $first:ident $(, $rest:ident)+;)+) => {$(
         impl<$first: Scheme $(, $rest: Scheme)+> SchemeList for ($first, $($rest),+) {
             const METAS: &'static [SchemeMeta] = &[$first::META $(, $rest::META)+];
             type Credential = $enum<$first::Credential $(, $rest::Credential)+>;
+            type Decoded = iter::Flatten<array::IntoIter<Option<Self::Credential>, $len>>;
             type Keep<M: 'static, Rest: List> = Cons<M, Rest>;
 
             fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
@@ -1018,29 +1178,32 @@ macro_rules! scheme_lists {
                 }
             }
 
-            fn decode(request: &LayerRequest) -> Self::Credential {
+            fn decode(request: &LayerRequest) -> Self::Decoded {
                 let first = $first::decode(request);
-                if $first::present(&first) {
-                    return $enum::A(first);
+                let first_present = $first::present(&first);
+                let mut decoded = [
+                    Some($enum::A(first)),
+                    $({
+                        let credential = $rest::decode(request);
+                        $rest::present(&credential).then(|| $enum::$rest(credential))
+                    }),+
+                ];
+                // The first scheme's empty credential stands in only when
+                // the request carries nothing.
+                if !first_present && decoded[1..].iter().any(Option::is_some) {
+                    decoded[0] = None;
                 }
-                $(
-                    let credential = $rest::decode(request);
-                    if $rest::present(&credential) {
-                        return $enum::$rest(credential);
-                    }
-                )+
-                $enum::A(first)
+                decoded.into_iter().flatten()
             }
         }
     )+};
 }
 
 scheme_lists! {
-    Two: A, B;
-    Three: A, B, C;
-    Four: A, B, C, D;
+    Two(2): A, B;
+    Three(3): A, B, C;
+    Four(4): A, B, C, D;
 }
-
 /// The credential a security middleware `M`'s layer receives, and what a
 /// client passes to
 /// [`Client::authenticate::<M>`](crate::client::Client::authenticate).
@@ -1052,51 +1215,166 @@ scheme_lists! {
 /// type.
 pub type CredentialOf<M> = <<M as Middleware>::Security as SchemeList>::Credential;
 
-/// The layer for a security middleware: [`Layer`] with the credential
-/// already decoded.
+/// What a [`SecurityLayer`] can see and do while it checks one credential.
+///
+/// It reads the request (method, URI, headers, path parameters, cookies),
+/// the values the middleware [`Requires`](crate::Middleware::Requires), and
+/// registers [response hooks](Self::on_response). It can't change the
+/// request or read its body: the same request is checked once per credential
+/// it carries.
+pub struct AuthCx<'a, M> {
+    request: &'a mut LayerRequest,
+    cx: &'a Context,
+    _marker: PhantomData<fn() -> M>,
+}
+
+impl<M: Middleware> AuthCx<'_, M> {
+    /// The request.
+    pub fn request(&self) -> &LayerRequest {
+        self.request
+    }
+
+    /// The request's method.
+    pub fn method(&self) -> &http::Method {
+        self.request.method()
+    }
+
+    /// The request's URI.
+    pub fn uri(&self) -> &http::Uri {
+        self.request.uri()
+    }
+
+    /// The request's headers.
+    pub fn headers(&self) -> &HeaderMap {
+        self.request.headers()
+    }
+
+    /// The matched path parameter `name`, percent-decoded. See
+    /// [`LayerRequest::path_param`].
+    pub fn path_param(&self, name: &str) -> Option<&str> {
+        self.request.path_param(name)
+    }
+
+    /// The value of the request's `name` cookie. See
+    /// [`LayerRequest::cookie`].
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.request.cookie(name)
+    }
+
+    /// A value provided by a middleware outside this one, like
+    /// [`Next::get`]: `T` must be in the declaration's `Requires`.
+    pub fn get<T: 'static, I>(&self) -> &T
+    where
+        <M::Requires as TypeList>::List: Has<T, I>,
+    {
+        self.cx
+            .get::<T>()
+            .expect("a required value is provided by outer middleware; the stack checks it")
+    }
+
+    /// Changes the response once the stack has produced it. See
+    /// [`LayerRequest::on_response`].
+    ///
+    /// A hook registered while checking a credential that then fails is
+    /// dropped when the next credential is tried. The returned failure, the
+    /// last one, keeps its hooks, so a `401` can carry a `WWW-Authenticate`
+    /// header.
+    pub fn on_response(&mut self, hook: impl FnOnce(&mut http::response::Parts) + Send + 'static) {
+        self.request.on_response(hook);
+    }
+}
+
+impl<M> fmt::Debug for AuthCx<'_, M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthCx")
+            .field("request", &self.request)
+            .finish_non_exhaustive()
+    }
+}
+/// The layer for a security middleware: checks one credential at a time and
+/// returns what the middleware provides.
 ///
 /// Every `SecurityLayer` is a [`Layer`], so it's supplied like any other with
 /// `.middleware(layer)` or [`Endpoint::handle_with`](crate::Endpoint::handle_with).
-/// Its declaration's [`Security`](crate::Middleware::Security) must not be
-/// `()` in practice: the credential would be `()`, and a plain [`Layer`]
-/// does the same job. A type can't implement both `SecurityLayer` and
-/// `Layer`.
+/// A type can't implement both `SecurityLayer` and `Layer`.
 ///
-/// The credential is decoded before `authenticate` runs; a missing or
-/// malformed one is empty, not an error. Reject it with one of the
-/// declaration's errors, typically
-/// [`errors::Unauthorized`](crate::errors::Unauthorized). See the
+/// For each request, the [`Layer`] that ruse builds from it:
+///
+/// 1. decodes every credential the request carries, in the order of the
+///    declaration's [`Security`](crate::Middleware::Security);
+/// 2. calls `authenticate` with each in turn until one succeeds, then runs
+///    the rest of the stack once with what it provided;
+/// 3. if every credential fails, answers with the last failure;
+/// 4. if the request carries none, calls `authenticate` once with the first
+///    scheme's empty credential (an empty token, or empty
+///    [`Credentials`]), so the layer decides what a missing credential
+///    means, typically a `401`.
+///
+/// This is Effect's `HttpApiBuilder` security loop: a request with an expired
+/// session cookie and a valid bearer token is let in by the token.
+///
+/// With one scheme the credential is that scheme's; with several it's a
+/// [`one_of`](crate::one_of) enum holding one variant per call. See the
 /// [module documentation](self) for a complete example.
 pub trait SecurityLayer: Send + Sync + 'static {
     /// The declaration this layer implements. Its
     /// [`Security`](crate::Middleware::Security) lists the schemes.
     type Middleware: Middleware;
 
-    /// Handles one request with its decoded credential: fails with one of the
-    /// declaration's errors, or continues with [`Next::run`].
+    /// Checks one credential: returns the values the declaration provides,
+    /// or fails with one of its errors.
     ///
-    /// Write it as an `async fn`; the returned future must be `Send`.
+    /// It may be called more than once for one request, once per credential
+    /// the request carries, so it shouldn't consume anything it needs for a
+    /// later call. Write it as an `async fn`; the returned future must be
+    /// `Send`.
     fn authenticate(
         &self,
         credential: CredentialOf<Self::Middleware>,
-        request: LayerRequest,
-        next: Next<Self::Middleware>,
-    ) -> impl Future<
-        Output = Result<HttpResponse<Body>, Errors<<Self::Middleware as Middleware>::Errors>>,
-    > + Send;
+        cx: &mut AuthCx<'_, Self::Middleware>,
+    ) -> impl Future<Output = AuthResult<Self::Middleware>> + Send;
 }
 
-impl<L: SecurityLayer> Layer for L {
+/// What [`SecurityLayer::authenticate`] returns for the middleware `M`: the
+/// values it provides, or one of its errors.
+pub type AuthResult<M> = Result<<M as Middleware>::Provides, Errors<<M as Middleware>::Errors>>;
+
+impl<L: SecurityLayer> Layer for L
+where
+    <<L::Middleware as Middleware>::Provides as TypeList>::List: ProvideValues,
+{
     type Middleware = L::Middleware;
 
-    fn call(
+    async fn call(
         &self,
-        request: LayerRequest,
+        mut request: LayerRequest,
         next: Next<Self::Middleware>,
-    ) -> impl Future<
-        Output = Result<HttpResponse<Body>, Errors<<Self::Middleware as Middleware>::Errors>>,
-    > + Send {
-        let credential = <<L::Middleware as Middleware>::Security as SchemeList>::decode(&request);
-        self.authenticate(credential, request, next)
+    ) -> Result<HttpResponse<Body>, Errors<<Self::Middleware as Middleware>::Errors>> {
+        let mut credentials =
+            <<L::Middleware as Middleware>::Security as SchemeList>::decode(&request).peekable();
+        let hooks = request.hook_count();
+        loop {
+            let credential = credentials
+                .next()
+                .expect("a scheme list decodes at least one credential");
+            let mut cx = AuthCx {
+                request: &mut request,
+                cx: next.context(),
+                _marker: PhantomData,
+            };
+            // Only the last failure is returned, so an earlier one is dropped
+            // here rather than kept across the next attempt.
+            let provided = match self.authenticate(credential, &mut cx).await {
+                Ok(provided) => provided,
+                Err(errors) if credentials.peek().is_none() => return Err(errors),
+                Err(_) => {
+                    // A failed credential's hooks go with it.
+                    request.truncate_hooks(hooks);
+                    continue;
+                }
+            };
+            let response = next.run(request, provided);
+            return Ok(response.await);
+        }
     }
 }
