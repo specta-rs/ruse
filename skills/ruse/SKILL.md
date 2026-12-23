@@ -252,7 +252,8 @@ async fn gets_a_user() {
 `Err(ClientError::Declared(errors))`; use `errors.take::<T, _>()` /
 `errors.is::<T, _>()`. `call_with_raw` also returns the response parts
 (headers). Authenticate a client for security middleware with
-`client.authenticate::<SessionAuth>(Redacted::new(token))`. Always keep a
+`client.authenticate::<SessionAuth>(Redacted::new(token))` (for a middleware
+with several schemes, pass the `one_of` variant: `Two::B(key)`). Always keep a
 `router().validate().unwrap()` test: some rules (path params, duplicate
 routes/statuses, payload on GET) are checked at run time, not compile time.
 

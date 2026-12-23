@@ -12,7 +12,8 @@
 //! - `MyApi` gives every request an id (`RequestIds`), and echoes it in an
 //!   `x-request-id` header;
 //! - `Users` reads the shared `AppState` (`Provide<AppState>`) and needs a
-//!   session (`SessionAuth`, a bearer token), which its handlers receive;
+//!   session (`SessionAuth`: a bearer token or a session cookie, tried in
+//!   that order), which its handlers receive;
 //! - renaming yourself is rate limited (`RateLimit`, endpoint-level), which
 //!   reads the session `SessionAuth` provided;
 //! - `Public` has the login endpoint that hands out tokens.
@@ -25,11 +26,15 @@ use std::{
     },
 };
 
-use http::{HeaderValue, Response as HttpResponse};
+use http::{HeaderValue, Response as HttpResponse, header};
 use ruse::{
     Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Handled, HttpStatus, Input, Json,
-    LayerRequest, Middleware, Next, Provide, Responses, Router, StatusCode, With, errors, response,
-    security::{Bearer, CredentialOf, Name, SecurityLayer},
+    LayerRequest, Middleware, Next, Provide, Responses, Router, StatusCode, With, errors,
+    one_of::Two,
+    response,
+    security::{
+        ApiKey, ApiKeyIn, ApiKeyName, AuthCx, AuthResult, Bearer, CredentialOf, Name, SecurityLayer,
+    },
 };
 use ruse_openapi::{Info, generate};
 use serde::{Deserialize, Serialize};
@@ -106,12 +111,24 @@ impl Name for SessionToken {
     const DESCRIPTION: Option<&'static str> = Some("A token from `POST /login`");
 }
 
+/// The same token in a `sid` cookie, for browsers.
+struct SessionCookie;
+impl Name for SessionCookie {
+    const NAME: &'static str = "sessionCookie";
+}
+impl ApiKeyName for SessionCookie {
+    const KEY: &'static str = "sid";
+    const LOCATION: ApiKeyIn = ApiKeyIn::Cookie;
+}
+
+/// Either scheme is enough. A request carrying both is let in by whichever
+/// is valid, bearer first: a stale cookie doesn't block a good token.
 struct SessionAuth;
 impl Middleware for SessionAuth {
     type Provides = (Session,);
     type Requires = ();
     type Errors = response::Of<errors::Unauthorized>;
-    type Security = (Bearer<SessionToken>,);
+    type Security = (Bearer<SessionToken>, ApiKey<SessionCookie>);
 }
 
 struct RateLimit;
@@ -241,8 +258,10 @@ impl ruse::Layer for RequestIdsLayer {
     }
 }
 
-/// A security layer receives the bearer token already decoded. A missing
-/// token is an empty one.
+/// A security layer checks one decoded credential at a time and returns what
+/// the middleware provides; ruse runs the rest of the stack. It's called once
+/// per credential the request carries, until one succeeds. A request with
+/// neither gets one call with an empty bearer token.
 struct SessionAuthLayer {
     state: AppState,
 }
@@ -250,12 +269,14 @@ struct SessionAuthLayer {
 impl SecurityLayer for SessionAuthLayer {
     type Middleware = SessionAuth;
 
+    // A real session store would be awaited here.
+    #[allow(clippy::unused_async_trait_impl)]
     async fn authenticate(
         &self,
-        token: CredentialOf<SessionAuth>,
-        request: LayerRequest,
-        next: Next<SessionAuth>,
-    ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
+        credential: CredentialOf<SessionAuth>,
+        cx: &mut AuthCx<'_, SessionAuth>,
+    ) -> AuthResult<SessionAuth> {
+        let (Two::A(token) | Two::B(token)) = credential;
         let user = self
             .state
             .sessions
@@ -264,13 +285,19 @@ impl SecurityLayer for SessionAuthLayer {
             .get(token.expose())
             .cloned();
         let Some(user) = user else {
+            // Tell the client how to authenticate. A hook from a failed
+            // attempt is dropped if a later credential succeeds.
+            cx.on_response(|parts| {
+                parts
+                    .headers
+                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            });
             return Err(Errors::new(errors::Unauthorized));
         };
-        let session = Session {
+        Ok((Session {
             token: token.into_inner(),
             user,
-        };
-        Ok(next.run(request, (session,)).await)
+        },))
     }
 }
 
@@ -379,7 +406,7 @@ mod tests {
 
         // `ME.call(&client, ..)` wouldn't compile yet: `Users` has
         // `SessionAuth`, and the client hasn't authenticated for it.
-        let client = client.authenticate::<SessionAuth>(Redacted::new(token));
+        let client = client.authenticate::<SessionAuth>(Two::A(Redacted::new(token)));
 
         let (me, parts) = ME.call_with_raw(&client, none()).await.unwrap();
         assert_eq!(me.take::<User, _>().unwrap().name, "ferris");
@@ -400,11 +427,47 @@ mod tests {
     #[tokio::test]
     async fn a_wrong_token_is_unauthorized() {
         let client = ruse::test::client(build(5))
-            .authenticate::<SessionAuth>(Redacted::new("nope".to_owned()));
+            .authenticate::<SessionAuth>(Two::A(Redacted::new("nope".to_owned())));
         let Err(ClientError::Declared(errors)) = ME.call(&client, none()).await else {
             panic!("expected a 401");
         };
         assert!(errors.is::<errors::Unauthorized, _>());
+    }
+
+    #[tokio::test]
+    async fn a_stale_cookie_falls_through_to_a_valid_token() {
+        let router = build(5);
+        let login = http::Request::post("/login")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"name":"ferris"}"#))
+            .unwrap();
+        let body = router
+            .handle(login)
+            .await
+            .into_body()
+            .collect()
+            .await
+            .unwrap();
+        let token: Token = serde_json::from_slice(&body).unwrap();
+
+        let me = |headers: &[(&str, String)]| {
+            let mut request = http::Request::get("/users/me");
+            for (name, value) in headers {
+                request = request.header(*name, value);
+            }
+            router.handle(request.body(Body::empty()).unwrap())
+        };
+        let response = me(&[
+            ("cookie", "sid=stale".to_owned()),
+            ("authorization", format!("Bearer {}", token.token)),
+        ])
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+
+        let response = me(&[("cookie", "sid=stale".to_owned())]).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
     }
 
     #[test]
@@ -430,7 +493,8 @@ mod tests {
         );
         assert_eq!(
             spec["paths"]["/users/me"]["get"]["security"],
-            serde_json::json!([{"session": []}])
+            // Either scheme satisfies `SessionAuth`.
+            serde_json::json!([{"session": []}, {"sessionCookie": []}])
         );
         let rename = &spec["paths"]["/users/me/name"]["post"]["responses"];
         assert!(rename["401"].is_object() && rename["429"].is_object());
