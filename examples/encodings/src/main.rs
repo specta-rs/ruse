@@ -192,10 +192,12 @@ fn editable_only() -> ErasedEndpoint {
 //
 // `Multipart<T>` buffers the form and decodes it with serde; `File` fields
 // take the files. `MultipartStream<T>` hands over the parts as they arrive
-// instead, so large files never sit in memory. Limits answer 413.
+// instead, so large files never sit in memory. Limits answer 413, and a file
+// whose content type its field doesn't allow answers 415. With `Serialize`
+// too, the typed client can send the form (`File::new(name, type, bytes)`).
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize, Type)]
+#[derive(Deserialize, Serialize, Type)]
 struct Avatar {
     username: String,
     image: File,
@@ -212,7 +214,8 @@ const AVATAR: Endpoint<Input<(), (), (), Multipart<Avatar>>, response::Created<S
         Payload::new()
             .max_size(8 * 1024 * 1024)
             .max_file_size(4 * 1024 * 1024)
-            .max_parts(8),
+            .max_parts(8)
+            .file_content_types(&[("image", &["image/png", "image/jpeg", "image/webp"])]),
     );
 
 fn avatar() -> ErasedEndpoint {
