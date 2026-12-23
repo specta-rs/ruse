@@ -183,6 +183,99 @@ fn the_document_is_valid_openapi() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
+// The fields generators read --------------------------------------------------
+
+struct QueryKey;
+impl Name for QueryKey {
+    const NAME: &'static str = "queryKey";
+}
+impl ApiKeyName for QueryKey {
+    const KEY: &'static str = "api_key";
+    const LOCATION: ApiKeyIn = ApiKeyIn::Query;
+}
+
+struct CookieKey;
+impl Name for CookieKey {
+    const NAME: &'static str = "sessionCookie";
+}
+impl ApiKeyName for CookieKey {
+    const KEY: &'static str = "sid";
+    const LOCATION: ApiKeyIn = ApiKeyIn::Cookie;
+}
+
+/// The `Authorization` header schemes.
+struct HttpAuth;
+impl Middleware for HttpAuth {
+    type Provides = ();
+    type Requires = ();
+    type Errors = ();
+    type Security = (Bearer<Session>, Basic<Admin>);
+}
+
+/// An API key in each location.
+struct KeyAuth;
+impl Middleware for KeyAuth {
+    type Provides = ();
+    type Requires = ();
+    type Errors = ();
+    type Security = (ApiKey<Key>, ApiKey<QueryKey>, ApiKey<CookieKey>);
+}
+
+pass_through!(HttpLayer, HttpAuth, ());
+pass_through!(KeyLayer, KeyAuth, ());
+
+/// `docs/typescript.md` documents how generators read `type`, `scheme`, `in`
+/// and `name`; keep those fields stable for every built-in scheme.
+#[test]
+fn every_builtin_scheme_has_the_fields_generators_read() {
+    let router = Router::new().with(
+        Endpoint::<Input, response::NoContent, (), With<(), (HttpAuth, KeyAuth)>>::get(
+            "any", "/any",
+        )
+        .handle_with((HttpLayer, KeyLayer), |_| async { Ok(Responses::new(())) }),
+    );
+    let spec = spec(&router);
+    let schemes = &spec["components"]["securitySchemes"];
+    let fields = |name: &str| {
+        let scheme = &schemes[name];
+        ["type", "scheme", "in", "name"]
+            .into_iter()
+            .filter(|field| !scheme[*field].is_null())
+            .map(|field| (field.to_owned(), scheme[field].clone()))
+            .collect::<serde_json::Map<_, _>>()
+    };
+    assert_eq!(
+        Value::Object(fields("session")),
+        json!({"type": "http", "scheme": "bearer"})
+    );
+    assert_eq!(
+        Value::Object(fields("admin")),
+        json!({"type": "http", "scheme": "basic"})
+    );
+    assert_eq!(
+        Value::Object(fields("apiKey")),
+        json!({"type": "apiKey", "in": "header", "name": "x-api-key"})
+    );
+    assert_eq!(
+        Value::Object(fields("queryKey")),
+        json!({"type": "apiKey", "in": "query", "name": "api_key"})
+    );
+    assert_eq!(
+        Value::Object(fields("sessionCookie")),
+        json!({"type": "apiKey", "in": "cookie", "name": "sid"})
+    );
+    assert_eq!(
+        spec["paths"]["/any"]["get"]["security"],
+        json!([
+            {"session": [], "apiKey": []},
+            {"session": [], "queryKey": []},
+            {"session": [], "sessionCookie": []},
+            {"admin": [], "apiKey": []},
+            {"admin": [], "queryKey": []},
+            {"admin": [], "sessionCookie": []},
+        ])
+    );
+}
 // OAuth 2.0 schemes and per-middleware scopes ------------------------------
 
 struct OAuth;
