@@ -93,8 +93,9 @@ type PageApi = Endpoint<
 /// gets them as they are, with `Content-Encoding: br`; any other client gets
 /// them decompressed in memory, once per process, on its first request.
 ///
-/// Its operation id is `"{docs}.{id}"`, namespaced by the docs path so
-/// several docs routers can be merged into one router.
+/// Its operation id is `"{docs}.{id}"`: the docs path is the endpoint's
+/// [`namespace`](ruse::ErasedEndpoint::namespace), so several docs routers
+/// can be merged into one router.
 #[cfg(any(
     all(feature = "scalar-bundled", not(feature = "scalar-cdn")),
     all(feature = "swagger-bundled", not(feature = "swagger-cdn")),
@@ -107,9 +108,6 @@ pub(crate) fn asset_endpoint(
     cache_control: &'static str,
     asset: &'static Precompressed,
 ) -> ErasedEndpoint {
-    // Operation ids are `&'static str`. A docs router is built once, so the
-    // few bytes leaked per asset are bounded by the number of docs routers.
-    let id: &'static str = Box::leak(format!("{docs}.{id}").into_boxed_str());
     AssetApi::get(id, path)
         .annotate(crate::OpenAPI::Exclude(true))
         .responses(
@@ -137,6 +135,7 @@ pub(crate) fn asset_endpoint(
             };
             async move { Ok(Responses::new(WithHeaders(Asset(bytes), headers))) }
         })
+        .namespace(docs)
 }
 
 /// Builds an endpoint that serves the page `asset` as `content_type` with a
@@ -147,8 +146,9 @@ pub(crate) fn asset_endpoint(
 /// it again. Every repeated `If-None-Match` field line is checked, because RFC
 /// 9110 combines them into one list.
 ///
-/// Its operation id is `"{docs}.{id}"`, namespaced by the docs path so
-/// several docs routers can be merged into one router.
+/// Its operation id is `"{docs}.{id}"`: the docs path is the endpoint's
+/// [`namespace`](ruse::ErasedEndpoint::namespace), so several docs routers
+/// can be merged into one router.
 pub(crate) fn page_endpoint(
     docs: &'static str,
     id: &'static str,
@@ -157,9 +157,6 @@ pub(crate) fn page_endpoint(
     cache_control: &'static str,
     asset: Asset,
 ) -> ErasedEndpoint {
-    // Operation ids are `&'static str`. A docs router is built once, so the
-    // few bytes leaked per asset are bounded by the number of docs routers.
-    let id: &'static str = Box::leak(format!("{docs}.{id}").into_boxed_str());
     let etag = conditional::etag(&asset.0);
     PageApi::get(id, path)
         .annotate(crate::OpenAPI::Exclude(true))
@@ -180,6 +177,7 @@ pub(crate) fn page_endpoint(
                 Ok(Responses::new(WithHeaders(asset, headers)))
             }
         })
+        .namespace(docs)
 }
 
 /// Trims a trailing slash from a docs path, keeping the root.

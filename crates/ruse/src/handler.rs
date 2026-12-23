@@ -388,6 +388,7 @@ impl<In: InputType, P> fmt::Debug for Request<In, P> {
 pub struct ErasedEndpoint {
     method: Method,
     id: &'static str,
+    namespace: Option<Cow<'static, str>>,
     path: Cow<'static, str>,
     endpoint_path: Cow<'static, str>,
     invalid_prefix: Option<&'static str>,
@@ -440,6 +441,7 @@ impl ErasedEndpoint {
         Self {
             method,
             id,
+            namespace: None,
             path,
             endpoint_path,
             invalid_prefix,
@@ -461,24 +463,84 @@ impl ErasedEndpoint {
         self.method
     }
 
-    /// The endpoint's identifier, without its group's namespace.
+    /// The endpoint's identifier, as written on its [`Endpoint`](crate::Endpoint).
     ///
-    /// [`operation_id`](Self::operation_id) is the identifier that must be
-    /// unique in a router and that becomes the `OpenAPI` `operationId`.
+    /// It has neither the group's id nor the [`namespace`](Self::namespace)
+    /// in front. [`operation_id`](Self::operation_id) is the identifier that
+    /// must be unique in a router and that becomes the `OpenAPI`
+    /// `operationId`.
     pub fn id(&self) -> &'static str {
         self.id
+    }
+
+    /// Puts the endpoint's [`operation_id`](Self::operation_id) behind
+    /// `namespace`.
+    ///
+    /// The operation id becomes `"{namespace}.{operation_id}"`. Use it when
+    /// a function builds the same endpoint more than once from a runtime
+    /// value, such as a path: each copy needs its own operation id, but an
+    /// [`Endpoint`](crate::Endpoint) id has to be `&'static str`. The docs
+    /// routers of `ruse-openapi` namespace their endpoints by the docs path
+    /// this way, so several of them can be merged into one router.
+    ///
+    /// Setting a namespace again replaces the previous one. It doesn't change
+    /// [`id`](Self::id), so a client still finds the endpoint by its
+    /// [`Endpoint`](crate::Endpoint) const in
+    /// [`Routes`](crate::client::Routes).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Endpoint, Input, Responses, Router, response};
+    ///
+    /// const PAGE: Endpoint<Input, response::Ok<String>> = Endpoint::get("page", "/");
+    ///
+    /// fn docs(path: &'static str) -> Router {
+    ///     let page = PAGE
+    ///         .handle(|_req| async { Ok(Responses::new("docs".to_owned())) })
+    ///         .namespace(path);
+    ///     Router::new().nest(path, Router::new().with(page))
+    /// }
+    ///
+    /// let router = docs("/docs").merge(docs("/reference"));
+    /// router.validate().unwrap();
+    /// assert_eq!(router.endpoints()[0].operation_id(), "/docs.page");
+    /// assert_eq!(router.endpoints()[1].operation_id(), "/reference.page");
+    /// assert_eq!(router.endpoints()[1].id(), "page");
+    /// assert_eq!(router.endpoints()[1].id_namespace(), Some("/reference"));
+    /// ```
+    #[must_use]
+    pub fn namespace(mut self, namespace: impl Into<Cow<'static, str>>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+
+    /// The namespace set with [`namespace`](Self::namespace), if any.
+    pub fn id_namespace(&self) -> Option<&str> {
+        self.namespace.as_deref()
     }
 
     /// The identifier the router and `OpenAPI` use.
     ///
     /// It is `"{group}.{id}"` for an endpoint in a group that isn't
     /// [`top_level`](crate::GroupDef::TOP_LEVEL), and just `id` otherwise.
-    /// Duplicate operation ids are rejected by
+    /// A [`namespace`](Self::namespace) goes in front of that, giving
+    /// `"{namespace}.{group}.{id}"` or `"{namespace}.{id}"`. Duplicate
+    /// operation ids are rejected by
     /// [`Router::validate`](crate::Router::validate).
     pub fn operation_id(&self) -> Cow<'_, str> {
-        match &self.group {
-            Some(group) if !group.top_level() => Cow::Owned(format!("{}.{}", group.id(), self.id)),
-            Some(_) | None => Cow::Borrowed(self.id),
+        let group = self
+            .group
+            .as_ref()
+            .filter(|group| !group.top_level())
+            .map(|group| group.id());
+        match (self.namespace.as_deref(), group) {
+            (None, None) => Cow::Borrowed(self.id),
+            (None, Some(group)) => Cow::Owned(format!("{group}.{}", self.id)),
+            (Some(namespace), None) => Cow::Owned(format!("{namespace}.{}", self.id)),
+            (Some(namespace), Some(group)) => {
+                Cow::Owned(format!("{namespace}.{group}.{}", self.id))
+            }
         }
     }
 
@@ -810,6 +872,7 @@ impl fmt::Debug for ErasedEndpoint {
         f.debug_struct("ErasedEndpoint")
             .field("method", &self.method)
             .field("id", &self.id)
+            .field("namespace", &self.namespace)
             .field("operation_id", &self.operation_id())
             .field("path", &self.path)
             .field("endpoint_path", &self.endpoint_path)

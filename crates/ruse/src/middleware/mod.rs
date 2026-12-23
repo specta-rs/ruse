@@ -1183,6 +1183,19 @@ pub struct Handled<G> {
 }
 
 impl<G> Handled<G> {
+    /// Puts the endpoint's operation id behind `namespace`, as
+    /// [`ErasedEndpoint::namespace`](crate::ErasedEndpoint::namespace) does.
+    ///
+    /// The namespace goes before the group's id, so the operation id becomes
+    /// `"{namespace}.{group}.{id}"`.
+    #[must_use]
+    pub fn namespace(self, namespace: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        Self {
+            endpoint: self.endpoint.namespace(namespace),
+            _marker: PhantomData,
+        }
+    }
+
     /// The endpoint, untagged.
     pub(crate) fn into_inner(self) -> crate::ErasedEndpoint {
         self.endpoint

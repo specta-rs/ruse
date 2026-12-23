@@ -103,6 +103,10 @@ so tests can build the same router.
        .annotate(ruse_openapi::OpenAPI::Summary("Create a user"));
    ```
    The id (`"createUser"`) is the OpenAPI `operationId` and must be unique.
+   A non-top-level group puts its id in front (`"users.createUser"`). A fn
+   that handles the same const more than once (say, once per runtime path)
+   gives each copy its own id with `.handle(..).namespace(path)`, which makes
+   it `"{namespace}.{group}.{id}"`; the client still finds it by the const.
 3. **Write the handler** as a fn returning the handled endpoint. The closure
    gets its types from the const:
    ```rust

@@ -169,7 +169,9 @@
 //!
 //! The value is built with `const fn`s: [`Endpoint::get`] (and `post`, `put`,
 //! `patch`, `delete`, `head`, `options`) take an identifier, which becomes the
-//! `OpenAPI` `operationId`, and a path whose parameters are written `:name`.
+//! `OpenAPI` `operationId` (behind the group's id, and behind a
+//! [`namespace`](ErasedEndpoint::namespace) set on the handled endpoint), and
+//! a path whose parameters are written `:name`.
 //! The other builder methods only attach metadata and never change the type:
 //! [`annotate`](Endpoint::annotate) (for example
 //! `ruse_openapi::OpenAPI::Summary`), [`payload`](Endpoint::payload) for size
