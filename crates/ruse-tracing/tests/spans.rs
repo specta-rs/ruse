@@ -76,6 +76,8 @@ struct SpanRecord {
 
 struct EventRecord {
     message: String,
+    level: tracing::Level,
+    fields: HashMap<String, String>,
     span: Option<usize>,
 }
 
@@ -124,6 +126,8 @@ where
         let span = span.and_then(|id| state.ids.get(&id).copied());
         state.events.push(EventRecord {
             message: fields.remove("message").unwrap_or_default(),
+            level: *event.metadata().level(),
+            fields,
             span,
         });
     }
@@ -255,4 +259,55 @@ async fn records_at_the_configured_level() {
 
     let state = capture.state();
     assert_eq!(state.spans.len(), 1);
+}
+
+const BOOM: GetUserApi = Endpoint::get("boom", "/boom/:id");
+
+async fn boom(_req: RequestOf<GetUserApi>) -> ReplyOf<GetUserApi> {
+    panic!("the handler exploded")
+}
+
+#[tokio::test]
+async fn records_a_caught_panic() {
+    let capture = Capture::default();
+    let _guard = install(&capture);
+
+    let router = Router::new().with(BOOM.handle(boom)).layer(Tracing::new());
+    let response = call(&router, "/boom/1").await;
+    assert_eq!(response.status(), 500);
+
+    let state = capture.state();
+    assert_eq!(state.spans.len(), 1);
+    let span = &state.spans[0];
+    assert_eq!(field(span, "http.response.status_code"), Some("500"));
+    assert_eq!(field(span, "panic.message"), Some("the handler exploded"));
+
+    let event = state
+        .events
+        .iter()
+        .find(|event| event.message == "request panicked")
+        .expect("the panic was recorded as an event");
+    assert_eq!(event.level, tracing::Level::ERROR);
+    assert_eq!(event.span, Some(0), "the event is inside the request span");
+    assert_eq!(
+        event.fields.get("panic.message").map(String::as_str),
+        Some("the handler exploded")
+    );
+}
+
+#[tokio::test]
+async fn leaves_the_panic_field_empty_without_a_panic() {
+    let capture = Capture::default();
+    let _guard = install(&capture);
+
+    call(&router(Tracing::new()), "/users/7").await;
+
+    let state = capture.state();
+    assert_eq!(field(&state.spans[0], "panic.message"), None);
+    assert!(
+        state
+            .events
+            .iter()
+            .all(|event| event.level != tracing::Level::ERROR)
+    );
 }

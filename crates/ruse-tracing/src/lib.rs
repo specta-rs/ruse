@@ -69,6 +69,7 @@
 //! | `ruse.group` | the endpoint's [group id](ruse::GroupInfo::id); empty outside a group |
 //! | `ruse.summary` | the endpoint's `OpenAPI` summary; empty without one or without the `openapi` feature |
 //! | `http.response.status_code` | the response status, such as `200`, recorded once the response is ready |
+//! | `panic.message` | the message of a panic the router caught for this request (see [`ruse::Panicked`]); empty when the panic's payload isn't a string, absent when nothing panicked |
 //! | `http.request.headers` | the request headers, redacted; only with [`Tracing::headers`] |
 //! | `http.response.headers` | the response headers, redacted; only with [`Tracing::headers`] |
 //!
@@ -77,6 +78,12 @@
 //! paths appear in `url.path` but never in `http.route` or `otel.name`,
 //! which keeps those low-cardinality and suitable for grouping. The status code is recorded when
 //! the response head is ready, before a streamed body has been sent.
+//!
+//! A caught panic also emits an `ERROR` event, `request panicked`, inside
+//! the span with the same `panic.message` field, so error-level filters and
+//! alerting see it. The router has already turned the panic into an empty
+//! `500` (or a [`CatchPanic`](ruse::CatchPanic) error), which is the status
+//! recorded.
 //!
 //! `otel.name` sets the span's name when it is exported through
 //! [`tracing-opentelemetry`](https://docs.rs/tracing-opentelemetry).
@@ -104,7 +111,7 @@
 use std::fmt;
 
 use http::HeaderMap;
-use ruse::{ErasedEndpoint, ServerFuture, ServerLayer, ServerRequest};
+use ruse::{ErasedEndpoint, Panicked, ServerFuture, ServerLayer, ServerRequest};
 use tracing::{Level, field, instrument::Instrument};
 
 /// A [`ServerLayer`] opening one `tracing` span per request.
@@ -212,6 +219,7 @@ impl Tracing {
                     otel.name = %$name,
                     http.route = field::Empty,
                     http.response.status_code = field::Empty,
+                    panic.message = field::Empty,
                     ruse.operation_id = field::Empty,
                     ruse.group = field::Empty,
                     ruse.summary = field::Empty,
@@ -279,6 +287,11 @@ impl ServerLayer for Tracing {
             async move {
                 let response = next.await;
                 span.record("http.response.status_code", response.status().as_u16());
+                if let Some(panicked) = response.extensions().get::<Panicked>() {
+                    let message = panicked.message().unwrap_or("");
+                    span.record("panic.message", message);
+                    tracing::error!(panic.message = message, "request panicked");
+                }
                 if headers {
                     span.record(
                         "http.response.headers",
