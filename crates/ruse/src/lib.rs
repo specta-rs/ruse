@@ -198,6 +198,7 @@
 //! | [`Form<T>`] | an `application/x-www-form-urlencoded` body | `req.payload: T` |
 //! | [`Text`], [`Bytes`] | a text or binary body | `String`, [`bytes::Bytes`] |
 //! | `Xml<T>` (feature `xml`) | an `application/xml` body | `T` |
+//! | `Yaml<T>` (feature `yaml`) | an `application/yaml` body | `T` |
 //! | [`Accepts<T, (codec::Form, codec::Json)>`](Accepts) | any of the listed codecs, by `Content-Type` | `T` |
 //! | [`OneOf<(Json<A>, Text)>`](OneOf) | whichever alternative's content type matches | an enum, [`one_of::Two`] etc. |
 //! | [`Multipart<T>`] / [`MultipartStream<T>`] | `multipart/form-data`, buffered or streamed | `T` / the parts |
@@ -334,6 +335,7 @@
 //!
 //! - `multipart` (default): [`Multipart`], [`MultipartStream`] and [`File`].
 //! - `xml`: `Xml<T>` bodies (`application/xml`).
+//! - `yaml`: `Yaml<T>` bodies (`application/yaml`).
 //! - `compression`: `Compression`, a [`ServerLayer`] that negotiates
 //!   Brotli or gzip response encoding.
 //!
@@ -450,6 +452,8 @@ pub use cookie::{Cookie, SameSite};
 pub use decode_error::DecodeErrorResponse;
 #[cfg(feature = "xml")]
 pub use encoded::Xml;
+#[cfg(feature = "yaml")]
+pub use encoded::Yaml;
 pub use encoded::{Accepts, Bytes, Encoded, Form, Json, Text};
 pub use endpoint::{
     Endpoint, EndpointTypes, MergedErrors, NotInferred, ReplyOf, RequestOf, Specifies,

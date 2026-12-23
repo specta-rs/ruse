@@ -12,6 +12,7 @@ read and return plain values.
 | `Text` / `Text<&'static str>` | `String` | `String` / `&'static str` |
 | `Bytes` | `bytes::Bytes` | bytes |
 | `Xml<T>` (feature `xml`) | `T` | `T` |
+| `Yaml<T>` (feature `yaml`, `application/yaml`; also accepts `application/x-yaml`, `text/yaml`, `+yaml`) | `T` | `T` |
 | `Accepts<T, (codec::Form, codec::Json)>` | `T`, by `Content-Type` (first listed is default) | `T`, by `Accept` |
 | `OneOf<(Json<A>, Text)>` | `one_of::Two::A(a)` / `Two::B(text)` | — |
 | `Multipart<T>` | `T`; `File` fields hold uploads, `Vec<File>` for many | — |

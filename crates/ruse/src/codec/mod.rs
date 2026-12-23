@@ -3,7 +3,8 @@
 //! A codec turns a value into bytes and back for one content type. Payloads
 //! and responses pick theirs with the wrappers at the crate root:
 //! [`Json`](crate::Json), [`Form`](crate::Form), [`Text`](crate::Text),
-//! [`Bytes`](crate::Bytes), `Xml` with the `xml` feature, and
+//! [`Bytes`](crate::Bytes), `Xml` with the `xml` feature, `Yaml` with the
+//! `yaml` feature, and
 //! [`Accepts`](crate::Accepts) for several at once. A body type with no
 //! wrapper is JSON.
 //!
@@ -18,6 +19,7 @@
 //! | [`Text`] | `text/plain; charset=utf-8` | [`Text<T>`](crate::Text) | |
 //! | [`Binary`] | `application/octet-stream` | [`Bytes<T>`](crate::Bytes) | |
 //! | `Xml` | `application/xml` | `Xml<T>` | `xml` |
+//! | `Yaml` | `application/yaml` | `Yaml<T>` | `yaml` |
 //!
 //! A payload's codec is picked by the request's `Content-Type`, and a
 //! request no codec matches is answered with `415 Unsupported Media Type`.
@@ -613,6 +615,59 @@ impl<T: DeserializeOwned> Decoder<T> for Xml {
     }
 }
 
+/// `application/yaml`, with [`serde-saphyr`](https://docs.rs/serde-saphyr).
+///
+/// Encodes any `T: Serialize` as a single YAML document and decodes any
+/// `T: DeserializeOwned`. A payload also accepts the older
+/// `application/x-yaml`, `text/yaml` and `text/x-yaml` content types, and
+/// any `+yaml` suffix. Decoding runs under `serde-saphyr`'s default
+/// budget, which caps nesting depth and alias expansion, so a small request
+/// body can't expand into a large value. It is the codec of
+/// [`Yaml<T>`](crate::Yaml).
+///
+/// # Feature flags
+///
+/// Only available with the `yaml` feature, which is off by default.
+///
+/// ```
+/// use ruse::codec::{Decoder, Encoder, Yaml};
+///
+/// #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+/// struct Config {
+///     name: String,
+///     replicas: u32,
+/// }
+///
+/// let config = Config { name: "api".into(), replicas: 3 };
+/// let bytes = <Yaml as Encoder<_>>::encode(&config).unwrap();
+/// assert_eq!(bytes, "name: api\nreplicas: 3\n");
+/// let decoded: Config = <Yaml as Decoder<_>>::decode(bytes).unwrap();
+/// assert_eq!(decoded, config);
+/// ```
+#[cfg(feature = "yaml")]
+#[cfg_attr(docsrs, doc(cfg(feature = "yaml")))]
+#[derive(Clone, Copy, Debug)]
+pub struct Yaml;
+
+#[cfg(feature = "yaml")]
+impl Codec for Yaml {
+    const MEDIA_TYPE: MediaType = MediaType::new("application/yaml", Format::Structured);
+}
+
+#[cfg(feature = "yaml")]
+impl<T: Serialize> Encoder<T> for Yaml {
+    fn encode(value: T) -> Result<Bytes, BoxError> {
+        Ok(Bytes::from(serde_saphyr::to_string(&value)?))
+    }
+}
+
+#[cfg(feature = "yaml")]
+impl<T: DeserializeOwned> Decoder<T> for Yaml {
+    fn decode(body: Bytes) -> Result<T, String> {
+        serde_saphyr::from_slice(&body).map_err(|error| error.to_string())
+    }
+}
+
 /// The part of a content type before its parameters, trimmed.
 #[inline]
 pub(crate) fn essence(content_type: &str) -> &str {
@@ -644,6 +699,12 @@ pub(crate) fn media_matches(declared: &str, actual: &str) -> bool {
     }
     if declared.eq_ignore_ascii_case("application/xml") {
         return actual.eq_ignore_ascii_case("text/xml") || suffix("+xml");
+    }
+    if declared.eq_ignore_ascii_case("application/yaml") {
+        return ["application/x-yaml", "text/yaml", "text/x-yaml"]
+            .iter()
+            .any(|alias| actual.eq_ignore_ascii_case(alias))
+            || suffix("+yaml");
     }
     false
 }
@@ -762,6 +823,16 @@ mod tests {
             "application/problem+json; charset=utf-8"
         ));
         assert!(media_matches("application/xml", "application/atom+xml"));
+        assert!(media_matches("application/yaml", "application/x-yaml"));
+        assert!(media_matches(
+            "application/yaml",
+            "text/yaml; charset=utf-8"
+        ));
+        assert!(media_matches(
+            "application/yaml",
+            "application/openapi+yaml"
+        ));
+        assert!(!media_matches("application/yaml", "application/json"));
         assert!(!media_matches("application/json", "text/plain"));
     }
 

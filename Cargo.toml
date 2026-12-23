@@ -37,6 +37,7 @@ brotli-decompressor = "6"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 multer = "3"
 quick-xml = { version = "0.43", features = ["serialize"] }
+serde-saphyr = { version = "3.1", default-features = false, features = ["serialize", "deserialize"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 ruse-openapi = { version = "0.2.11", path = "crates/ruse-openapi" }

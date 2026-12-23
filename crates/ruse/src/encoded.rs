@@ -228,6 +228,54 @@ pub type Form<T> = Encoded<codec::Form, T>;
 #[cfg_attr(docsrs, doc(cfg(feature = "xml")))]
 pub type Xml<T> = Encoded<codec::Xml, T>;
 
+/// An `application/yaml` body, with [`serde-saphyr`](https://docs.rs/serde-saphyr).
+///
+/// The handler reads and returns the plain `T`. A payload accepts
+/// `application/yaml`, the older `application/x-yaml`, `text/yaml` and
+/// `text/x-yaml`, and any `+yaml` content type, and answers `415`
+/// otherwise. See [`codec::Yaml`](codec::Yaml) for the decoding budget, and
+/// [`Encoded`] for the other failure statuses.
+///
+/// To serve the same resource as JSON and YAML, list both codecs with
+/// [`Accepts`].
+///
+/// # Feature flags
+///
+/// Only available with the `yaml` feature, which is off by default.
+///
+/// # Examples
+///
+/// ```
+/// use ruse::{Body, Endpoint, Responses, Router, Yaml, response, Input};
+///
+/// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+/// struct Config {
+///     name: String,
+///     replicas: u32,
+/// }
+///
+/// const ECHO_CONFIG: Endpoint<Input<(), (), (), Yaml<Config>>, response::Ok<Yaml<Config>>> =
+///     Endpoint::post("echoConfig", "/config/echo");
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let router =
+///     Router::new().with(ECHO_CONFIG.handle(|req| async move { Ok(Responses::new(req.payload)) }));
+///
+/// let request = http::Request::post("/config/echo")
+///     .header("content-type", "application/x-yaml")
+///     .body(Body::from("name: api\nreplicas: 3\n"))
+///     .unwrap();
+/// let response = router.handle(request).await;
+/// assert_eq!(response.headers()["content-type"], "application/yaml");
+/// let body = response.into_body().collect().await.unwrap();
+/// assert_eq!(body, "name: api\nreplicas: 3\n");
+/// # }
+/// ```
+#[cfg(feature = "yaml")]
+#[cfg_attr(docsrs, doc(cfg(feature = "yaml")))]
+pub type Yaml<T> = Encoded<codec::Yaml, T>;
+
 /// A `text/plain; charset=utf-8` body.
 ///
 /// The handler reads and returns a `String` unless `T` says otherwise: a
