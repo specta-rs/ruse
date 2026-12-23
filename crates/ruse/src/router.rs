@@ -19,12 +19,12 @@ use crate::{
     group::{Group, GroupInfo, SharedGroup},
     handler::{
         BoxFuture, EndpointScope, ErasedEndpoint, Incoming, ParamRanges, PathParams,
-        status_response,
+        ResponseFuture, status_response,
     },
     layer::{self, HeadBodyRequested, ServerFuture, ServerLayer, ServerRequest},
     method::Method,
     middleware::{Complete, GroupDef},
-    prefix,
+    panic, prefix,
     status::HttpStatus,
     validate::{self, ValidationError},
 };
@@ -725,6 +725,16 @@ impl Router {
     /// `415` when the content type isn't one the payload accepts, and `500`
     /// when a response can't be encoded or a middleware has no layer.
     ///
+    /// A panic in a handler, middleware, fallback or layer doesn't unwind
+    /// out of `handle`: that request gets an empty `500` with a
+    /// [`Panicked`](crate::Panicked) extension and every other request
+    /// carries on. Layers see that response like any other, except when the
+    /// panic is in a layer itself. A response body whose stream panics ends
+    /// with a `Panicked` error instead, because its status has already been
+    /// sent. Catching needs `panic = "unwind"`; see [`Panicked`](crate::Panicked).
+    /// To answer a panic with a declared error, see
+    /// [`CatchPanic`](crate::CatchPanic).
+    ///
     /// # Examples
     ///
     /// ```
@@ -758,8 +768,21 @@ impl Router {
     /// # }
     /// ```
     #[inline(always)]
-    #[allow(clippy::too_many_lines)]
     pub async fn handle<B>(&self, request: HttpRequest<B>) -> HttpResponse<Body>
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
+        // Handlers, middleware and fallbacks catch their own panics, inside
+        // the server layers, so the layers see the `500`. This catches a
+        // panicking layer.
+        panic::catch(self.dispatch(request)).await
+    }
+
+    /// Routes and answers a request; see [`handle`](Self::handle).
+    #[inline(always)]
+    #[allow(clippy::too_many_lines)]
+    async fn dispatch<B>(&self, request: HttpRequest<B>) -> HttpResponse<Body>
     where
         B: http_body::Body<Data = Bytes> + Send + 'static,
         B::Error: Into<BoxError>,
@@ -794,13 +817,25 @@ impl Router {
                     let mut parts = Some(parts);
                     if endpoint.layers().is_empty() {
                         if endpoint.is_uninterruptible() && spawner.is_some() {
-                            let response =
-                                endpoint.call_parts(&mut parts, params, body, decode_errors, true);
+                            let response = panic::guard(
+                                || {
+                                    endpoint.call_parts(
+                                        &mut parts,
+                                        params,
+                                        body,
+                                        decode_errors,
+                                        true,
+                                    )
+                                },
+                                ResponseFuture::ready,
+                            );
                             return for_head(detach(response.into_boxed(), spawner).await, method);
                         }
-                        let response = endpoint
-                            .call_parts_eager(&mut parts, params, body, decode_errors)
-                            .await;
+                        let response = panic::guard(
+                            || endpoint.call_parts_eager(&mut parts, params, body, decode_errors),
+                            ResponseFuture::ready,
+                        )
+                        .await;
                         return for_head(response, method);
                     }
                     // Only a layered request pays for the metadata copy.
@@ -809,9 +844,11 @@ impl Router {
                         endpoint.layers(),
                         Some(endpoint),
                         &metadata,
-                        endpoint
-                            .call_parts(&mut parts, params, body, decode_errors, false)
-                            .into_boxed(),
+                        panic::guard(
+                            || endpoint.call_parts(&mut parts, params, body, decode_errors, false),
+                            ResponseFuture::ready,
+                        )
+                        .into_boxed(),
                     );
                     let response = if endpoint.is_uninterruptible() && spawner.is_some() {
                         detach(response, spawner).await
@@ -832,7 +869,8 @@ impl Router {
                     body,
                 };
                 if endpoint.layers().is_empty() {
-                    let response = endpoint.call(raw, decode_errors);
+                    let response =
+                        panic::guard(|| endpoint.call(raw, decode_errors), ResponseFuture::ready);
                     let response = if endpoint.is_uninterruptible() && spawner.is_some() {
                         detach(response.into_boxed(), spawner).await
                     } else {
@@ -846,7 +884,8 @@ impl Router {
                     endpoint.layers(),
                     Some(endpoint),
                     &metadata,
-                    endpoint.call(raw, decode_errors).into_boxed(),
+                    panic::guard(|| endpoint.call(raw, decode_errors), ResponseFuture::ready)
+                        .into_boxed(),
                 );
                 let response = if endpoint.is_uninterruptible() && spawner.is_some() {
                     detach(response, spawner).await
@@ -1003,7 +1042,10 @@ where
     Fut: Future<Output = HttpResponse<Body>> + Send + 'static,
 {
     fn call(&self, request: HttpRequest<Body>) -> BoxFuture<HttpResponse<Body>> {
-        Box::pin((self.handler)(request))
+        panic::guard(
+            || -> BoxFuture<HttpResponse<Body>> { Box::pin(panic::catch((self.handler)(request))) },
+            |response| Box::pin(std::future::ready(response)),
+        )
     }
 }
 

@@ -4,6 +4,7 @@ use std::{
     any::Any,
     fmt,
     future::poll_fn,
+    panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
     task::{Context, Poll},
 };
@@ -11,6 +12,8 @@ use std::{
 use bytes::{Bytes, BytesMut};
 use futures_core::Stream;
 use http_body::{Frame, SizeHint};
+
+use crate::panic::Panicked;
 
 /// A boxed error from a body or a stream.
 ///
@@ -205,7 +208,9 @@ impl Body {
     /// [`bytes::Bytes`] (`Vec<u8>`, `String`, `&'static str`, ..) and `E`
     /// into a [`BoxError`]; use [`Infallible`](std::convert::Infallible) for a
     /// stream that can't fail. An `Err` item aborts the response mid-stream,
-    /// which the client sees as a truncated body.
+    /// which the client sees as a truncated body. So does a panic while the
+    /// stream is polled: the body ends with a [`Panicked`](crate::Panicked)
+    /// error, since the status has already been sent.
     ///
     /// The length is unknown, so the response is sent without
     /// `Content-Length` unless [`with_length`](Self::with_length) declares it.
@@ -521,22 +526,32 @@ impl http_body::Body for Body {
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
-        match &mut self.get_mut().0 {
-            Kind::Full(bytes) => Poll::Ready(
-                bytes
-                    .take()
-                    .filter(|bytes| !bytes.is_empty())
-                    .map(|bytes| Ok(Frame::data(bytes))),
-            ),
-            Kind::Body(body) => body.as_mut().poll_frame_dyn(cx),
-            Kind::Stream { stream, length } => {
+        let this = self.get_mut();
+        // A panic in the inner body or stream ends this body with a
+        // `Panicked` error. The response head may already be sent, so the
+        // status can't change; the server aborts the response instead.
+        let result = match &mut this.0 {
+            Kind::Full(bytes) => {
+                return Poll::Ready(
+                    bytes
+                        .take()
+                        .filter(|bytes| !bytes.is_empty())
+                        .map(|bytes| Ok(Frame::data(bytes))),
+                );
+            }
+            Kind::Body(body) => catch_unwind(AssertUnwindSafe(|| body.as_mut().poll_frame_dyn(cx))),
+            Kind::Stream { stream, length } => catch_unwind(AssertUnwindSafe(|| {
                 let chunk = std::task::ready!(stream.as_mut().poll_chunk(cx));
                 if let (Some(Ok(chunk)), Some(length)) = (&chunk, length) {
                     *length = length.saturating_sub(chunk.len() as u64);
                 }
                 Poll::Ready(chunk.map(|chunk| chunk.map(Frame::data)))
-            }
-        }
+            })),
+        };
+        result.unwrap_or_else(|payload| {
+            this.0 = Kind::Full(None);
+            Poll::Ready(Some(Err(Box::new(Panicked::from_payload(&*payload)))))
+        })
     }
 
     #[inline]
