@@ -651,9 +651,11 @@ pub(crate) fn media_matches(declared: &str, actual: &str) -> bool {
 /// Picks the media type a response is encoded with from the request's
 /// `Accept` header.
 ///
-/// The highest-quality range that matches one of `media` wins, and ties go to
-/// the earlier declaration. Without a usable `Accept` header, or when nothing
-/// matches, the first media type is used: Ruse never answers `406`.
+/// Each media type takes the `q` value of the most specific range that
+/// matches it (`text/plain` over `text/*` over `*/*`, as RFC 9110 says), the
+/// highest-quality media type wins, and ties go to the earlier declaration.
+/// Without a usable `Accept` header, or when nothing matches, the first
+/// media type is used: Ruse never answers `406`.
 pub(crate) fn negotiate(
     media: impl Iterator<Item = MediaType>,
     accept: Option<&HeaderValue>,
@@ -672,9 +674,10 @@ pub(crate) fn negotiate(
                 let quality = parts
                     .find_map(|parameter| parameter.trim().strip_prefix("q="))
                     .map_or(1000, parse_quality);
-                accept_matches(range, declared).then_some(quality)
+                accept_specificity(range, declared).map(|specificity| (specificity, quality))
             })
-            .max();
+            .max()
+            .map(|(_, quality)| quality);
         if let Some(quality) = quality
             && quality > 0
             && best.is_none_or(|(best, _)| quality > best)
@@ -685,17 +688,21 @@ pub(crate) fn negotiate(
     best.map_or(0, |(_, index)| index)
 }
 
-fn accept_matches(range: &str, declared: &str) -> bool {
+/// How specifically an `Accept` range matches a declared media type: `2`
+/// for the type itself (or a structured suffix of it), `1` for `type/*` and
+/// `0` for `*/*`, or `None` when it doesn't match.
+fn accept_specificity(range: &str, declared: &str) -> Option<u8> {
     if range == "*/*" {
-        return true;
+        return Some(0);
     }
     if let Some(kind) = range.strip_suffix("/*") {
         return declared
             .split('/')
             .next()
-            .is_some_and(|declared| declared.eq_ignore_ascii_case(kind));
+            .is_some_and(|declared| declared.eq_ignore_ascii_case(kind))
+            .then_some(1);
     }
-    media_matches(declared, range)
+    media_matches(declared, range).then_some(2)
 }
 
 /// Parses a `q` value into thousandths.
@@ -743,6 +750,9 @@ mod tests {
         assert_eq!(pick("text/xml"), 1);
         assert_eq!(pick("image/png"), 0);
         assert_eq!(pick("application/xml;q=0"), 0);
+        // The most specific range sets a media type's quality.
+        assert_eq!(pick("*/*, application/json;q=0"), 1);
+        assert_eq!(pick("application/*;q=0.2, application/xml;q=0.5, */*"), 1);
     }
 
     #[test]
