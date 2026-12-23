@@ -6,6 +6,7 @@ use std::{
     fmt,
     future::{Future, poll_fn},
     io,
+    panic::AssertUnwindSafe,
     pin::Pin,
     sync::{
         Arc, OnceLock,
@@ -15,7 +16,7 @@ use std::{
 };
 
 use futures_core::Stream;
-use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, stream::FuturesUnordered};
 use hyper::{
     Request, Response, Uri,
     body::Incoming,
@@ -768,8 +769,13 @@ async fn serve_shard(mut incoming: UnboundedReceiver<AssignedConnection>, router
                             let router = Arc::clone(&router);
                             connections.push(async move {
                                 let _guard = guard;
-                                let _ = serve_connection(stream, router, drain, hard_drain, tasks)
-                                    .await;
+                                // The router answers a panicking handler with
+                                // a `500`. Anything else that panics, such as
+                                // the adapter itself, drops only this
+                                // connection, not the shard's others.
+                                let connection =
+                                    serve_connection(stream, router, drain, hard_drain, tasks);
+                                let _ = AssertUnwindSafe(connection).catch_unwind().await;
                             });
                             progress = true;
                         }
