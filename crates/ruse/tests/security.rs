@@ -399,11 +399,11 @@ async fn credentials_only_go_to_endpoints_behind_their_middleware() {
     let log = seen.clone();
     let client = ruse::test::client(router())
         .authenticate::<HeaderAuth>(Redacted::new("k1".into()))
-        .map_request(move |request| {
+        .map_request(move |_cx, request| {
             log.lock()
                 .unwrap()
                 .push(request.headers().contains_key("x-api-key"));
-            request
+            std::future::ready(request)
         });
 
     HEADER.call(&client, none()).await.unwrap();

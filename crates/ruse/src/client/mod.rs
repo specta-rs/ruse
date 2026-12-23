@@ -70,8 +70,14 @@
 //!
 //! The main items:
 //!
-//! - [`Client`]: the transport, base URL, routes, credentials and response
-//!   limit shared by every call.
+//! - [`Client`]: the transport, base URL, routes, client layers and
+//!   response limit shared by every call.
+//! - [`ClientLayer`]: what the client does for one middleware in an
+//!   endpoint's stack, such as sending its credential or signing the request.
+//!   [`Client::authenticate`], [`Client::authenticate_with`] and
+//!   [`Client::authenticate_scheme`] build common ones; [`Covers`] checks at
+//!   compile time that the client has one for every middleware that needs
+//!   it.
 //! - [`Args`]: the path, query, headers and payload of one call, and with
 //!   [`Args::accept`] the representation to ask for.
 //! - [`Endpoint::call`](crate::Endpoint::call),
@@ -85,7 +91,7 @@
 //! - [`Routes`]: the full paths a router serves each endpoint at.
 //! - [`Transport`]: the trait an HTTP client implements.
 
-use std::{any::TypeId, fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
+use std::{fmt, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
 
 use crate::{
     body::{Body, BoxError},
@@ -95,7 +101,7 @@ use crate::{
         list::{Cons, Nil},
     },
     payload::DEFAULT_MAX_SIZE,
-    security::{CredentialOf, SchemeList},
+    security::{CredentialOf, Scheme},
 };
 
 pub(crate) mod args;
@@ -104,11 +110,21 @@ pub use call::CallFuture;
 #[doc(hidden)]
 pub mod decode;
 mod error;
+mod layer;
 mod routes;
 mod url;
 
 pub use args::{Accept, AcceptDeclared, AcceptHeader, Args, ClientInput, ClientPayload};
 pub use error::ClientError;
+pub use layer::{
+    ByScheme, ClientCx, ClientLayer, ClientLayerError, ClientMiddleware, ClientNext,
+    ClientNextError, ClientTarget, CoverHere, CoverThere, Covers, CoversAll, CoversMiddleware,
+    CredentialProvider, Direct, FindCover, MaybeSend, MaybeSync, ViaScheme,
+};
+use layer::{
+    Chain, ClientEndpoint, Entry, Erased, ErasedClientLayer, ProvidedCredential, ProvidedScheme,
+    RequestMap, ResponseMap, StaticCredential,
+};
 pub use routes::Routes;
 
 /// The future a [`Transport`] returns.
@@ -209,12 +225,6 @@ pub trait Transport {
     fn send(&self, request: http::Request<Body>) -> TransportFuture<'_>;
 }
 
-/// A transformation of an outgoing request.
-type RequestMap = Box<dyn Fn(http::Request<Body>) -> http::Request<Body> + Send + Sync>;
-
-/// A transformation of an incoming response.
-type ResponseMap = Box<dyn Fn(http::Response<Body>) -> http::Response<Body> + Send + Sync>;
-
 /// A typed client for a set of endpoints.
 ///
 /// Build it with a [`Transport`], an optional base URL, the router's
@@ -242,29 +252,22 @@ type ResponseMap = Box<dyn Fn(http::Response<Body>) -> http::Response<Body> + Se
 ///     .max_response_size(Some(64 * 1024));
 /// ```
 ///
-/// `A` lists the security middleware the client has
-/// [`authenticate`](Self::authenticate)d for; it starts empty. Calling an
-/// endpoint whose stack has a security middleware that isn't in `A` fails to
-/// compile.
+/// `A` lists what the client's [`ClientLayer`]s cover, most recent first;
+/// it starts empty. Each [`layer`](Self::layer),
+/// [`authenticate`](Self::authenticate),
+/// [`authenticate_with`](Self::authenticate_with) and
+/// [`authenticate_scheme`](Self::authenticate_scheme) adds one. Calling an
+/// endpoint whose stack has a client-required middleware that nothing in `A`
+/// covers fails to compile; see [`Covers`].
 pub struct Client<T, A = Nil> {
     transport: T,
     base_url: String,
-    map_request: Option<RequestMap>,
-    map_response: Option<ResponseMap>,
+    map_request: Vec<RequestMap>,
+    map_response: Vec<ResponseMap>,
     routes: Option<Routes>,
     max_response_size: Option<usize>,
-    auth: Vec<Authentication>,
-    _auth: PhantomData<fn() -> A>,
-}
-
-/// Writes a credential onto an outgoing request.
-type ApplyCredential = Arc<dyn Fn(&mut http::Request<Body>) + Send + Sync>;
-
-/// Sends one security middleware's credential.
-#[derive(Clone)]
-struct Authentication {
-    key: TypeId,
-    apply: ApplyCredential,
+    layers: Vec<Entry>,
+    _covers: PhantomData<fn() -> A>,
 }
 
 impl<T> Client<T> {
@@ -278,12 +281,12 @@ impl<T> Client<T> {
         Self {
             transport,
             base_url: String::new(),
-            map_request: None,
-            map_response: None,
+            map_request: Vec::new(),
+            map_response: Vec::new(),
             routes: None,
             max_response_size: Some(usize::try_from(DEFAULT_MAX_SIZE).unwrap_or(usize::MAX)),
-            auth: Vec::new(),
-            _auth: PhantomData,
+            layers: Vec::new(),
+            _covers: PhantomData,
         }
     }
 }
@@ -435,13 +438,202 @@ impl<T, A> Client<T, A> {
     where
         M: Middleware,
     {
-        let mut auth = self.auth;
-        let credential = Arc::new(credential);
-        auth.push(Authentication {
-            key: TypeId::of::<M>(),
-            apply: Arc::new(move |request| {
-                <M::Security as SchemeList>::apply(&credential, request);
-            }),
+        self.layer::<M>(StaticCredential::<M>(credential))
+    }
+
+    /// Covers the middleware `M` with a credential produced for each request.
+    ///
+    /// Like [`authenticate`](Self::authenticate), but `provider` is called
+    /// before every request to an endpoint behind `M`, with the request's
+    /// [`ClientCx`]. Use it for tokens that rotate, a credential chosen at run
+    /// time, or a proof bound to the request's method and URI. A provider's
+    /// error fails the call with [`ClientError::Layer`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::convert::Infallible;
+    ///
+    /// use ruse::{
+    ///     Endpoint, Errors, Group, GroupDef, Input, Middleware, Responses, Router, client::{Args, ClientCx}, errors, response, security::{AuthCx, AuthResult, Bearer, CredentialOf, Name, Redacted, SecurityLayer},
+    /// };
+    ///
+    /// struct Token;
+    /// impl Name for Token {
+    ///     const NAME: &'static str = "token";
+    /// }
+    ///
+    /// struct TokenAuth;
+    /// impl Middleware for TokenAuth {
+    ///     type Provides = ();
+    ///     type Requires = ();
+    ///     type Errors = response::Of<errors::Unauthorized>;
+    ///     type Security = (Bearer<Token>,);
+    /// }
+    ///
+    /// /// Accepts a token minted for the request's path.
+    /// struct TokenAuthLayer;
+    /// impl SecurityLayer for TokenAuthLayer {
+    ///     type Middleware = TokenAuth;
+    ///     async fn authenticate(
+    ///         &self,
+    ///         token: CredentialOf<TokenAuth>,
+    ///         cx: &mut AuthCx<'_, TokenAuth>,
+    ///     ) -> AuthResult<TokenAuth> {
+    ///         if *token.expose() == format!("for {}", cx.uri().path()) {
+    ///             Ok(())
+    ///         } else {
+    ///             Err(Errors::new(errors::Unauthorized))
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// struct Private;
+    /// impl GroupDef for Private {
+    ///     const ID: &'static str = "private";
+    ///     type Api = ();
+    ///     type Middleware = (TokenAuth,);
+    /// }
+    ///
+    /// const SECRET: Endpoint<Input, response::Ok<String>, (), Private> =
+    ///     Endpoint::get("secret", "/secret");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new().group(
+    ///     Group::<Private>::new()
+    ///         .middleware(TokenAuthLayer)
+    ///         .with(SECRET.handle(|_req| async { Ok(Responses::new("hidden".to_owned())) })),
+    /// );
+    ///
+    /// let client = ruse::test::client(router).authenticate_with::<TokenAuth>(|cx: ClientCx| async move {
+    ///     Ok::<_, Infallible>(Redacted::new(format!("for {}", cx.uri().path())))
+    /// });
+    /// let secret = SECRET.call(&client, Args::default()).await.unwrap();
+    /// assert_eq!(secret.take::<String, _>().unwrap(), "hidden");
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn authenticate_with<M>(
+        self,
+        provider: impl CredentialProvider<CredentialOf<M>>,
+    ) -> Client<T, Cons<M, A>>
+    where
+        M: Middleware,
+    {
+        self.layer::<M>(ProvidedCredential {
+            provider,
+            _middleware: PhantomData,
+        })
+    }
+
+    /// Covers every middleware that accepts the scheme `S` with one
+    /// credential provider.
+    ///
+    /// An API often has many security middleware that share schemes: one per
+    /// permission, all accepting the same session or token. Instead of
+    /// authenticating for each, this covers every middleware whose
+    /// [`Security`](crate::Middleware::Security) lists `S`, and sends the
+    /// credential with `S`'s [`Scheme::apply`]. `provider` is called once per
+    /// request to an endpoint behind any of them, however many it has, with
+    /// the request's [`ClientCx`].
+    ///
+    /// Each client-required middleware must be covered once, so don't also
+    /// cover a middleware that accepts `S` with
+    /// [`authenticate`](Self::authenticate), or with a second
+    /// `authenticate_scheme` for another of its schemes: calling its endpoints
+    /// fails with "type annotations needed". To choose between schemes at
+    /// run time, use one [`ClientLayer<ByScheme<S>>`](ClientLayer) that sets
+    /// whichever credential applies.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::convert::Infallible;
+    ///
+    /// use ruse::{
+    ///     Endpoint, Errors, Input, Middleware, Responses, Router, With, client::{Args, ClientCx}, errors, response, security::{AuthCx, AuthResult, Bearer, CredentialOf, Name, Redacted, SecurityLayer},
+    /// };
+    ///
+    /// struct Token;
+    /// impl Name for Token {
+    ///     const NAME: &'static str = "token";
+    /// }
+    ///
+    /// /// Two permissions, both checked against the same bearer token.
+    /// struct CanRead;
+    /// impl Middleware for CanRead {
+    ///     type Provides = ();
+    ///     type Requires = ();
+    ///     type Errors = response::Of<errors::Unauthorized>;
+    ///     type Security = (Bearer<Token>,);
+    /// }
+    /// struct CanWrite;
+    /// impl Middleware for CanWrite {
+    ///     type Provides = ();
+    ///     type Requires = ();
+    ///     type Errors = response::Of<errors::Unauthorized>;
+    ///     type Security = (Bearer<Token>,);
+    /// }
+    /// # struct Check<M>(std::marker::PhantomData<fn() -> M>);
+    /// # impl<M: Middleware<Provides = (), Errors = response::Of<errors::Unauthorized>, Security = (Bearer<Token>,)>> SecurityLayer for Check<M> {
+    /// #     type Middleware = M;
+    /// #     async fn authenticate(&self, token: CredentialOf<M>, _cx: &mut AuthCx<'_, M>) -> AuthResult<M> {
+    /// #         if token.expose() == "secret" { Ok(()) } else { Err(Errors::new(errors::Unauthorized)) }
+    /// #     }
+    /// # }
+    ///
+    /// const READ: Endpoint<Input, response::Ok<String>, (), With<(), (CanRead,)>> =
+    ///     Endpoint::get("read", "/read");
+    /// const WRITE: Endpoint<Input, response::NoContent, (), With<(), (CanWrite,)>> =
+    ///     Endpoint::post("write", "/write");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// # let router = Router::new()
+    /// #     .with(READ.handle_with((Check::<CanRead>(Default::default()),), |_req| async { Ok(Responses::new("data".to_owned())) }))
+    /// #     .with(WRITE.handle_with((Check::<CanWrite>(Default::default()),), |_req| async { Ok(Responses::new(())) }));
+    /// // One provider covers `CanRead` and `CanWrite`.
+    /// let client = ruse::test::client(router).authenticate_scheme::<Bearer<Token>>(|_cx: ClientCx| async {
+    ///     Ok::<_, Infallible>(Redacted::new("secret".to_owned()))
+    /// });
+    /// READ.call(&client, Args::default()).await.unwrap();
+    /// WRITE.call(&client, Args::default()).await.unwrap();
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn authenticate_scheme<S>(
+        self,
+        provider: impl CredentialProvider<S::Credential>,
+    ) -> Client<T, Cons<ByScheme<S>, A>>
+    where
+        S: Scheme,
+    {
+        self.layer::<ByScheme<S>>(ProvidedScheme {
+            provider,
+            _scheme: PhantomData,
+        })
+    }
+
+    /// Covers `X` with a [`ClientLayer`]: a middleware, or every middleware
+    /// that accepts a scheme with [`ByScheme<S>`].
+    ///
+    /// This is what [`authenticate`](Self::authenticate),
+    /// [`authenticate_with`](Self::authenticate_with) and
+    /// [`authenticate_scheme`](Self::authenticate_scheme) are built on. The
+    /// layer runs for every call to an endpoint behind a middleware it
+    /// covers, in the order of the endpoint's stack, outermost first; layers
+    /// for the same middleware run in the order they were added. See
+    /// [`ClientLayer`] for an example.
+    #[must_use]
+    pub fn layer<X>(self, layer: impl ClientLayer<X>) -> Client<T, Cons<X, A>>
+    where
+        X: ClientTarget,
+    {
+        let mut layers = self.layers;
+        layers.push(Entry {
+            target: X::target(),
+            layer: Arc::new(Erased::<X, _>::new(layer)),
         });
         Client {
             transport: self.transport,
@@ -450,17 +642,8 @@ impl<T, A> Client<T, A> {
             map_response: self.map_response,
             routes: self.routes,
             max_response_size: self.max_response_size,
-            auth,
-            _auth: PhantomData,
-        }
-    }
-
-    /// Sends the credentials for the security middleware `keys`.
-    pub(crate) fn authenticate_request(&self, keys: &[TypeId], request: &mut http::Request<Body>) {
-        for key in keys {
-            if let Some(found) = self.auth.iter().find(|auth| auth.key == *key) {
-                (found.apply)(request);
-            }
+            layers,
+            _covers: PhantomData,
         }
     }
 
@@ -514,14 +697,15 @@ impl<T, A> Client<T, A> {
     /// Transforms every request before it is sent.
     ///
     /// Use it for something every request needs that no endpoint declares,
-    /// such as a client version or tracing header. For credentials an
-    /// endpoint's security middleware reads, prefer
+    /// such as a client version or tracing header. For what an endpoint's
+    /// middleware reads, prefer a [`ClientLayer`] or
     /// [`authenticate`](Self::authenticate), which the type system checks
-    /// and which sends the credential only to endpoints that need it.
+    /// and which run only for endpoints behind that middleware.
     ///
-    /// It runs on the fully built request: after the URL, headers, payload
-    /// and credentials are set and before the [`Transport`] sends it.
-    /// Transformations run in the order they were added, before
+    /// `map` gets the request's [`ClientCx`] and the fully built request:
+    /// after the URL, headers, payload and every [`ClientLayer`], just before
+    /// the [`Transport`] sends it. It returns a future that owns what it
+    /// needs. Transformations run in the order they were added, before
     /// [`map_response`](Self::map_response).
     ///
     /// # Examples
@@ -530,31 +714,32 @@ impl<T, A> Client<T, A> {
     /// use http::HeaderValue;
     ///
     /// # let router = ruse::Router::new();
-    /// let version = HeaderValue::from_static("docs/1.0");
-    /// let client = ruse::test::client(router).map_request(move |mut request| {
-    ///     request.headers_mut().insert("x-client-version", version.clone());
+    /// let client = ruse::test::client(router).map_request(|cx, mut request| async move {
+    ///     let operation = HeaderValue::from_str(&cx.operation_id()).unwrap();
+    ///     request.headers_mut().insert("x-operation", operation);
     ///     request
     /// });
     /// ```
     #[must_use]
-    pub fn map_request<F>(mut self, map: F) -> Self
+    pub fn map_request<F, Fut>(mut self, map: F) -> Self
     where
-        F: Fn(http::Request<Body>) -> http::Request<Body> + Send + Sync + 'static,
+        F: Fn(ClientCx, http::Request<Body>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = http::Request<Body>> + MaybeSend + 'static,
     {
-        self.map_request = Some(match self.map_request {
-            Some(previous) => Box::new(move |request| map(previous(request))),
-            None => Box::new(map),
-        });
+        self.map_request
+            .push(Box::new(move |cx, request| Box::pin(map(cx, request))));
         self
     }
 
     /// Transforms every response before it is decoded.
     ///
     /// Use it to read a header, log a response or rewrite a body. It runs
-    /// after [`map_request`](Self::map_request) and the [`Transport`], and
-    /// before the response is decoded (or returned, for
+    /// right after the [`Transport`], before any [`ClientLayer`] sees the
+    /// response and before it is decoded (or returned, for
     /// [`call_raw`](crate::Endpoint::call_raw)). It isn't called when the
     /// transport fails. Transformations run in the order they were added.
+    /// Like [`map_request`](Self::map_request), `map` gets the request's
+    /// [`ClientCx`] and returns a future.
     ///
     /// # Examples
     ///
@@ -572,9 +757,9 @@ impl<T, A> Client<T, A> {
     ///
     /// let last_status = Arc::new(AtomicU16::new(0));
     /// let seen = Arc::clone(&last_status);
-    /// let client = ruse::test::client(router).map_response(move |response| {
+    /// let client = ruse::test::client(router).map_response(move |_cx, response| {
     ///     seen.store(response.status().as_u16(), Ordering::Relaxed);
-    ///     response
+    ///     async { response }
     /// });
     ///
     /// PING.call(&client, Args::new((), (), (), ruse::NoPayload)).await.unwrap();
@@ -582,14 +767,13 @@ impl<T, A> Client<T, A> {
     /// # }
     /// ```
     #[must_use]
-    pub fn map_response<F>(mut self, map: F) -> Self
+    pub fn map_response<F, Fut>(mut self, map: F) -> Self
     where
-        F: Fn(http::Response<Body>) -> http::Response<Body> + Send + Sync + 'static,
+        F: Fn(ClientCx, http::Response<Body>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = http::Response<Body>> + MaybeSend + 'static,
     {
-        self.map_response = Some(match self.map_response {
-            Some(previous) => Box::new(move |response| map(previous(response))),
-            None => Box::new(map),
-        });
+        self.map_response
+            .push(Box::new(move |cx, response| Box::pin(map(cx, response))));
         self
     }
 
@@ -690,24 +874,33 @@ impl<T, A> Client<T, A> {
     }
 }
 
-impl<T: Transport, A> Client<T, A> {
-    /// Applies the transformations, sends the request and maps the response.
+impl<T: Transport + MaybeSync, A> Client<T, A> {
+    /// Runs the request through the layers for the endpoint's middleware,
+    /// the hooks and the transport.
     pub(crate) async fn execute(
         &self,
-        mut request: http::Request<Body>,
+        endpoint: ClientEndpoint,
+        request: http::Request<Body>,
     ) -> Result<http::Response<Body>, error::RequestError> {
-        if let Some(map) = &self.map_request {
-            request = map(request);
+        // Each layer runs once, at the outermost middleware it covers.
+        let mut layers: Vec<&dyn ErasedClientLayer> = Vec::new();
+        let mut used = vec![false; self.layers.len()];
+        for middleware in &endpoint.middleware {
+            for (entry, used) in self.layers.iter().zip(&mut used) {
+                if !*used && middleware.covered_by(entry.target) {
+                    *used = true;
+                    layers.push(&*entry.layer);
+                }
+            }
         }
-        let mut response = self
-            .transport
-            .send(request)
-            .await
-            .map_err(error::RequestError::Transport)?;
-        if let Some(map) = &self.map_response {
-            response = map(response);
-        }
-        Ok(response)
+        let chain = Chain {
+            endpoint: Arc::new(endpoint),
+            layers,
+            transport: &self.transport,
+            map_request: &self.map_request,
+            map_response: &self.map_response,
+        };
+        chain.run(0, request).await
     }
 }
 
@@ -716,10 +909,10 @@ impl<T, A> fmt::Debug for Client<T, A> {
         f.debug_struct("Client")
             .field("base_url", &self.base_url)
             .field("routes", &self.routes)
-            .field("map_request", &self.map_request.is_some())
-            .field("map_response", &self.map_response.is_some())
+            .field("map_request", &self.map_request.len())
+            .field("map_response", &self.map_response.len())
             .field("max_response_size", &self.max_response_size)
-            .field("authenticated", &self.auth.len())
+            .field("layers", &self.layers.len())
             .finish_non_exhaustive()
     }
 }

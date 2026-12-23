@@ -221,12 +221,12 @@ fn client(
 ) -> ruse::client::Client<ruse::test::RouterTransport> {
     let client = ruse::test::client(router(trace));
     match user {
-        Some(user) => client.map_request(move |mut request| {
+        Some(user) => client.map_request(move |_cx, mut request| {
             request.headers_mut().insert(
                 "authorization",
                 HeaderValue::from_str(&format!("Bearer {user}")).unwrap(),
             );
-            request
+            std::future::ready(request)
         }),
         None => client,
     }

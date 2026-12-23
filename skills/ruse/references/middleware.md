@@ -214,7 +214,48 @@ let state: &AppState = req.provided.get();
 
 ## Client side
 
+A client must *cover* every client-required middleware in an endpoint's stack
+(API → group → endpoint) before `Endpoint::call` compiles. Client-required
+means: any security middleware, plus any middleware with
+`type Security = ruse::security::ClientRequired;` (request signing,
+idempotency keys). `ClientOptional<(Bearer<T>,)>` makes a security middleware
+optional for clients (anonymous access allowed).
+
 ```rust
+use ruse::client::{ByScheme, ClientCx, ClientLayer, ClientLayerError, ClientNext};
+
 let client = ruse::test::client(router)
-    .authenticate::<SessionAuth>(ruse::security::Redacted::new(token));
+    // a fixed credential, sent the way the scheme says
+    .authenticate::<SessionAuth>(ruse::security::Redacted::new(token))
+    // a credential per request (rotating tokens, proofs bound to method + URI)
+    .authenticate_with::<AdminAuth>(|cx: ClientCx| async move {
+        Ok::<_, MyError>(sign(cx.method(), cx.uri()).await?)
+    })
+    // one provider for EVERY middleware whose Security lists the scheme
+    .authenticate_scheme::<Dpop>(|cx: ClientCx| async move { Ok::<_, MyError>(dpop(&cx)) })
+    // the base: any ClientLayer<M> (or ClientLayer<ByScheme<S>>)
+    .layer::<Signed>(Signer);
+
+struct Signer;
+impl ClientLayer<Signed> for Signer {
+    type Error = std::convert::Infallible;          // surfaces as ClientError::Layer
+    async fn call(&self, cx: &ClientCx, mut request: http::Request<ruse::Body>, next: ClientNext<'_>)
+        -> Result<http::Response<ruse::Body>, ClientLayerError<Self::Error>> {
+        request.headers_mut().insert("x-signature", signature(cx.method(), cx.uri()));
+        Ok(next.run(request).await?)                 // can inspect/retry the response
+    }
+}
 ```
+
+- Layers run only for endpoints behind a middleware they cover, outermost
+  middleware first, each once per call. `map_request`/`map_response` run
+  innermost, next to the transport, on every call; both are async and get
+  `ClientCx` (`|cx, request| async move { request }`).
+- `ClientCx`: `operation_id()`, `id()`, `group()`, `path()` (route
+  pattern), `method()`, `uri()`, `middleware()`, `has_middleware::<M>()`.
+- Cover each required middleware exactly once. Covering it twice (e.g.
+  `authenticate::<M>` plus `authenticate_scheme` for one of its schemes) is a
+  "type annotations needed" error. To pick a scheme at run time, write one
+  `ClientLayer<ByScheme<S>>` that sets whichever credential applies.
+- Provider closures need `|cx: ClientCx|` when they read `cx`; their error
+  type comes back through `ClientError::Layer` / `error.layer_error::<E>()`.

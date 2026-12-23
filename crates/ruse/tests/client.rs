@@ -560,9 +560,9 @@ async fn streamed_bodies_are_returned_as_body() {
 #[tokio::test]
 async fn a_server_400_is_a_decode_failure() {
     let client = ruse::test::client(Router::new().with(JSON.handle(json)));
-    let client = client.map_request(|mut request| {
+    let client = client.map_request(|_cx, mut request| {
         *request.body_mut() = Body::from("{");
-        request
+        std::future::ready(request)
     });
     let error = JSON
         .call(
@@ -707,17 +707,17 @@ async fn request_and_response_transformations_run() {
         },
     ));
     let client = ruse::test::client(router)
-        .map_request(|mut request| {
+        .map_request(|_cx, mut request| {
             request
                 .headers_mut()
                 .insert("x-map", HeaderValue::from_static("yes"));
-            request
+            std::future::ready(request)
         })
-        .map_response(|mut response| {
+        .map_response(|_cx, mut response| {
             response
                 .headers_mut()
                 .insert("x-seen", HeaderValue::from_static("1"));
-            response
+            std::future::ready(response)
         });
     let (responses, parts) = MapApi::get("map", "/map")
         .call_with_raw(&client, ruse::client::Args::default())
@@ -995,9 +995,9 @@ async fn a_response_header_list_is_split_into_elements() {
 async fn a_server_decode_error_wins_over_a_declared_400_error() {
     let client =
         ruse::test::client(Router::new().with(DECLARED_BAD_REQUEST.handle(declared_bad_request)))
-            .map_request(|mut request| {
+            .map_request(|_cx, mut request| {
                 *request.body_mut() = Body::from("{");
-                request
+                std::future::ready(request)
             });
     let error = DECLARED_BAD_REQUEST
         .call(
