@@ -235,7 +235,9 @@ Api<A> ─into_router→ Router ─merge/nest/layer/fallback→ Router ─→ ad
   `json_endpoint` and `scalar::docs` / `swagger::docs`.
 
 Details and middleware/security recipes: `references/middleware.md`.
-Encodings, uploads, streaming, SSE, WebSockets: `references/encodings.md`.
+Encodings, streaming, SSE, WebSockets: `references/encodings.md`.
+File uploads (multipart, limits, allowed types, client sending, presigned
+URLs, raw bodies): `references/uploads.md`.
 Servers, Workers, tracing, static files, OpenAPI and clients:
 `references/integrations.md`.
 

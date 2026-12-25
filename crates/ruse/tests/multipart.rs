@@ -62,7 +62,7 @@ async fn send(router: &Router, uri: &str, body: Vec<u8>) -> (StatusCode, Vec<u8>
     )
 }
 
-#[derive(Deserialize, Type)]
+#[derive(Serialize, Deserialize, Type)]
 struct Upload {
     title: String,
     tags: Vec<String>,
@@ -165,9 +165,36 @@ async fn limited_stream(req: RequestOf<LimitedStreamApi>) -> ReplyOf<LimitedStre
     }))
 }
 
+const UPLOAD: UploadApi = Endpoint::post("upload", "/upload");
+
+/// Only images for the avatar, any file for the attachments, and only text
+/// for the cover.
+const PICKY: UploadApi =
+    Endpoint::post("picky", "/picky").payload(Payload::new().file_content_types(&[
+        ("avatar", &["image/png", "image/jpeg"]),
+        ("cover", &["text/*"]),
+    ]));
+
+const PICKY_STREAM: LimitedStreamApi = Endpoint::post("pickyStream", "/picky-stream")
+    .payload(Payload::new().file_content_types(&[("file", &["image/*"])]));
+
+async fn picky_stream(req: RequestOf<LimitedStreamApi>) -> ReplyOf<LimitedStreamApi> {
+    let mut parts = req.payload;
+    let mut names = Vec::new();
+    loop {
+        match parts.next_part().await {
+            Ok(Some(part)) => names.push(part.file_name().unwrap_or_default().to_owned()),
+            Ok(None) => return Ok(Responses::new(names.join(","))),
+            Err(error) => return Ok(Responses::new(error.to_string())),
+        }
+    }
+}
+
 fn router() -> Router {
     Router::new()
-        .with(UploadApi::post("upload", "/upload").handle(upload))
+        .with(UPLOAD.handle(upload))
+        .with(PICKY.handle(upload))
+        .with(PICKY_STREAM.handle(picky_stream))
         .with(LIMITED.handle(upload))
         .with(StreamApi::post("stream", "/stream").handle(stream))
         .with(LIMITED_STREAM.handle(limited_stream))
@@ -321,4 +348,167 @@ async fn an_absent_list_is_empty() {
     let body = form(&[Part::Text("title", "Hello"), Part::Text("count", "1")]);
     let (status, _) = send(&router(), "/upload", body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+fn upload_value() -> Upload {
+    Upload {
+        title: "Hello".into(),
+        tags: vec!["a".into(), "b".into()],
+        count: 3,
+        avatar: File::new("me.png", "image/png", "face"),
+        attachments: vec![
+            File::new("1.bin", "application/octet-stream", vec![1, 2]),
+            File::new("2.bin", "application/octet-stream", vec![1, 2, 3]),
+        ],
+        cover: None,
+    }
+}
+
+#[tokio::test]
+async fn the_client_sends_a_typed_form() {
+    let client = ruse::test::client(router());
+    let summary = UPLOAD
+        .call(&client, ruse::client::Args::new((), (), (), upload_value()))
+        .await
+        .unwrap()
+        .take::<Summary, _>()
+        .unwrap();
+    assert_eq!(
+        summary,
+        Summary {
+            title: "Hello".into(),
+            tags: vec!["a".into(), "b".into()],
+            count: 3,
+            avatar: (
+                Some("me.png".into()),
+                Some("image/png".into()),
+                "face".into()
+            ),
+            attachments: vec![2, 3],
+            cover: false,
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_client_sends_optional_and_empty_fields() {
+    let client = ruse::test::client(router());
+    let upload = Upload {
+        tags: Vec::new(),
+        attachments: Vec::new(),
+        cover: Some(File::new("cover.txt", "text/plain", "")),
+        ..upload_value()
+    };
+    let summary = UPLOAD
+        .call(&client, ruse::client::Args::new((), (), (), upload))
+        .await
+        .unwrap()
+        .take::<Summary, _>()
+        .unwrap();
+    assert_eq!(summary.tags, Vec::<String>::new());
+    assert_eq!(summary.attachments, Vec::<usize>::new());
+    assert!(summary.cover);
+}
+
+#[tokio::test]
+async fn the_client_escapes_field_and_file_names() {
+    #[derive(Serialize, Deserialize, Type)]
+    struct Named {
+        file: File,
+    }
+    type NamedApi = Endpoint<Input<(), (), (), Multipart<Named>>, (response::Ok<Text>,)>;
+    const NAMED: NamedApi = Endpoint::post("named", "/named");
+
+    let router = Router::new().with(NAMED.handle(|req| async move {
+        Ok(Responses::new(
+            req.payload.file.file_name().unwrap_or_default().to_owned(),
+        ))
+    }));
+    let client = ruse::test::client(router);
+    let file = File::new("a\"\r\nX-Injected: 1.txt", "text/plain", "x");
+    let name = NAMED
+        .call(&client, ruse::client::Args::new((), (), (), Named { file }))
+        .await
+        .unwrap()
+        .take::<String, _>()
+        .unwrap();
+    // The quote and line break are escaped, so they can't end the header.
+    assert!(!name.contains(['"', '\r', '\n']), "{name:?}");
+    assert!(name.ends_with("X-Injected: 1.txt"), "{name:?}");
+}
+
+#[test]
+fn a_file_only_serializes_into_a_form() {
+    let error = serde_json::to_string(&File::new("a", "text/plain", "x")).unwrap_err();
+    assert!(error.to_string().contains("multipart"), "{error}");
+}
+
+#[tokio::test]
+async fn a_disallowed_file_content_type_is_415() {
+    let router = router();
+    let form_with = |avatar_type: &'static str, cover_type: Option<&'static str>| {
+        let mut parts = vec![
+            Part::Text("title", "t"),
+            Part::Text("count", "1"),
+            Part::File("avatar", "a", avatar_type, b"x"),
+            // Unlisted fields take anything.
+            Part::File("attachments", "x", "application/x-anything", b"x"),
+        ];
+        if let Some(cover_type) = cover_type {
+            parts.push(Part::File("cover", "c", cover_type, b"x"));
+        }
+        form(&parts)
+    };
+
+    let (status, body) = send(
+        &router,
+        "/picky",
+        form_with("image/png", Some("text/markdown")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    // Case and parameters don't matter.
+    let (status, _) = send(&router, "/picky", form_with("IMAGE/JPEG; q=1", None)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = send(&router, "/picky", form_with("image/gif", None)).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(body, b"");
+    let (status, _) = send(&router, "/picky", form_with("image/png", Some("image/png"))).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+}
+
+#[tokio::test]
+async fn the_client_gets_415_for_a_disallowed_file() {
+    let client = ruse::test::client(router());
+    let upload = Upload {
+        avatar: File::new("me.gif", "image/gif", "x"),
+        ..upload_value()
+    };
+    let error = PICKY
+        .call(&client, ruse::client::Args::new((), (), (), upload))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ruse::client::ClientError::Unexpected { status, .. }
+                if status == StatusCode::UNSUPPORTED_MEDIA_TYPE
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_streamed_form_reports_a_disallowed_file() {
+    let body = form(&[
+        Part::File("file", "a.png", "image/png", b"x"),
+        Part::File("file", "b.txt", "text/plain", b"x"),
+    ]);
+    let (status, body) = send(&router(), "/picky-stream", body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        String::from_utf8(body).unwrap(),
+        "the file in `file` has the unsupported content type `text/plain`"
+    );
 }

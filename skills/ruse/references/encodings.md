@@ -16,7 +16,7 @@ read and return plain values.
 | `Accepts<T, (codec::Form, codec::Json)>` | `T`, by `Content-Type` (first listed is default) | `T`, by `Accept` |
 | `OneOf<(Json<A>, Text)>` | `one_of::Two::A(a)` / `Two::B(text)` | — |
 | `Representations<(Json<A>, Yaml<B>)>` (2–5 entries, one codec each) | — | `one_of::Two::A(a)` / `Two::B(b)`; the variant picks the codec |
-| `Multipart<T>` | `T`; `File` fields hold uploads, `Vec<File>` for many | — |
+| `Multipart<T>` | `T`; `File` fields hold uploads, `Vec<File>` for many; the client sends it when `T: Serialize` (`File::new(name, type, bytes)`) | — |
 | `MultipartStream<T>` | stream: `while let Ok(Some(mut part)) = parts.next_part().await { part.chunk().await }`; `T` only documents the form | — |
 | `Body` | stream: `body.chunk().await`, `body.collect().await` | `Body::from(..)`, `Body::from_stream(stream).with_length(n)` |
 | `Raw<Json<T>>` | undecoded `Body` (verify signatures first) | — |
@@ -27,6 +27,7 @@ Name the socket type with an alias (`type Chat = WebSocket<ClientMsg,
 ServerMsg>;`) so `Chat::on_upgrade` knows its message types.
 
 Limits: `.payload(Payload::new().max_size(8 << 20).max_file_size(4 << 20).max_parts(8))`.
+Allowed file types: `.file_content_types(&[("avatar", &["image/png", "image/*"])])` (`415`). Uploads in depth: `references/uploads.md`.
 Default max size is `ruse::DEFAULT_MAX_SIZE`. Failures: `400` decode error (or the `on_decode_error` replacement), `413`
 too large, `415` wrong `Content-Type`. An `Accept` that matches no codec gets
 the first listed codec.

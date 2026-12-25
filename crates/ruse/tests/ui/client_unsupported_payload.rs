@@ -1,6 +1,7 @@
-//! The client has no encoder for every payload kind.
+//! The client has no encoder for every payload kind: a `Multipart` form
+//! needs a `Serialize` type, and `MultipartStream` and `OneOf` can't be sent.
 
-use ruse::{Endpoint, Form, Json, Multipart, OneOf, one_of::Two, response, Input};
+use ruse::{Endpoint, Form, Json, Multipart, MultipartStream, OneOf, one_of::Two, response, Input};
 use serde::Deserialize;
 use specta::Type;
 
@@ -29,10 +30,13 @@ fn encode<P: ruse::client::ClientPayload>(value: <P as ruse::PayloadPart>::Value
     let _ = P::encode(value, None);
 }
 
+fn encodable<P: ruse::client::ClientPayload>() {}
+
 fn main() {
     encode::<Multipart<Upload>>(Upload {
         name: String::new(),
     });
+    encodable::<MultipartStream<Upload>>();
     encode::<OneOf<(Json<JsonBody>, Form<FormBody>)>>(Two::A(JsonBody {
         name: String::new(),
     }));

@@ -75,6 +75,14 @@ fn router() -> Router {
                 .handle(|_| async { Ok(Responses::new(())) }),
         )
         .with(
+            UploadApi::post("pickyUpload", "/picky-upload")
+                .payload(Payload::new().file_content_types(&[
+                    ("avatar", &["image/png", "image/jpeg"]),
+                    ("attachments", &["application/pdf", "text/*"]),
+                ]))
+                .handle(|req| async move { Ok(Responses::new(req.payload.title)) }),
+        )
+        .with(
             RawApi::put("raw", "/raw").handle(|req| async move { Ok(Responses::new(req.payload)) }),
         )
         .with(TicksApi::get("ticks", "/ticks").handle(|_| async {
@@ -167,6 +175,29 @@ fn multipart_files_are_binary() {
     assert!(
         spec["paths"]["/stream-upload"]["post"]["requestBody"]["content"]["multipart/form-data"]
             .is_object()
+    );
+}
+
+#[test]
+fn allowed_file_content_types_are_the_form_encoding() {
+    let spec = spec();
+    assert_valid(&spec);
+    let content = &spec["paths"]["/picky-upload"]["post"]["requestBody"]["content"];
+    assert_eq!(
+        content["multipart/form-data"],
+        json!({
+            "schema": {"$ref": "#/components/schemas/Upload"},
+            "encoding": {
+                "avatar": {"contentType": "image/png, image/jpeg"},
+                "attachments": {"contentType": "application/pdf, text/*"},
+            },
+        })
+    );
+    // A form without restrictions has no `encoding`.
+    assert!(
+        spec["paths"]["/upload"]["post"]["requestBody"]["content"]["multipart/form-data"]
+            .get("encoding")
+            .is_none()
     );
 }
 

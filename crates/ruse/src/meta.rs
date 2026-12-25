@@ -453,6 +453,7 @@ pub struct PayloadMeta {
     pub(crate) alternatives: &'static [BodyMeta],
     pub(crate) annotations: Annotations,
     pub(crate) limits: Limits,
+    pub(crate) file_types: crate::payload::FileContentTypes,
 }
 
 impl PayloadMeta {
@@ -479,6 +480,19 @@ impl PayloadMeta {
     /// The payload's size limits, set with [`Payload`](crate::Payload).
     pub const fn limits(self) -> Limits {
         self.limits
+    }
+
+    /// The content types each `multipart` file field accepts, set with
+    /// [`Payload::file_content_types`](crate::Payload::file_content_types).
+    /// Empty when no field is restricted.
+    pub const fn file_content_types(self) -> crate::payload::FileContentTypes {
+        self.file_types
+    }
+
+    /// The allowed file content types, by reference.
+    #[inline(always)]
+    pub(crate) const fn file_types_ref(&self) -> crate::payload::FileContentTypes {
+        self.file_types
     }
 
     /// The payload's size limits, by reference.

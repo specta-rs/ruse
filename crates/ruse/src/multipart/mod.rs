@@ -52,38 +52,179 @@
 //! instead, so files of any size can be streamed to storage. `T` then only
 //! documents the form.
 //!
+//! # Buffered or streamed
+//!
+//! Pick [`Multipart`] when the whole form fits comfortably in memory:
+//! avatars, attachments, imports of a few megabytes. The handler gets a
+//! decoded `T` and every limit is enforced before it runs. Pick
+//! [`MultipartStream`] when a file can be large, and write each
+//! [`Part::chunk`] to storage as it arrives. Its limits are only checked
+//! while the handler reads, so it sees them as errors.
+//!
+//! For files too large to pass through the server at all, see
+//! [Uploading straight to storage](#uploading-straight-to-storage).
+//!
 //! # Status codes
 //!
 //! - `415 Unsupported Media Type` when the request isn't
-//!   `multipart/form-data`.
+//!   `multipart/form-data`, or a file's content type isn't one
+//!   [`Payload::file_content_types`](crate::Payload::file_content_types)
+//!   allows for its field.
 //! - `413 Payload Too Large` when a limit is exceeded. The whole body is
 //!   limited to [`DEFAULT_MAX_SIZE`](crate::DEFAULT_MAX_SIZE) for a buffered
 //!   form, and unlimited for a streamed one, unless the endpoint's
 //!   [`Payload`](crate::Payload) says otherwise. Parts, text fields and files
 //!   can be limited too with [`Payload::max_parts`](crate::Payload::max_parts),
 //!   [`max_field_size`](crate::Payload::max_field_size) and
-//!   [`max_file_size`](crate::Payload::max_file_size). A streamed form
-//!   reports them as [`MultipartError::TooLarge`] while the handler reads it
-//!   instead.
+//!   [`max_file_size`](crate::Payload::max_file_size).
 //! - `400 Bad Request` with a [`DecodeError`](crate::DecodeError) when the
 //!   `boundary` is missing, the form is malformed, or a buffered form doesn't
 //!   decode into `T`: a missing field, a text field where a [`File`] is
 //!   expected or the other way round, or two files for a single `File`.
 //!
-//! The client in [`client`](crate::client) can't send multipart payloads
-//! yet; test them through [`Router::handle`](crate::Router::handle).
+//! A streamed form only has its `Content-Type` and `boundary` checked before
+//! the handler runs. It reports the rest as a [`MultipartError`] from
+//! [`Parts::next_part`] or [`Part::chunk`].
+//!
+//! # Allowed file types
+//!
+//! [`Payload::file_content_types`](crate::Payload::file_content_types) lists
+//! the media types each file field accepts, such as
+//! `&[("avatar", &["image/png", "image/jpeg"])]`. A file with another type is
+//! answered with `415` before the handler runs, and `ruse-openapi` documents
+//! the list as the form's `encoding`. The type is the client's claim, so it
+//! keeps honest clients right but doesn't prove what the bytes are: sniff
+//! the bytes before trusting them, for example before serving an upload
+//! back to a browser.
+//!
+//! # Untrusted file names
+//!
+//! [`File::file_name`] and [`Part::file_name`] are whatever the client
+//! sent. They can contain `..`, `/`, `\`, control characters or a name
+//! that already exists. Never join one onto a path: store the file under a
+//! name you generate, such as a UUID or a content hash, and keep the client's
+//! name as data if you need to show it.
+//!
+//! # Sending a form from the client
+//!
+//! When `T` is also `Serialize`, [`Endpoint::call`](crate::Endpoint::call)
+//! sends a `Multipart<T>` payload, through [`test::client`](crate::test::client)
+//! or `ruse-client`. Each field of `T` becomes one part per value: a
+//! [`File`] becomes a file part, built with [`File::new`]; a scalar becomes
+//! a text part; a `Vec` repeats the field; and a `None` sends nothing.
+//! Nested structs and maps can't be sent as fields. The boundary is
+//! generated per request and never appears in the form's contents.
+//!
+//! ```
+//! use ruse::{Endpoint, File, Input, Multipart, Responses, Router, client::Args, response};
+//!
+//! #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+//! struct Upload {
+//!     title: String,
+//!     attachments: Vec<File>,
+//! }
+//!
+//! const UPLOAD: Endpoint<Input<(), (), (), Multipart<Upload>>, response::Created<String>> =
+//!     Endpoint::post("upload", "/uploads");
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() {
+//! let router = Router::new().with(UPLOAD.handle(|req| async move {
+//!     let names: Vec<_> = req.payload.attachments.iter().filter_map(File::file_name).collect();
+//!     Ok(Responses::new(format!("{}: {}", req.payload.title, names.join(", "))))
+//! }));
+//! let client = ruse::test::client(router);
+//!
+//! let upload = Upload {
+//!     title: "Holiday".to_owned(),
+//!     attachments: vec![
+//!         File::new("beach.jpg", "image/jpeg", &b"..."[..]),
+//!         File::new("notes.txt", "text/plain", "sunny"),
+//!     ],
+//! };
+//! let message = UPLOAD.call(&client, Args::new((), (), (), upload)).await.unwrap();
+//! assert_eq!(message.take::<String, _>().unwrap(), "Holiday: beach.jpg, notes.txt");
+//! # }
+//! ```
+//!
+//! The client can't send a [`MultipartStream`] payload: using one with
+//! `Endpoint::call` fails to compile. Declare the form's type with
+//! `Serialize` and send it through a `Multipart` endpoint of the same
+//! shape, or build the request yourself and send it through the client's
+//! [`Transport`](crate::client::Transport).
+//!
+//! # Uploading straight to storage
+//!
+//! A large file shouldn't pass through the API server at all. With S3 or a
+//! compatible store, the server hands out presigned URLs and the client
+//! uploads to the store directly:
+//!
+//! 1. The client calls a JSON endpoint describing each file, such as its
+//!    size and SHA-256. The server checks the caller may upload, skips files
+//!    it already has, and answers with a presigned `PUT` URL per file, plus
+//!    any headers the client must send with it. For files above the store's
+//!    single-request limit, it starts a multipart upload instead and answers
+//!    with the part size and an opaque upload id; a second endpoint presigns
+//!    each part's URL on request.
+//! 2. The client `PUT`s the bytes to those URLs, outside the API.
+//! 3. The client calls a "complete" endpoint with the upload id and the
+//!    parts' `ETag`s, which finishes the multipart upload and records the
+//!    file. An "abort" endpoint cleans up an upload the client gives up on.
+//!
+//! Sign the upload id (or keep it server-side) so a client can't complete
+//! an upload it didn't start, and bind the presigned URL to the expected size
+//! and checksum so the store rejects other bytes. Ruse only types the JSON
+//! endpoints; the uploads themselves never reach it.
+//!
+//! When the store can't presign, such as a local disk in development, point
+//! the client at a raw upload endpoint instead (see below), so the client
+//! code has one path with two possible URLs.
+//!
+//! # Raw uploads without a form
+//!
+//! A client that controls the request, such as a CLI or another service, can
+//! send a file as the whole body instead of a form. Declare [`Body`] as the
+//! payload: the handler reads it as a stream, with no limit unless
+//! [`Payload::max_size`](crate::Payload::max_size) sets one, and
+//! [`Payload::content_type`](crate::Payload::content_type) restricts the
+//! content type it accepts. Put the file's metadata in the path, query or
+//! headers. The typed client sends a `Body` payload as is.
+//!
+//! ```
+//! use ruse::{Body, Endpoint, Input, Payload, Responses, response};
+//!
+//! #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+//! struct BlobPath {
+//!     sha256: String,
+//! }
+//!
+//! const PUT_BLOB: Endpoint<Input<BlobPath, (), (), Body>, response::NoContent> =
+//!     Endpoint::put("putBlob", "/blobs/:sha256").payload(Payload::new().max_size(1 << 30));
+//!
+//! let endpoint = PUT_BLOB.handle(|req| async move {
+//!     let mut body = req.payload;
+//!     while let Some(Ok(chunk)) = body.chunk().await {
+//!         // Hash the chunk and write it to storage, then compare the hash
+//!         // with `req.path.sha256` once the body ends.
+//!         let _ = chunk;
+//!     }
+//!     Ok(Responses::new(()))
+//! });
+//! # let _ = endpoint;
+//! ```
 //!
 //! # Feature flags
 //!
 //! Only available with the `multipart` feature, which is on by default.
 
 mod de;
+mod ser;
 
-use std::{convert::Infallible, fmt, future::Future, marker::PhantomData};
+use std::{borrow::Cow, convert::Infallible, fmt, future::Future, marker::PhantomData};
 
 use bytes::{Bytes, BytesMut};
 use http::HeaderMap;
-use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use specta::{Type, Types, datatype::DataType};
 
 use crate::input::Alternative;
@@ -91,7 +232,7 @@ use crate::{
     body::{Body, BoxError, LengthLimitError},
     input::{DeclaredPayload, DecodeCx, PayloadError, PayloadPart, payload_meta},
     meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, Schema},
-    payload::{Limits, PayloadOptions},
+    payload::{FileContentTypes, Limits, PayloadOptions},
 };
 
 /// The media type of a multipart form.
@@ -289,13 +430,38 @@ impl<T> DeclaredPayload for Multipart<T> {}
 #[diagnostic::do_not_recommend]
 impl<T> DeclaredPayload for MultipartStream<T> {}
 
+impl<T> crate::client::args::sealed::Sealed for Multipart<T> where
+    T: Serialize + DeserializeOwned + Type + Send + 'static
+{
+}
+
+/// Sends the form as `multipart/form-data`: each field of `T` becomes one
+/// part per value, a [`File`] a file part. See [`Multipart`].
+impl<T> crate::client::ClientPayload for Multipart<T>
+where
+    T: Serialize + DeserializeOwned + Type + Send + 'static,
+{
+    fn encode(
+        value: T,
+        content_type: Option<&'static str>,
+    ) -> Result<(Body, Option<Cow<'static, str>>), String> {
+        let (bytes, boundary) = ser::to_form(&value)?;
+        let media = content_type.unwrap_or("multipart/form-data");
+        Ok((
+            Body::from(bytes),
+            Some(Cow::Owned(format!("{media}; boundary={boundary}"))),
+        ))
+    }
+}
+
 /// An uploaded file, held in memory.
 ///
 /// Declare it as a field of a [`Multipart`] payload's type; `Option<File>`
 /// and `Vec<File>` work too. It is documented as a binary string. A `File`
-/// can only be decoded from a multipart payload, so it doesn't belong in a
-/// JSON body, a query or a [`MultipartStream`] (where it only documents the
-/// form).
+/// can only be decoded from, and serialized into, a multipart payload, so it
+/// doesn't belong in a JSON body, a query or a [`MultipartStream`] (where it
+/// only documents the form). Build one with [`File::new`] to send it from a
+/// client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_field_names)]
 pub struct File {
@@ -305,6 +471,31 @@ pub struct File {
 }
 
 impl File {
+    /// A file to send in a [`Multipart`] payload from a client.
+    ///
+    /// `file_name` and `content_type` become the part's `filename` and
+    /// `Content-Type`, such as `"avatar.png"` and `"image/png"`. The server
+    /// reads them back with [`file_name`](Self::file_name) and
+    /// [`content_type`](Self::content_type).
+    ///
+    /// ```
+    /// let file = ruse::File::new("notes.txt", "text/plain", "hello");
+    /// assert_eq!(file.file_name(), Some("notes.txt"));
+    /// assert_eq!(file.content_type(), Some("text/plain"));
+    /// assert_eq!(file.len(), 5);
+    /// ```
+    pub fn new(
+        file_name: impl Into<String>,
+        content_type: impl Into<String>,
+        bytes: impl Into<Bytes>,
+    ) -> Self {
+        Self {
+            file_name: Some(file_name.into()),
+            content_type: Some(content_type.into()),
+            bytes: bytes.into(),
+        }
+    }
+
     /// The file name the client sent.
     ///
     /// It comes straight from the request: never use it as a path without
@@ -351,6 +542,21 @@ impl<'de> Deserialize<'de> for File {
     }
 }
 
+/// Hands the file to a [`Multipart`] payload's encoder.
+///
+/// A `File` is a part of a form, so serializing it with anything else, such
+/// as `serde_json`, is an error.
+impl Serialize for File {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !ser::stash(self) {
+            return Err(serde::ser::Error::custom(
+                "a `File` can only be serialized into a multipart payload",
+            ));
+        }
+        serializer.serialize_newtype_struct(FILE_TOKEN, &())
+    }
+}
+
 /// The schema `ruse-openapi` documents as a binary file.
 #[derive(serde::Serialize, Type)]
 #[serde(rename = "File")]
@@ -370,6 +576,7 @@ impl Type for File {
 pub struct Parts {
     inner: multer::Multipart<'static>,
     limits: Limits,
+    file_types: FileContentTypes,
     count: usize,
 }
 
@@ -385,6 +592,7 @@ impl Parts {
         Ok(Self {
             inner: multer::Multipart::new(body, boundary),
             limits: cx.limits,
+            file_types: cx.file_types,
             count: 0,
         })
     }
@@ -395,7 +603,10 @@ impl Parts {
     ///
     /// [`MultipartError::TooLarge`] when the form has more parts than
     /// [`Payload::max_parts`](crate::Payload::max_parts) allows or exceeds
-    /// its size limit, and [`MultipartError::Invalid`] when it is malformed
+    /// its size limit, [`MultipartError::UnsupportedMediaType`] when a file
+    /// has a content type
+    /// [`Payload::file_content_types`](crate::Payload::file_content_types)
+    /// doesn't allow, and [`MultipartError::Invalid`] when it is malformed
     /// or the body fails.
     pub async fn next_part(&mut self) -> Result<Option<Part>, MultipartError> {
         let Some(field) = self
@@ -410,6 +621,9 @@ impl Parts {
         if self.limits.max_parts().is_some_and(|max| self.count > max) {
             return Err(MultipartError::TooLarge);
         }
+        if field.file_name().is_some() {
+            check_content_type(self.file_types, &field)?;
+        }
         let limit = if field.file_name().is_some() {
             self.limits.max_file_size()
         } else {
@@ -421,6 +635,57 @@ impl Parts {
             read: 0,
         }))
     }
+}
+
+/// Rejects a file whose content type its field doesn't allow.
+fn check_content_type(
+    file_types: FileContentTypes,
+    field: &multer::Field<'static>,
+) -> Result<(), MultipartError> {
+    let Some(name) = field.name() else {
+        return Ok(());
+    };
+    let Some((_, allowed)) = file_types.iter().rev().find(|(field, _)| *field == name) else {
+        return Ok(());
+    };
+    #[allow(clippy::redundant_closure_for_method_calls)] // `mime` isn't a direct dependency.
+    let content_type = field.content_type().map(|mime| mime.essence_str());
+    if content_type_allowed(allowed, content_type) {
+        Ok(())
+    } else {
+        Err(MultipartError::UnsupportedMediaType {
+            field: name.to_owned(),
+            content_type: content_type.map(str::to_owned),
+        })
+    }
+}
+
+/// Whether `content_type` matches one of `allowed`.
+///
+/// An allowed entry is a media type (`image/png`), a family (`image/*`) or
+/// `*/*`. Only `*/*` accepts a part without a content type.
+fn content_type_allowed(allowed: &[&str], content_type: Option<&str>) -> bool {
+    fn essence(value: &str) -> &str {
+        value.split(';').next().unwrap_or_default().trim()
+    }
+    let content_type = content_type.map(essence);
+    allowed
+        .iter()
+        .map(|allowed| essence(allowed))
+        .any(|allowed| {
+            if allowed == "*/*" {
+                return true;
+            }
+            let Some(content_type) = content_type else {
+                return false;
+            };
+            match allowed.strip_suffix("/*") {
+                Some(family) => content_type
+                    .split_once('/')
+                    .is_some_and(|(kind, _)| kind.eq_ignore_ascii_case(family)),
+                None => content_type.eq_ignore_ascii_case(allowed),
+            }
+        })
 }
 
 impl fmt::Debug for Parts {
@@ -545,12 +810,23 @@ impl fmt::Debug for Part {
 ///
 /// A streamed form's [`Parts`] and [`Part`] return it. For a buffered
 /// [`Multipart`] payload the server answers it for you: `413` for
-/// [`TooLarge`](Self::TooLarge) and `400` for [`Invalid`](Self::Invalid).
+/// [`TooLarge`](Self::TooLarge), `415` for
+/// [`UnsupportedMediaType`](Self::UnsupportedMediaType) and `400` for
+/// [`Invalid`](Self::Invalid).
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum MultipartError {
     /// The form, a part or the number of parts exceeded its limit.
     TooLarge,
+    /// A file's content type isn't one
+    /// [`Payload::file_content_types`](crate::Payload::file_content_types)
+    /// allows for its field.
+    UnsupportedMediaType {
+        /// The field the file was sent in.
+        field: String,
+        /// The content type the client sent, if any.
+        content_type: Option<String>,
+    },
     /// The form is malformed or its body failed.
     Invalid(BoxError),
 }
@@ -573,6 +849,7 @@ impl From<MultipartError> for PayloadError {
     fn from(error: MultipartError) -> Self {
         match error {
             MultipartError::TooLarge => Self::TooLarge,
+            MultipartError::UnsupportedMediaType { .. } => Self::UnsupportedMediaType,
             MultipartError::Invalid(error) => Self::Decode(error.to_string()),
         }
     }
@@ -582,6 +859,17 @@ impl fmt::Display for MultipartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooLarge => f.write_str("the multipart form is larger than its limit"),
+            Self::UnsupportedMediaType {
+                field,
+                content_type: Some(content_type),
+            } => write!(
+                f,
+                "the file in `{field}` has the unsupported content type `{content_type}`"
+            ),
+            Self::UnsupportedMediaType {
+                field,
+                content_type: None,
+            } => write!(f, "the file in `{field}` has no content type"),
             Self::Invalid(error) => write!(f, "invalid multipart form: {error}"),
         }
     }
@@ -590,7 +878,7 @@ impl fmt::Display for MultipartError {
 impl std::error::Error for MultipartError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::TooLarge => None,
+            Self::TooLarge | Self::UnsupportedMediaType { .. } => None,
             Self::Invalid(error) => Some(&**error),
         }
     }
