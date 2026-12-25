@@ -313,7 +313,7 @@ impl<T, A> Client<T, A> {
     ///
     /// ```
     /// use ruse::{
-    ///     Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses, Router, client::Args, errors, response, security::{Bearer, CredentialOf, Name, Redacted, SecurityLayer}, Input,
+    ///     Endpoint, Errors, Group, GroupDef, Middleware, Responses, Router, client::Args, errors, response, security::{AuthCx, AuthResult, Bearer, CredentialOf, Name, Redacted, SecurityLayer}, Input,
     /// };
     ///
     /// /// Names the scheme in `OpenAPI`.
@@ -337,11 +337,10 @@ impl<T, A> Client<T, A> {
     /// #     async fn authenticate(
     /// #         &self,
     /// #         token: CredentialOf<TokenAuth>,
-    /// #         request: LayerRequest,
-    /// #         next: Next<TokenAuth>,
-    /// #     ) -> Result<http::Response<Body>, Errors<response::Of<errors::Unauthorized>>> {
+    /// #         _cx: &mut AuthCx<'_, TokenAuth>,
+    /// #     ) -> AuthResult<TokenAuth> {
     /// #         if token.expose() == "secret" {
-    /// #             Ok(next.run(request, ()).await)
+    /// #             Ok(())
     /// #         } else {
     /// #             Err(Errors::new(errors::Unauthorized))
     /// #         }
@@ -388,7 +387,7 @@ impl<T, A> Client<T, A> {
     ///
     /// ```compile_fail,E0277
     /// # use ruse::{
-    /// #     Body, Endpoint, Errors, Group, GroupDef, LayerRequest, Middleware, Next, Responses, Router, client::Args, errors, response, security::{Bearer, CredentialOf, Name, SecurityLayer}, Input,
+    /// #     Endpoint, Group, GroupDef, Middleware, Responses, Router, client::Args, errors, response, security::{AuthCx, AuthResult, Bearer, CredentialOf, Name, SecurityLayer}, Input,
     /// # };
     /// # struct Token;
     /// # impl Name for Token { const NAME: &'static str = "token"; }
@@ -405,10 +404,9 @@ impl<T, A> Client<T, A> {
     /// #     async fn authenticate(
     /// #         &self,
     /// #         _token: CredentialOf<TokenAuth>,
-    /// #         request: LayerRequest,
-    /// #         next: Next<TokenAuth>,
-    /// #     ) -> Result<http::Response<Body>, Errors<response::Of<errors::Unauthorized>>> {
-    /// #         Ok(next.run(request, ()).await)
+    /// #         _cx: &mut AuthCx<'_, TokenAuth>,
+    /// #     ) -> AuthResult<TokenAuth> {
+    /// #         Ok(())
     /// #     }
     /// # }
     /// # struct Private;

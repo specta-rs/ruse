@@ -66,16 +66,97 @@ impl ruse::Layer for RequestIdsLayer {
 }
 ```
 
-Read a required value inside a layer with `next.get::<T>()`. Security
-middleware implements `ruse::security::SecurityLayer::authenticate(&self,
-credential: CredentialOf<Mw>, request, next)` instead; the credential is
-already decoded (`Redacted<String>` for bearer/API key, `Credentials` for
-basic). A missing credential arrives empty — reject it.
+Read a required value inside a layer with `next.get::<T>()`.
+
+## Security middleware
+
+A security middleware implements `ruse::security::SecurityLayer` instead of
+`Layer`. It checks one credential and returns the `Provides` tuple; it never
+sees `Next`:
+
+```rust
+use ruse::{Errors, errors, security::{AuthCx, AuthResult, CredentialOf, SecurityLayer}};
+
+impl SecurityLayer for SessionAuthLayer {
+    type Middleware = SessionAuth;
+
+    async fn authenticate(
+        &self,
+        token: CredentialOf<SessionAuth>,       // Redacted<String> for bearer/API key, Credentials for basic
+        cx: &mut AuthCx<'_, SessionAuth>,       // method/uri/headers/path_param/cookie, get::<Required>(), on_response
+    ) -> AuthResult<SessionAuth> {              // Result<Provides, Errors<Errors>>
+        let user = self.sessions.get(token.expose()).ok_or_else(|| Errors::new(errors::Unauthorized))?;
+        Ok((Session { user },))
+    }
+}
+```
+
+With several schemes (`type Security = (ApiKey<Cookie>, Bearer<Token>)`) the
+credential is a `one_of::Two`/`Three`/`Four`, and ruse tries **every
+credential the request carries, in declaration order**:
+
+- the first `Ok` wins; the rest of the stack runs once with its values;
+- if all fail, the **last** failure is the response;
+- with none present, `authenticate` runs once with the first scheme's empty
+  credential (empty token / empty `Credentials`) — reject it.
+
+So an expired cookie plus a valid bearer token gets in (Effect's security
+loop). `OpenAPI` is unchanged: schemes in one middleware are alternatives,
+separate middleware are all required.
 
 Schemes: `Bearer<N>`, `Basic<N>`, `ApiKey<N>` (with `ApiKeyName`: header,
 query or cookie), `OAuth2<N>` (`OAuth2Name` with `OAuthFlows`),
 `OpenIdConnect<N>`. `N: security::Name` gives the OpenAPI scheme name and
 description.
+
+### Custom schemes
+
+Implement `security::Scheme` for anything else (DPoP, signed requests) rather
+than faking an `ApiKey`:
+
+```rust
+use ruse::security::{self, Redacted, Scheme, SchemeKind, SchemeMeta};
+
+struct Dpop;
+impl Scheme for Dpop {
+    const META: SchemeMeta = SchemeMeta {
+        name: "dpop",
+        description: None,
+        kind: SchemeKind::Http { scheme: "DPoP" },     // {"type":"http","scheme":"DPoP"}
+    };
+    type Credential = DpopToken;                       // your type, Send + Sync
+
+    fn decode(request: &ruse::LayerRequest) -> DpopToken { /* never fails; empty when missing */ }
+    fn present(credential: &DpopToken) -> bool { !credential.token.expose().is_empty() }
+    fn apply(credential: &DpopToken, request: &mut http::Request<ruse::Body>) {
+        security::set_authorization(request, "DPoP", credential.token.expose());
+        // + the `DPoP` proof header
+    }
+}
+```
+
+`security::authorization(headers, "dpop")` reads `Authorization: DPoP <x>`
+(case-insensitive). Full example: the `Scheme` docs.
+
+## Response hooks
+
+`LayerRequest::on_response(|parts| ..)` (and `AuthCx::on_response`) changes
+the final response of the endpoint's middleware stack: the handler's
+response, a handler or middleware error, or the layer's own error. Hooks run
+in registration order, after every layer has returned, on any response
+produced after they were registered (including ones that never reached the
+handler). A `SecurityLayer` attempt that fails loses its hooks when the next
+credential is tried; the returned failure keeps them, so a `401` can carry
+`WWW-Authenticate`:
+
+```rust
+cx.on_response(|parts| {
+    parts.headers.insert(http::header::WWW_AUTHENTICATE, http::HeaderValue::from_static("Bearer"));
+});
+```
+
+Server layers (`ServerLayer`) wrap outside and see the hooked response.
+Handlers can't register hooks; return headers in a typed response instead.
 
 ## Supply
 

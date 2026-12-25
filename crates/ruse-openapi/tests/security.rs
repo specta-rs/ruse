@@ -1,12 +1,16 @@
 //! Security schemes and middleware errors in the document.
 
-use http::Response as HttpResponse;
+// The pass-through layers have nothing to await.
+#![allow(clippy::unused_async_trait_impl)]
+
 use ruse::{
-    Body, Endpoint, Errors, Group, GroupDef, Input, LayerRequest, Middleware, Next, Responses,
-    Router, With,
+    Body, Endpoint, Group, GroupDef, Input, LayerRequest, Middleware, Responses, Router, With,
     errors::{Forbidden, Unauthorized},
     response,
-    security::{ApiKey, ApiKeyIn, ApiKeyName, Basic, Bearer, CredentialOf, Name, SecurityLayer},
+    security::{
+        ApiKey, ApiKeyIn, ApiKeyName, AuthCx, AuthResult, Basic, Bearer, CredentialOf, Name,
+        Redacted, Scheme, SchemeKind, SchemeMeta, SecurityLayer,
+    },
 };
 use ruse_openapi::{Info, generate};
 use serde_json::{Value, json};
@@ -60,7 +64,7 @@ impl Middleware for Clash {
 }
 
 macro_rules! pass_through {
-    ($layer:ident, $middleware:ident, $errors:ty) => {
+    ($layer:ident, $middleware:ident) => {
         struct $layer;
         impl SecurityLayer for $layer {
             type Middleware = $middleware;
@@ -68,18 +72,17 @@ macro_rules! pass_through {
             async fn authenticate(
                 &self,
                 _credential: CredentialOf<$middleware>,
-                request: LayerRequest,
-                next: Next<$middleware>,
-            ) -> Result<HttpResponse<Body>, Errors<$errors>> {
-                Ok(next.run(request, ()).await)
+                _cx: &mut AuthCx<'_, $middleware>,
+            ) -> AuthResult<$middleware> {
+                Ok(())
             }
         }
     };
 }
 
-pass_through!(UserLayer, UserAuth, response::Of<Unauthorized>);
-pass_through!(AdminLayer, AdminAuth, response::Of<Forbidden>);
-pass_through!(ClashLayer, Clash, ());
+pass_through!(UserLayer, UserAuth);
+pass_through!(AdminLayer, AdminAuth);
+pass_through!(ClashLayer, Clash);
 
 struct Users;
 impl GroupDef for Users {
@@ -221,8 +224,8 @@ impl Middleware for KeyAuth {
     type Security = (ApiKey<Key>, ApiKey<QueryKey>, ApiKey<CookieKey>);
 }
 
-pass_through!(HttpLayer, HttpAuth, ());
-pass_through!(KeyLayer, KeyAuth, ());
+pass_through!(HttpLayer, HttpAuth);
+pass_through!(KeyLayer, KeyAuth);
 
 /// `docs/typescript.md` documents how generators read `type`, `scheme`, `in`
 /// and `name`; keep those fields stable for every built-in scheme.
@@ -323,10 +326,9 @@ impl SecurityLayer for ScopedLayer {
     async fn authenticate(
         &self,
         _credential: CredentialOf<ReadScope>,
-        request: LayerRequest,
-        next: Next<ReadScope>,
-    ) -> Result<HttpResponse<Body>, Errors<()>> {
-        Ok(next.run(request, ()).await)
+        _cx: &mut AuthCx<'_, ReadScope>,
+    ) -> AuthResult<ReadScope> {
+        Ok(())
     }
 }
 
@@ -336,10 +338,9 @@ impl SecurityLayer for OidcLayer {
     async fn authenticate(
         &self,
         _credential: CredentialOf<OidcAuth>,
-        request: LayerRequest,
-        next: Next<OidcAuth>,
-    ) -> Result<HttpResponse<Body>, Errors<()>> {
-        Ok(next.run(request, ()).await)
+        _cx: &mut AuthCx<'_, OidcAuth>,
+    ) -> AuthResult<OidcAuth> {
+        Ok(())
     }
 }
 
@@ -401,4 +402,66 @@ fn oauth2_and_openid_schemes_and_scopes_are_documented() {
         .map(|e| e.to_string())
         .collect();
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+// Custom schemes -----------------------------------------------------------
+
+/// A DPoP-style scheme: `Authorization: DPoP <token>`.
+struct Dpop;
+impl Scheme for Dpop {
+    const META: SchemeMeta = SchemeMeta {
+        name: "dpop",
+        description: Some("A DPoP-bound token"),
+        kind: SchemeKind::Http { scheme: "DPoP" },
+    };
+    type Credential = Redacted<String>;
+
+    fn decode(request: &LayerRequest) -> Self::Credential {
+        let token = ruse::security::authorization(request.headers(), "dpop");
+        Redacted::new(token.unwrap_or_default().to_owned())
+    }
+
+    fn present(credential: &Self::Credential) -> bool {
+        !credential.expose().is_empty()
+    }
+
+    fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
+        ruse::security::set_authorization(request, "DPoP", credential.expose());
+    }
+}
+
+/// A `DPoP` token or a session token.
+struct DeviceAuth;
+impl Middleware for DeviceAuth {
+    type Provides = ();
+    type Requires = ();
+    type Errors = response::Of<Unauthorized>;
+    type Security = (Dpop, Bearer<Session>);
+}
+
+pass_through!(DeviceLayer, DeviceAuth);
+
+#[test]
+fn custom_http_schemes_are_documented_and_stay_alternatives() {
+    let router = Router::new().with(
+        Endpoint::<Input, response::Ok<String>, (), With<(), (DeviceAuth, AdminAuth)>>::get(
+            "device", "/device",
+        )
+        .handle_with((DeviceLayer, AdminLayer), |_| async {
+            Ok(Responses::new(String::new()))
+        }),
+    );
+    let spec = spec(&router);
+    assert_eq!(
+        spec["components"]["securitySchemes"]["dpop"],
+        json!({"type": "http", "scheme": "DPoP", "description": "A DPoP-bound token"})
+    );
+    // Schemes in one middleware are alternatives; middleware are all required.
+    assert_eq!(
+        spec["paths"]["/device"]["get"]["security"],
+        json!([{"dpop": [], "admin": []}, {"session": [], "admin": []}])
+    );
+    let schema: Value = serde_json::from_str(include_str!("schemas/openapi-3.1.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&spec));
 }

@@ -253,7 +253,7 @@ mod runtime;
 pub use runtime::{
     Context, Layer, LayerRequest, Layers, Next, ProvideValues, Supplied, TakeValues,
 };
-pub(crate) use runtime::{Level, Rest, Slot, supply};
+pub(crate) use runtime::{Level, RequestChain, Rest, Slot, supply};
 
 use std::marker::PhantomData;
 
@@ -401,8 +401,9 @@ pub trait Middleware: 'static {
     /// The security schemes this middleware reads, any one of which is
     /// enough: `()` for an ordinary middleware, or a tuple such as
     /// `(security::Bearer<SessionToken>,)`. A security middleware's layer
-    /// implements [`SecurityLayer`](crate::security::SecurityLayer) and
-    /// receives the decoded credential. See [`security`](crate::security).
+    /// implements [`SecurityLayer`](crate::security::SecurityLayer): it's
+    /// called with each decoded credential the request carries until one
+    /// succeeds. See [`security`](crate::security).
     type Security: SchemeList;
 
     /// Annotations on the error declarations, like
@@ -437,8 +438,7 @@ pub trait Middleware: 'static {
     ///
     /// ```
     /// use ruse::{Endpoint, Middleware, Router, With, response, security::{Bearer, Name}, Input};
-    /// # use ruse::{Body, Errors, LayerRequest, Next, Responses, security::{CredentialOf, SecurityLayer}};
-    /// # use http::Response as HttpResponse;
+    /// # use ruse::{Responses, security::{AuthCx, AuthResult, CredentialOf, SecurityLayer}};
     ///
     /// struct Token;
     /// impl Name for Token {
@@ -459,10 +459,9 @@ pub trait Middleware: 'static {
     /// #     async fn authenticate(
     /// #         &self,
     /// #         _token: CredentialOf<CanApprove>,
-    /// #         request: LayerRequest,
-    /// #         next: Next<CanApprove>,
-    /// #     ) -> Result<HttpResponse<Body>, Errors<()>> {
-    /// #         Ok(next.run(request, ()).await)
+    /// #         _cx: &mut AuthCx<'_, CanApprove>,
+    /// #     ) -> AuthResult<CanApprove> {
+    /// #         Ok(())
     /// #     }
     /// # }
     ///

@@ -23,7 +23,9 @@ use crate::{
     layer::ServerLayer,
     meta::{BodyKind, PayloadMeta, ResponseMeta},
     method::Method,
-    middleware::{Context, Level, Provided, Rest, Slot, Supplied, TakeValues, list::Nil, supply},
+    middleware::{
+        Context, Level, Provided, RequestChain, Rest, Slot, Supplied, TakeValues, list::Nil, supply,
+    },
     prefix,
     response::{EncodeCx, EncodeError, Encoding, ResponseInput},
     spawner::Spawner,
@@ -754,12 +756,12 @@ impl ErasedEndpoint {
             .middleware
             .iter()
             .map(|slot| slot.layer.clone())
-            .collect::<Option<Arc<[_]>>>()
+            .collect::<Option<Vec<_>>>()
         else {
             return ResponseFuture::ready(status_response(StatusCode::INTERNAL_SERVER_ERROR));
         };
         Rest {
-            layers,
+            chain: RequestChain::new(layers),
             index: 0,
             handler: Arc::clone(&self.handler),
             decode_errors,

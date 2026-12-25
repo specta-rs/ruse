@@ -244,9 +244,8 @@
 //! make [`generate`] fail with [`Error::ConflictingSecurityScheme`].
 //!
 //! ```
-//! use http::Response as HttpResponse;
 //! use ruse::{
-//!     Body, Endpoint, Errors, Group, GroupDef, Handled, LayerRequest, Middleware, Next, Responses, Router, errors, response, security::{Bearer, CredentialOf, Name, SecurityLayer}, Input,
+//!     Endpoint, Group, GroupDef, Handled, Middleware, Responses, Router, errors, response, security::{AuthCx, AuthResult, Bearer, CredentialOf, Name, SecurityLayer}, Input,
 //! };
 //! use ruse_openapi::Info;
 //!
@@ -270,10 +269,9 @@
 //! #     async fn authenticate(
 //! #         &self,
 //! #         _token: CredentialOf<SessionAuth>,
-//! #         request: LayerRequest,
-//! #         next: Next<SessionAuth>,
-//! #     ) -> Result<HttpResponse<Body>, Errors<response::Of<errors::Unauthorized>>> {
-//! #         Ok(next.run(request, ()).await)
+//! #         _cx: &mut AuthCx<'_, SessionAuth>,
+//! #     ) -> AuthResult<SessionAuth> {
+//! #         Ok(())
 //! #     }
 //! # }
 //! struct Account;
