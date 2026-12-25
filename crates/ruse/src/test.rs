@@ -104,10 +104,14 @@
 //! The builder covers the common request parts: [`query`](TestRequest::query)
 //! from a `Serialize` value, [`cookie`](TestRequest::cookie),
 //! [`bearer`](TestRequest::bearer), a body in any codec with
-//! [`encoded`](TestRequest::encoded), and a security middleware's credential
-//! with [`authenticate`](TestRequest::authenticate). The response checks
+//! [`encoded`](TestRequest::encoded), a `multipart/form-data` body with
+//! `multipart` (with the `multipart` feature), a request extension such as
+//! a [`Spawner`](crate::Spawner) with [`extension`](TestRequest::extension),
+//! and a security middleware's credential with
+//! [`authenticate`](TestRequest::authenticate). The response checks
 //! [`assert_status`](TestResponse::assert_status),
 //! [`assert_header`](TestResponse::assert_header),
+//! [`assert_header_all`](TestResponse::assert_header_all),
 //! [`assert_no_header`](TestResponse::assert_no_header),
 //! [`assert_json`](TestResponse::assert_json) and
 //! [`assert_error`](TestResponse::assert_error), and every failure names the

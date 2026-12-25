@@ -69,6 +69,7 @@ pub struct TestRequest<'a, S = Router> {
     path: String,
     headers: HeaderMap,
     body: Body,
+    extensions: http::Extensions,
     validate: bool,
 }
 
@@ -85,6 +86,7 @@ impl<'a, S: TestService> TestRequest<'a, S> {
             path: path.into(),
             headers: HeaderMap::new(),
             body: Body::empty(),
+            extensions: http::Extensions::new(),
             validate: true,
         }
     }
@@ -243,6 +245,7 @@ impl<'a, S: TestService> TestRequest<'a, S> {
             path: parts.uri.to_string(),
             headers: parts.headers,
             body,
+            extensions: parts.extensions,
             validate: true,
         }
     }
@@ -471,6 +474,69 @@ impl<'a, S: TestService> TestRequest<'a, S> {
         self
     }
 
+    /// Sends `value` as a `multipart/form-data` body and sets the content
+    /// type with its boundary.
+    ///
+    /// The form is encoded the way the typed client sends a
+    /// [`Multipart`](crate::Multipart) payload: each field becomes one part
+    /// per value, a [`File`](crate::File) becomes a file part, and a `Vec`
+    /// repeats the field. A struct with a `String` where the server expects a
+    /// `File`, or the other way round, sends the wrong kind of part on
+    /// purpose:
+    ///
+    /// ```
+    /// # use ruse::{File, Router, test::TestRequest};
+    /// #[derive(serde::Serialize)]
+    /// struct Upload {
+    ///     title: String,
+    ///     avatar: File,
+    /// }
+    ///
+    /// # let router = Router::new();
+    /// TestRequest::post(&router, "/upload").multipart(&Upload {
+    ///     title: "Hello".to_owned(),
+    ///     avatar: File::new("me.png", "image/png", &b"..."[..]),
+    /// });
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when `value` doesn't serialize to a struct or map of scalars,
+    /// files and lists of them.
+    #[cfg(feature = "multipart")]
+    #[track_caller]
+    pub fn multipart(mut self, value: &impl Serialize) -> Self {
+        let (bytes, boundary) = crate::multipart::ser::to_form(value)
+            .unwrap_or_else(|error| panic!("failed to encode the multipart body: {error}"));
+        let content_type =
+            HeaderValue::from_str(&format!("multipart/form-data; boundary={boundary}"))
+                .unwrap_or_else(|error| panic!("invalid multipart boundary: {error}"));
+        self.body = Body::from(bytes);
+        self.headers.insert(CONTENT_TYPE, content_type);
+        self
+    }
+
+    /// Inserts a request extension, replacing any earlier value of the same
+    /// type.
+    ///
+    /// The router reads some of its runtime from extensions the adapter
+    /// inserts, such as a [`Spawner`](crate::Spawner) for uninterruptible
+    /// endpoints or a [`Timer`](crate::Timer) for timeouts. A test inserts
+    /// them here:
+    ///
+    /// ```
+    /// # use ruse::{Router, Spawner, test::TestRequest};
+    /// # let router = Router::new();
+    /// let spawner = Spawner::new(|future| {
+    ///     tokio::spawn(future);
+    /// });
+    /// TestRequest::get(&router, "/slow").extension(spawner);
+    /// ```
+    pub fn extension<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.extensions.insert(value);
+        self
+    }
+
     /// Sends a raw body without setting a content type.
     pub fn body(mut self, body: impl Into<Body>) -> Self {
         self.body = body.into();
@@ -514,6 +580,7 @@ impl<'a, S: TestService> TestRequest<'a, S> {
             path,
             headers,
             body,
+            extensions,
             validate,
         } = self;
         if validate && let Err(error) = service.validate() {
@@ -525,6 +592,7 @@ impl<'a, S: TestService> TestRequest<'a, S> {
             .body(body)
             .unwrap_or_else(|error| panic!("{method} {path} isn't a valid test request: {error}"));
         *request.headers_mut() = headers;
+        *request.extensions_mut() = extensions;
 
         let response = service.call(request).await;
         let (parts, body) = response.into_parts();
@@ -539,6 +607,7 @@ impl<S> fmt::Debug for TestRequest<'_, S> {
             .field("path", &self.path)
             .field("headers", &self.headers)
             .field("body", &self.body)
+            .field("extensions", &self.extensions)
             .field("validate", &self.validate)
             .finish_non_exhaustive()
     }
@@ -613,6 +682,24 @@ impl TestResponse {
                 self.method, self.path, self.status
             ),
         }
+        self
+    }
+
+    /// Fails the test unless the header `name` has exactly `values`, in
+    /// order.
+    ///
+    /// Use it for a header sent more than once, such as `Vary` or
+    /// `Set-Cookie`, where [`assert_header`](Self::assert_header) only sees
+    /// the first value. An empty `values` asserts the header is absent.
+    #[allow(clippy::return_self_not_must_use)]
+    #[track_caller]
+    pub fn assert_header_all(self, name: &str, values: &[&str]) -> Self {
+        let actual = self.header_all(name);
+        assert_eq!(
+            actual, values,
+            "{} {} returned different values for the header `{name}`",
+            self.method, self.path
+        );
         self
     }
 
@@ -766,6 +853,16 @@ impl TestResponse {
     /// isn't printable ASCII.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    /// Every value of the header `name`, in order, skipping values that
+    /// aren't printable ASCII.
+    pub fn header_all(&self, name: &str) -> Vec<&str> {
+        self.headers
+            .get_all(name)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect()
     }
 
     /// Every `Set-Cookie` header as a cookie name and value, without

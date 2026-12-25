@@ -218,7 +218,7 @@
 //! Only available with the `multipart` feature, which is on by default.
 
 mod de;
-mod ser;
+pub(crate) mod ser;
 
 use std::{borrow::Cow, convert::Infallible, fmt, future::Future, marker::PhantomData};
 
