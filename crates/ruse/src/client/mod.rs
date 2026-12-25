@@ -109,10 +109,10 @@ mod call;
 pub use call::CallFuture;
 #[doc(hidden)]
 pub mod decode;
-mod error;
+pub(crate) mod error;
 mod layer;
 mod routes;
-mod url;
+pub(crate) mod url;
 
 pub use args::{Accept, AcceptDeclared, AcceptHeader, Args, ClientInput, ClientPayload};
 pub use error::ClientError;
