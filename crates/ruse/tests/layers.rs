@@ -3,8 +3,9 @@
 use std::sync::{Arc, Mutex};
 
 use ruse::{
-    Body, Endpoint, ErasedEndpoint, Input, Request, Responses, Router, ServerFuture, ServerLayer,
-    ServerRequest,
+    Endpoint, ErasedEndpoint, Input, Request, Responses, Router, ServerFuture, ServerLayer,
+    ServerRequest, StatusCode,
+    test::{TestRequest, TestResponse},
 };
 
 #[derive(Clone)]
@@ -49,15 +50,8 @@ fn endpoint(id: &'static str, path: &'static str) -> ErasedEndpoint {
     Endpoint::<Input>::get(id, path).handle(ping)
 }
 
-async fn call(router: &Router, path: &str) -> http::Response<Body> {
-    router
-        .handle(
-            http::Request::builder()
-                .uri(path)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
+async fn call(router: &Router, path: &str) -> TestResponse {
+    TestRequest::get(router, path).send().await
 }
 
 #[tokio::test]
@@ -91,8 +85,12 @@ async fn wraps_unmatched_requests_with_no_endpoint() {
         .with(endpoint("ping", "/ping"))
         .layer(Record::new("outer", &log));
 
-    assert_eq!(call(&router, "/missing").await.status(), 404);
-    assert_eq!(call(&router, "/ping").await.status(), 204);
+    call(&router, "/missing")
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    call(&router, "/ping")
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
     assert_eq!(log.lock().unwrap().as_slice(), ["outer:none", "outer:ping"]);
 }
 
@@ -171,11 +169,11 @@ async fn layers_see_only_their_requests_headers() {
         &[("p", "1"), ("p", "2"), ("q", "3")],
     ];
     for headers in requests {
-        let mut builder = http::Request::builder().uri("/ping");
+        let mut request = TestRequest::get(&router, "/ping");
         for (name, value) in headers {
-            builder = builder.header(*name, *value);
+            request = request.header(name, value);
         }
-        router.handle(builder.body(Body::empty()).unwrap()).await;
+        request.send().await;
     }
     let expected: SeenHeaders = requests
         .iter()

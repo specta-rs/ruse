@@ -1,7 +1,7 @@
 //! Responses with several representations, each with its own type, picked by
 //! `Accept`.
 
-use http::{HeaderMap, Request as HttpRequest, StatusCode};
+use http::{HeaderMap, StatusCode};
 use ruse::{
     Accepts, Body, Endpoint, Errors, HttpStatus, Input, Json, Negotiated, ReplyOf, Representations,
     RequestOf, Responses, Router, Text,
@@ -9,6 +9,7 @@ use ruse::{
     codec,
     one_of::{Three, Two},
     response,
+    test::{TestRequest, TestResponse},
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -67,65 +68,54 @@ fn router() -> Router {
     router
 }
 
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: String,
-}
-
-async fn get(router: &Router, accept: Option<&str>) -> Reply {
-    let mut builder = HttpRequest::get("/report");
+async fn get(router: &Router, accept: Option<&str>) -> TestResponse {
+    let mut request = TestRequest::get(router, "/report");
     if let Some(accept) = accept {
-        builder = builder.header("accept", accept);
+        request = request.header("accept", accept);
     }
-    let response = router.handle(builder.body(Body::empty()).unwrap()).await;
-    let (parts, body) = response.into_parts();
-    Reply {
-        status: parts.status,
-        headers: parts.headers,
-        body: String::from_utf8(body.collect().await.unwrap().to_vec()).unwrap(),
-    }
+    request.send().await
 }
 
 #[tokio::test]
 async fn the_accept_header_picks_the_representation() {
     let router = router();
-    let json = get(&router, Some("application/json")).await;
-    assert_eq!(json.status, StatusCode::OK);
-    assert_eq!(json.headers["content-type"], "application/json");
-    assert_eq!(json.headers["vary"], "accept");
-    assert_eq!(json.body, r#"{"title":"Weekly","rows":[1,2,3]}"#);
+    let json = get(&router, Some("application/json"))
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "application/json")
+        .assert_header("vary", "accept");
+    assert_eq!(json.text(), r#"{"title":"Weekly","rows":[1,2,3]}"#);
 
-    let form = get(&router, Some("application/x-www-form-urlencoded")).await;
-    assert_eq!(
-        form.headers["content-type"],
-        "application/x-www-form-urlencoded"
-    );
-    assert_eq!(form.body, "total=6");
+    let form = get(&router, Some("application/x-www-form-urlencoded"))
+        .await
+        .assert_header("content-type", "application/x-www-form-urlencoded");
+    assert_eq!(form.text(), "total=6");
 
-    let text = get(&router, Some("text/plain")).await;
-    assert_eq!(text.headers["content-type"], "text/plain; charset=utf-8");
-    assert_eq!(text.body, "Weekly: [1, 2, 3]");
+    let text = get(&router, Some("text/plain"))
+        .await
+        .assert_header("content-type", "text/plain; charset=utf-8");
+    assert_eq!(text.text(), "Weekly: [1, 2, 3]");
 }
 
 #[tokio::test]
 async fn q_values_and_ties_follow_the_accepts_rules() {
     let router = router();
     // The highest q wins.
-    let reply = get(&router, Some("application/json;q=0.4, text/plain;q=0.9")).await;
-    assert_eq!(reply.headers["content-type"], "text/plain; charset=utf-8");
+    get(&router, Some("application/json;q=0.4, text/plain;q=0.9"))
+        .await
+        .assert_header("content-type", "text/plain; charset=utf-8");
     // A tie goes to the earlier entry, whatever the header's order.
-    let reply = get(&router, Some("text/plain, application/json")).await;
-    assert_eq!(reply.headers["content-type"], "application/json");
+    get(&router, Some("text/plain, application/json"))
+        .await
+        .assert_header("content-type", "application/json");
     // Wildcards match by type.
-    let reply = get(&router, Some("text/*")).await;
-    assert_eq!(reply.headers["content-type"], "text/plain; charset=utf-8");
+    get(&router, Some("text/*"))
+        .await
+        .assert_header("content-type", "text/plain; charset=utf-8");
     // `q=0` rules an entry out.
-    let reply = get(&router, Some("*/*, application/json;q=0")).await;
-    assert_eq!(
-        reply.headers["content-type"],
-        "application/x-www-form-urlencoded"
-    );
+    get(&router, Some("*/*, application/json;q=0"))
+        .await
+        .assert_header("content-type", "application/x-www-form-urlencoded");
 }
 
 #[tokio::test]
@@ -144,14 +134,13 @@ async fn without_a_usable_accept_the_first_representation_is_sent() {
 #[tokio::test]
 async fn errors_are_not_negotiated() {
     let router = router();
-    let request = HttpRequest::get("/report")
+    TestRequest::get(&router, "/report")
         .header("accept", "text/plain")
         .header("x-missing", "1")
-        .body(Body::empty())
-        .unwrap();
-    let response = router.handle(request).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(response.headers()["content-type"], "application/json");
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND)
+        .assert_header("content-type", "application/json");
 }
 
 #[tokio::test]
@@ -160,15 +149,11 @@ async fn the_server_can_send_a_representation_that_was_not_asked_for() {
     let router = Router::new().with(
         Api::get("text", "/text").handle(|_| async { Ok(Responses::new(Two::B("hi".to_owned()))) }),
     );
-    let request = HttpRequest::get("/text")
+    TestRequest::get(&router, "/text")
         .header("accept", "application/json")
-        .body(Body::empty())
-        .unwrap();
-    let response = router.handle(request).await;
-    assert_eq!(
-        response.headers()["content-type"],
-        "text/plain; charset=utf-8"
-    );
+        .send()
+        .await
+        .assert_header("content-type", "text/plain; charset=utf-8");
 }
 
 #[test]

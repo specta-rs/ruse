@@ -1,10 +1,11 @@
 //! `multipart/form-data` payloads.
 #![cfg(feature = "multipart")]
 
-use http::{Request as HttpRequest, StatusCode};
+use http::StatusCode;
 use ruse::{
-    Body, DecodeError, Endpoint, File, Input, Multipart, MultipartStream, Payload, ReplyOf,
-    RequestOf, Responses, Router, Text, response,
+    DecodeError, Endpoint, File, Input, Multipart, MultipartStream, Payload, ReplyOf, RequestOf,
+    Responses, Router, Text, response,
+    test::{TestRequest, TestResponse},
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -44,22 +45,17 @@ fn form(parts: &[Part<'_>]) -> Vec<u8> {
     body
 }
 
-async fn send(router: &Router, uri: &str, body: Vec<u8>) -> (StatusCode, Vec<u8>) {
-    let request = HttpRequest::builder()
-        .method("POST")
-        .uri(uri)
+/// Posts a form built by [`form`], whose bytes are written by hand so a test
+/// controls exactly what's on the wire.
+async fn send(router: &Router, uri: &str, body: Vec<u8>) -> TestResponse {
+    TestRequest::post(router, uri)
         .header(
             "content-type",
             format!("multipart/form-data; boundary={BOUNDARY}"),
         )
-        .body(Body::from(body))
-        .unwrap();
-    let response = router.handle(request).await;
-    let status = response.status();
-    (
-        status,
-        response.into_body().collect().await.unwrap().to_vec(),
-    )
+        .body(body)
+        .send()
+        .await
 }
 
 #[derive(Serialize, Deserialize, Type)]
@@ -214,9 +210,10 @@ fn valid_form() -> Vec<u8> {
 
 #[tokio::test]
 async fn decodes_a_typed_form_with_files() {
-    let (status, body) = send(&router(), "/upload", valid_form()).await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-    let summary: Summary = serde_json::from_slice(&body).unwrap();
+    let summary: Summary = send(&router(), "/upload", valid_form())
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!(
         summary,
         Summary {
@@ -242,9 +239,10 @@ async fn a_text_field_for_a_file_is_a_decode_error() {
         Part::Text("count", "3"),
         Part::Text("avatar", "not a file"),
     ]);
-    let (status, body) = send(&router(), "/upload", body).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let error: DecodeError = serde_json::from_slice(&body).unwrap();
+    let error: DecodeError = send(&router(), "/upload", body)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST)
+        .json();
     assert!(
         error.message.contains("expected a file"),
         "{}",
@@ -255,9 +253,10 @@ async fn a_text_field_for_a_file_is_a_decode_error() {
 #[tokio::test]
 async fn a_file_for_a_text_field_is_a_decode_error() {
     let body = form(&[Part::File("title", "x", "text/plain", b"x")]);
-    let (status, body) = send(&router(), "/upload", body).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let error: DecodeError = serde_json::from_slice(&body).unwrap();
+    let error: DecodeError = send(&router(), "/upload", body)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST)
+        .json();
     assert!(error.message.contains("found a file"), "{}", error.message);
 }
 
@@ -268,36 +267,28 @@ async fn multipart_limits_are_413() {
         Part::Text("title", "t"),
         Part::File("avatar", "a", "text/plain", b"12345"),
     ]);
-    assert_eq!(
-        send(&router, "/limited", file_too_large).await.0,
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
+    send(&router, "/limited", file_too_large)
+        .await
+        .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
 
     let field_too_large = form(&[Part::Text("title", "123456789")]);
-    assert_eq!(
-        send(&router, "/limited", field_too_large).await.0,
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
+    send(&router, "/limited", field_too_large)
+        .await
+        .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
 
     let too_many_parts = valid_form();
-    assert_eq!(
-        send(&router, "/limited", too_many_parts).await.0,
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
+    send(&router, "/limited", too_many_parts)
+        .await
+        .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]
 async fn a_missing_boundary_is_a_decode_error() {
-    let request = HttpRequest::builder()
-        .method("POST")
-        .uri("/upload")
+    TestRequest::post(&router(), "/upload")
         .header("content-type", "multipart/form-data")
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(
-        router().handle(request).await.status(),
-        StatusCode::BAD_REQUEST
-    );
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -307,9 +298,10 @@ async fn streams_parts_in_order() {
         Part::Text("note", "hi"),
         Part::File("file", "big.bin", "application/octet-stream", &big),
     ]);
-    let (status, body) = send(&router(), "/stream", body).await;
-    assert_eq!(status, StatusCode::OK);
-    let streamed: Streamed = serde_json::from_slice(&body).unwrap();
+    let streamed: Streamed = send(&router(), "/stream", body)
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!(
         streamed.parts,
         [("note".into(), 2), ("file".into(), 256 * 1024)]
@@ -325,9 +317,10 @@ async fn a_streamed_form_over_its_max_size_is_too_large() {
         "application/octet-stream",
         &big,
     )]);
-    let (status, body) = send(&router(), "/limited-stream", body).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, b"too large");
+    let response = send(&router(), "/limited-stream", body)
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.body, &b"too large"[..]);
 }
 
 #[tokio::test]
@@ -337,17 +330,19 @@ async fn an_absent_list_is_empty() {
         Part::Text("count", "1"),
         Part::File("avatar", "me.txt", "text/plain", b"face"),
     ]);
-    let (status, body) = send(&router(), "/upload", body).await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-    let summary: Summary = serde_json::from_slice(&body).unwrap();
+    let summary: Summary = send(&router(), "/upload", body)
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!(summary.tags, Vec::<String>::new());
     assert_eq!(summary.attachments, Vec::<usize>::new());
     assert!(!summary.cover);
 
     // A missing scalar or file is still a decode error.
     let body = form(&[Part::Text("title", "Hello"), Part::Text("count", "1")]);
-    let (status, _) = send(&router(), "/upload", body).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    send(&router(), "/upload", body)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
 }
 
 fn upload_value() -> Upload {
@@ -460,22 +455,25 @@ async fn a_disallowed_file_content_type_is_415() {
         form(&parts)
     };
 
-    let (status, body) = send(
+    send(
         &router,
         "/picky",
         form_with("image/png", Some("text/markdown")),
     )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    .await
+    .assert_status(StatusCode::OK);
     // Case and parameters don't matter.
-    let (status, _) = send(&router, "/picky", form_with("IMAGE/JPEG; q=1", None)).await;
-    assert_eq!(status, StatusCode::OK);
+    send(&router, "/picky", form_with("IMAGE/JPEG; q=1", None))
+        .await
+        .assert_status(StatusCode::OK);
 
-    let (status, body) = send(&router, "/picky", form_with("image/gif", None)).await;
-    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    assert_eq!(body, b"");
-    let (status, _) = send(&router, "/picky", form_with("image/png", Some("image/png"))).await;
-    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let response = send(&router, "/picky", form_with("image/gif", None))
+        .await
+        .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert!(response.body.is_empty());
+    send(&router, "/picky", form_with("image/png", Some("image/png")))
+        .await
+        .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
 
 #[tokio::test]
@@ -505,10 +503,11 @@ async fn a_streamed_form_reports_a_disallowed_file() {
         Part::File("file", "a.png", "image/png", b"x"),
         Part::File("file", "b.txt", "text/plain", b"x"),
     ]);
-    let (status, body) = send(&router(), "/picky-stream", body).await;
-    assert_eq!(status, StatusCode::OK);
+    let response = send(&router(), "/picky-stream", body)
+        .await
+        .assert_status(StatusCode::OK);
     assert_eq!(
-        String::from_utf8(body).unwrap(),
+        response.text(),
         "the file in `file` has the unsupported content type `text/plain`"
     );
 }

@@ -8,7 +8,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use http::{Request as HttpRequest, Response as HttpResponse, StatusCode};
+use http::{Response as HttpResponse, StatusCode};
 use ruse::{
     Body, Endpoint, Errors, Group, GroupDef, Input, Layer, LayerRequest, Middleware, Next,
     Responses, Router,
@@ -19,6 +19,7 @@ use ruse::{
         self, ApiKey, ApiKeyIn, ApiKeyName, AuthCx, AuthResult, Basic, Bearer, CredentialOf,
         Credentials, Name, Redacted, Scheme, SchemeKind, SchemeMeta, SecurityLayer,
     },
+    test::{TestRequest, TestResponse},
 };
 
 // Schemes --------------------------------------------------------------------
@@ -187,17 +188,16 @@ fn router() -> Router {
 }
 
 async fn send(uri: &str, headers: &[(&str, &str)]) -> (StatusCode, String) {
-    let mut builder = HttpRequest::builder().method("GET").uri(uri);
+    let router = router();
+    let mut request = TestRequest::get(&router, uri);
     for (name, value) in headers {
-        builder = builder.header(*name, *value);
+        request = request.header(name, value);
     }
-    let response = router().handle(builder.body(Body::empty()).unwrap()).await;
-    let status = response.status();
-    let body = response.into_body().collect().await.unwrap();
-    let text = String::from_utf8(body.to_vec()).unwrap();
+    let response = request.send().await;
+    let text = response.text();
     // The handler's `String` is JSON; the 401 is a tagged object.
     let text = serde_json::from_str::<String>(&text).unwrap_or(text);
-    (status, text)
+    (response.status, text)
 }
 
 // Tests ----------------------------------------------------------------------
@@ -532,38 +532,24 @@ fn fallthrough_router() -> Counted {
     }
 }
 
-async fn send_to(
-    router: &Router,
-    headers: &[(&str, &str)],
-) -> (StatusCode, http::HeaderMap, String) {
-    let mut builder = HttpRequest::builder().method("GET").uri("/fallthrough");
+async fn send_to(router: &Router, headers: &[(&str, &str)]) -> TestResponse {
+    let mut request = TestRequest::get(router, "/fallthrough");
     for (name, value) in headers {
-        builder = builder.header(*name, *value);
+        request = request.header(name, value);
     }
-    let response = router.handle(builder.body(Body::empty()).unwrap()).await;
-    let (parts, body) = response.into_parts();
-    let body = String::from_utf8(body.collect().await.unwrap().to_vec()).unwrap();
-    (parts.status, parts.headers, body)
-}
-
-fn attempts(headers: &http::HeaderMap) -> Vec<&str> {
-    headers
-        .get_all("x-attempt")
-        .iter()
-        .map(|value| value.to_str().unwrap())
-        .collect()
+    request.send().await
 }
 
 #[tokio::test]
 async fn a_failing_credential_falls_through_to_the_next() {
     let app = fallthrough_router();
-    let (status, headers, body) = send_to(
+    let response = send_to(
         &app.router,
         &[("cookie", "sid=expired"), ("authorization", "Bearer good")],
     )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, r#""bearer""#);
+    .await
+    .assert_status(StatusCode::OK);
+    assert_eq!(response.text(), r#""bearer""#);
     assert_eq!(app.attempts.load(Ordering::SeqCst), 2);
     assert_eq!(
         app.handled.load(Ordering::SeqCst),
@@ -571,59 +557,65 @@ async fn a_failing_credential_falls_through_to_the_next() {
         "the handler runs once"
     );
     // The cookie attempt's hooks are dropped with its failure.
-    assert_eq!(attempts(&headers), ["bearer"]);
-    assert!(!headers.contains_key(http::header::WWW_AUTHENTICATE));
+    response
+        .assert_header_all("x-attempt", &["bearer"])
+        .assert_no_header("www-authenticate");
 }
 
 #[tokio::test]
 async fn the_first_success_wins_and_later_credentials_are_not_tried() {
     let app = fallthrough_router();
-    let (status, headers, body) = send_to(
+    let response = send_to(
         &app.router,
         &[("cookie", "sid=good"), ("authorization", "Bearer good")],
     )
-    .await;
-    assert_eq!((status, body.as_str()), (StatusCode::OK, r#""cookie""#));
+    .await
+    .assert_status(StatusCode::OK);
+    assert_eq!(response.text(), r#""cookie""#);
     assert_eq!(app.attempts.load(Ordering::SeqCst), 1);
     assert_eq!(app.handled.load(Ordering::SeqCst), 1);
-    assert_eq!(attempts(&headers), ["cookie"]);
+    response.assert_header_all("x-attempt", &["cookie"]);
 }
 
 #[tokio::test]
 async fn when_every_credential_fails_the_last_failure_is_returned() {
     let app = fallthrough_router();
-    let (status, headers, body) = send_to(
+    let response = send_to(
         &app.router,
         &[
             ("cookie", "sid=expired"),
             ("authorization", "Bearer forged"),
         ],
     )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body, r#"{"scheme":"bearer"}"#);
+    .await
+    .assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(response.text(), r#"{"scheme":"bearer"}"#);
     assert_eq!(app.attempts.load(Ordering::SeqCst), 2);
     assert_eq!(app.handled.load(Ordering::SeqCst), 0);
     // The returned failure keeps its hooks, on the error response.
-    assert_eq!(attempts(&headers), ["bearer"]);
-    assert_eq!(headers[http::header::WWW_AUTHENTICATE], "Bearer");
+    response
+        .assert_header_all("x-attempt", &["bearer"])
+        .assert_header("www-authenticate", "Bearer");
 }
 
 #[tokio::test]
 async fn without_credentials_the_first_scheme_is_tried_empty() {
     let app = fallthrough_router();
-    let (status, headers, body) = send_to(&app.router, &[]).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body, r#"{"scheme":"cookie (missing)"}"#);
+    let response = send_to(&app.router, &[])
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(response.text(), r#"{"scheme":"cookie (missing)"}"#);
     assert_eq!(app.attempts.load(Ordering::SeqCst), 1);
-    assert_eq!(attempts(&headers), ["cookie"]);
+    response.assert_header_all("x-attempt", &["cookie"]);
 }
 
 #[tokio::test]
 async fn absent_schemes_are_skipped() {
     let app = fallthrough_router();
-    let (status, _, body) = send_to(&app.router, &[("authorization", "Bearer good")]).await;
-    assert_eq!((status, body.as_str()), (StatusCode::OK, r#""bearer""#));
+    let response = send_to(&app.router, &[("authorization", "Bearer good")])
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.text(), r#""bearer""#);
     assert_eq!(
         app.attempts.load(Ordering::SeqCst),
         1,
@@ -732,37 +724,29 @@ fn stamped_router() -> Router {
     )
 }
 
-async fn stamped(headers: &[(&str, &str)]) -> (StatusCode, Vec<String>) {
-    let mut builder = HttpRequest::builder().method("GET").uri("/stamped");
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let response = stamped_router()
-        .handle(builder.body(Body::empty()).unwrap())
-        .await;
-    let hooks = response
-        .headers()
-        .get_all("x-hooks")
-        .iter()
-        .map(|value| value.to_str().unwrap().to_owned())
-        .collect();
-    (response.status(), hooks)
-}
-
 #[tokio::test]
 async fn response_hooks_run_in_order_on_every_response_after_registration() {
-    let order = vec!["first".to_owned(), "second".to_owned()];
-    assert_eq!(stamped(&[]).await, (StatusCode::OK, order.clone()));
+    let router = stamped_router();
+    let order = ["first", "second"];
+    TestRequest::get(&router, "/stamped")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header_all("x-hooks", &order);
     // An inner middleware's error, which never reached the handler.
-    assert_eq!(
-        stamped(&[("x-deny", "1")]).await,
-        (StatusCode::FORBIDDEN, order.clone())
-    );
+    TestRequest::get(&router, "/stamped")
+        .header("x-deny", "1")
+        .send()
+        .await
+        .assert_status(StatusCode::FORBIDDEN)
+        .assert_header_all("x-hooks", &order);
     // The handler's declared error.
-    assert_eq!(
-        stamped(&[("x-missing", "1")]).await,
-        (StatusCode::NOT_FOUND, order)
-    );
+    TestRequest::get(&router, "/stamped")
+        .header("x-missing", "1")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND)
+        .assert_header_all("x-hooks", &order);
 }
 
 // A custom scheme ----------------------------------------------------------

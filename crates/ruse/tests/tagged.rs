@@ -6,6 +6,7 @@ use ruse::{
     client::{Args, ClientError},
     response,
     status::Code,
+    test::TestRequest,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -349,9 +350,7 @@ async fn tagged_redirects_can_share_a_response_set() {
         )))
     }));
     router.validate().unwrap();
-    let response = ruse::test::TestRequest::get(&router, "/redirect")
-        .send()
-        .await;
+    let response = TestRequest::get(&router, "/redirect").send().await;
     assert_eq!(response.status, 303);
     assert_eq!(response.header("location"), Some("/next"));
 }
@@ -361,17 +360,12 @@ async fn tagged_errors_work_with_on_decode_error() {
     let router = Router::new().with(decode_route());
     router.validate().unwrap();
 
-    let response = router
-        .handle(
-            http::Request::get("/tagged-decode/nope")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    assert_eq!(response.status(), 422);
-    assert_eq!(response.headers()["content-type"], "application/json");
-    let body = response.into_body().collect().await.unwrap();
-    let decoded: ValidationError = serde_json::from_slice(&body).unwrap();
+    let decoded = TestRequest::get(&router, "/tagged-decode/nope")
+        .send()
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY)
+        .assert_header("content-type", "application/json")
+        .assert_error::<ValidationError>();
     assert_ne!(decoded.message, "");
 }
 

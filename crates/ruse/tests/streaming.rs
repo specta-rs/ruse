@@ -12,23 +12,16 @@ use std::{
 use futures_core::Stream;
 use futures_sink::Sink;
 use futures_util::stream;
-use http::{Request as HttpRequest, StatusCode};
+use http::StatusCode;
 use ruse::{
     Body, Endpoint, Event, Input, Payload, ReplyOf, RequestOf, Responses, Router, Sse,
     ValidationErrorKind, WebSocket, response,
     sse::FAILURE_EVENT,
+    test::TestRequest,
     ws::{Message, OnUpgrade, SocketError},
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
-
-fn request(method: &str, uri: &str, headers: &[(&str, &str)], body: Body) -> HttpRequest<Body> {
-    let mut builder = HttpRequest::builder().method(method).uri(uri);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    builder.body(body).unwrap()
-}
 
 #[derive(Serialize, Deserialize, Type)]
 struct Count {
@@ -109,77 +102,57 @@ fn router() -> Router {
 
 #[tokio::test]
 async fn a_streamed_payload_arrives_chunk_by_chunk() {
-    let response = router()
-        .handle(request(
-            "POST",
-            "/upload",
-            &[],
-            chunked(&["ab", "cde", "f"]),
-        ))
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response.into_body().collect().await.unwrap();
-    let count: Count = serde_json::from_slice(&body).unwrap();
+    let count: Count = TestRequest::post(&router(), "/upload")
+        .body(chunked(&["ab", "cde", "f"]))
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!((count.bytes, count.chunks), (6, 3));
 }
 
 #[tokio::test]
 async fn a_streamed_payload_stops_at_its_limit() {
-    let response = router()
-        .handle(request(
-            "POST",
-            "/limited-upload",
-            &[],
-            chunked(&["ab", "cde", "f"]),
-        ))
-        .await;
-    let body = response.into_body().collect().await.unwrap();
-    let count: Count = serde_json::from_slice(&body).unwrap();
+    let count: Count = TestRequest::post(&router(), "/limited-upload")
+        .body(chunked(&["ab", "cde", "f"]))
+        .send()
+        .await
+        .json();
     assert_eq!(count.bytes, 2, "the chunk that crosses the limit fails");
 }
 
 #[tokio::test]
 async fn a_streamed_response_keeps_its_chunks_and_length() {
-    let response = router()
-        .handle(request("GET", "/download", &[], Body::empty()))
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers()["content-type"],
-        "application/octet-stream"
-    );
-    let mut body = response.into_body();
-    assert_eq!(body.size_hint().exact(), Some(11));
+    let mut response = TestRequest::get(&router(), "/download")
+        .send_streaming()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.headers["content-type"], "application/octet-stream");
+    assert_eq!(response.size_hint().exact(), Some(11));
     let mut chunks = Vec::new();
-    while let Some(chunk) = body.chunk().await {
-        chunks.push(chunk.unwrap());
+    while let Some(chunk) = response.next_chunk().await {
+        chunks.push(chunk);
     }
     assert_eq!(chunks, ["hello", " ", "world"]);
 }
 
 #[tokio::test]
 async fn sse_sends_one_chunk_per_event() {
-    let response = router()
-        .handle(request("GET", "/ticks", &[], Body::empty()))
-        .await;
-    assert_eq!(response.headers()["content-type"], "text/event-stream");
-    assert_eq!(response.headers()["cache-control"], "no-cache");
-    let mut body = response.into_body();
-    let first = body.chunk().await.unwrap().unwrap();
+    let mut response = TestRequest::get(&router(), "/ticks").send_streaming().await;
+    assert_eq!(response.headers["content-type"], "text/event-stream");
+    assert_eq!(response.headers["cache-control"], "no-cache");
+    let first = response.next_chunk().await.unwrap();
     assert_eq!(first, "event: tick\nid: 1\ndata: {\"n\":1}\n\n");
-    let second = body.chunk().await.unwrap().unwrap();
+    let second = response.next_chunk().await.unwrap();
     assert_eq!(second, "event: multiline\nretry: 1500\ndata: {\"n\":2}\n\n");
-    assert!(body.chunk().await.is_none());
+    assert!(response.next_chunk().await.is_none());
 }
 
 #[tokio::test]
 async fn an_sse_failure_is_the_last_event() {
-    let response = router()
-        .handle(request("GET", "/failing", &[], Body::empty()))
-        .await;
-    let body = response.into_body().collect().await.unwrap();
+    let response = TestRequest::get(&router(), "/failing").send().await;
     assert_eq!(
-        std::str::from_utf8(&body).unwrap(),
+        std::str::from_utf8(&response.body).unwrap(),
         format!("data: {{\"n\":1}}\n\nevent: {FAILURE_EVENT}\ndata: {{\"celsius\":90}}\n\n")
     );
 }
@@ -265,17 +238,23 @@ const HANDSHAKE: &[(&str, &str)] = &[
     ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
 ];
 
+/// A `GET` request to `path` carrying the `WebSocket` handshake headers.
+fn handshake<'a>(router: &'a Router, path: &str) -> TestRequest<'a> {
+    HANDSHAKE
+        .iter()
+        .fold(TestRequest::get(router, path), |request, (name, value)| {
+            request.header(name, value)
+        })
+}
+
 #[tokio::test]
 async fn a_websocket_upgrades_and_exchanges_typed_messages() {
     let router = Router::new().with(ChatApi::get("chat", "/rooms/:room").handle(chat));
-    router.validate().unwrap();
 
-    let mut response = router
-        .handle(request("GET", "/rooms/lobby", HANDSHAKE, Body::empty()))
-        .await;
-    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
-    assert_eq!(response.headers()["upgrade"], "websocket");
-    let upgrade = response.extensions_mut().remove::<OnUpgrade>().unwrap();
+    let mut response = handshake(&router, "/rooms/lobby").send().await;
+    assert_eq!(response.status, StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(response.headers["upgrade"], "websocket");
+    let upgrade = response.extensions.remove::<OnUpgrade>().unwrap();
 
     let sent = Arc::new(Mutex::new(Vec::new()));
     let transport = Memory {
@@ -301,11 +280,11 @@ async fn a_websocket_upgrades_and_exchanges_typed_messages() {
 #[tokio::test]
 async fn a_plain_request_to_a_websocket_is_426() {
     let router = Router::new().with(ChatApi::get("chat", "/rooms/:room").handle(chat));
-    let response = router
-        .handle(request("GET", "/rooms/lobby", &[], Body::empty()))
-        .await;
-    assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED);
-    assert_eq!(response.headers()["sec-websocket-version"], "13");
+    TestRequest::get(&router, "/rooms/lobby")
+        .send()
+        .await
+        .assert_status(StatusCode::UPGRADE_REQUIRED)
+        .assert_header("sec-websocket-version", "13");
 }
 
 type StreamedError = Endpoint<Input, (), (response::InternalServerError<Body>,)>;
@@ -348,13 +327,12 @@ async fn a_websocket_picks_the_servers_preferred_protocol() {
             ))
         }),
     );
-    let mut headers = HANDSHAKE.to_vec();
-    headers.push(("sec-websocket-protocol", "chat.v1, chat.v2"));
-    let mut response = router
-        .handle(request("GET", "/p/x", &headers, Body::empty()))
+    let mut response = handshake(&router, "/p/x")
+        .header("sec-websocket-protocol", "chat.v1, chat.v2")
+        .send()
         .await;
-    assert_eq!(response.headers()["sec-websocket-protocol"], "chat.v2");
-    let upgrade = response.extensions_mut().remove::<OnUpgrade>().unwrap();
+    assert_eq!(response.headers["sec-websocket-protocol"], "chat.v2");
+    let upgrade = response.extensions.remove::<OnUpgrade>().unwrap();
     assert_eq!(upgrade.protocol(), Some("chat.v2"));
     upgrade
         .run(Memory {
@@ -363,13 +341,11 @@ async fn a_websocket_picks_the_servers_preferred_protocol() {
         })
         .await;
 
-    let mut response = router
-        .handle(request("GET", "/p/x", HANDSHAKE, Body::empty()))
-        .await;
-    assert!(response.headers().get("sec-websocket-protocol").is_none());
+    let mut response = handshake(&router, "/p/x").send().await;
+    assert!(response.headers.get("sec-websocket-protocol").is_none());
     assert_eq!(
         response
-            .extensions_mut()
+            .extensions
             .remove::<OnUpgrade>()
             .unwrap()
             .protocol(),
@@ -390,18 +366,11 @@ async fn sse_keep_alive_fills_quiet_gaps() {
             Sse::new(ticks).keep_alive(Duration::from_secs(10)),
         ))
     }));
-    let mut request = request("GET", "/quiet", &[], Body::empty());
-    request
-        .extensions_mut()
-        .insert(ruse::Timer::new(tokio::time::sleep));
-    let body = router
-        .handle(request)
-        .await
-        .into_body()
-        .collect()
-        .await
-        .unwrap();
-    assert_eq!(body, ":\n\n:\n\ndata: {\"n\":0}\n\n:\n\n:\n\n");
+    let response = TestRequest::get(&router, "/quiet")
+        .extension(ruse::Timer::new(tokio::time::sleep))
+        .send()
+        .await;
+    assert_eq!(response.body, ":\n\n:\n\ndata: {\"n\":0}\n\n:\n\n:\n\n");
 }
 
 #[tokio::test]
@@ -412,14 +381,8 @@ async fn sse_keep_alive_needs_a_timer() {
             Sse::new(ticks).keep_alive(Duration::from_millis(1)),
         ))
     }));
-    let body = router
-        .handle(request("GET", "/quiet", &[], Body::empty()))
-        .await
-        .into_body()
-        .collect()
-        .await
-        .unwrap();
-    assert_eq!(body, "data: {\"n\":0}\n\n");
+    let response = TestRequest::get(&router, "/quiet").send().await;
+    assert_eq!(response.body, "data: {\"n\":0}\n\n");
 }
 
 #[tokio::test]
@@ -448,11 +411,9 @@ async fn a_websocket_upgrade_passes_through_middleware() {
         }),
     ));
 
-    let mut response = router
-        .handle(request("GET", "/rooms/lobby", HANDSHAKE, Body::empty()))
-        .await;
-    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
-    let upgrade = response.extensions_mut().remove::<OnUpgrade>().unwrap();
+    let mut response = handshake(&router, "/rooms/lobby").send().await;
+    assert_eq!(response.status, StatusCode::SWITCHING_PROTOCOLS);
+    let upgrade = response.extensions.remove::<OnUpgrade>().unwrap();
 
     let sent = Arc::new(Mutex::new(Vec::new()));
     upgrade

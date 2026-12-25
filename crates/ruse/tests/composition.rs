@@ -5,44 +5,10 @@ use ruse::{
     Annotation, Body, DecodeError, Endpoint, ErasedEndpoint, Group, GroupDef, HttpStatus, Input,
     Json, Provide, ReplyOf, Request, RequestOf, Responses, Router, State, ValidationErrorKind,
     With, response,
+    test::{TestRequest, TestResponse},
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
-
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json<T: serde::de::DeserializeOwned>(&self) -> T {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn text(&self) -> &str {
-        std::str::from_utf8(&self.body).unwrap()
-    }
-}
-
-async fn send(
-    router: &Router,
-    method: &str,
-    uri: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> Reply {
-    let mut builder = HttpRequest::builder().method(method).uri(uri);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let request = builder.body(Body::from(body.to_vec())).unwrap();
-    let response = router.handle(request).await;
-    let (parts, body) = response.into_parts();
-    Reply {
-        status: parts.status,
-        body: body.collect().await.unwrap().to_vec(),
-    }
-}
 
 async fn unit(_req: Request<Input>) -> ruse::Result<Responses<()>> {
     Ok(Responses::empty())
@@ -178,11 +144,11 @@ async fn an_endpoint_prefix_changes_the_route() {
             .handle(get_user),
     );
     assert_eq!(
-        send(&router, "GET", "/v1/users/7", &[], b"").await.status,
+        TestRequest::get(&router, "/v1/users/7").send().await.status,
         StatusCode::OK
     );
     assert_eq!(
-        send(&router, "GET", "/users/7", &[], b"").await.status,
+        TestRequest::get(&router, "/users/7").send().await.status,
         StatusCode::NOT_FOUND
     );
 }
@@ -195,7 +161,7 @@ async fn a_root_path_under_a_prefix_is_the_prefix() {
     assert_eq!(endpoint.path(), "/v1");
     let router = Router::new().with(endpoint);
     assert_eq!(
-        send(&router, "GET", "/v1", &[], b"").await.status,
+        TestRequest::get(&router, "/v1").send().await.status,
         StatusCode::NO_CONTENT
     );
 }
@@ -243,7 +209,7 @@ async fn a_group_prefixes_its_endpoints() {
     assert_eq!(router.endpoints()[0].operation_id(), "users.get");
     router.validate().unwrap();
     assert_eq!(
-        send(&router, "GET", "/users/7", &[], b"").await.status,
+        TestRequest::get(&router, "/users/7").send().await.status,
         StatusCode::OK
     );
 }
@@ -254,7 +220,7 @@ async fn a_group_root_path_becomes_the_prefix() {
     let router = Router::new().group(group);
     assert_eq!(router.endpoints()[0].path(), "/users");
     assert_eq!(
-        send(&router, "GET", "/users", &[], b"").await.status,
+        TestRequest::get(&router, "/users").send().await.status,
         StatusCode::NO_CONTENT
     );
 }
@@ -571,15 +537,12 @@ fn outer_payload_at(id: &'static str, path: &'static str) -> ErasedEndpoint {
     OuterApi::<()>::post(id, path).handle(outer_payload)
 }
 
-async fn bad_json(router: &Router, path: &str) -> Reply {
-    send(
-        router,
-        "POST",
-        path,
-        &[("content-type", "application/json")],
-        b"{",
-    )
-    .await
+async fn bad_json(router: &Router, path: &str) -> TestResponse {
+    TestRequest::post(router, path)
+        .header("content-type", "application/json")
+        .body("{")
+        .send()
+        .await
 }
 
 #[tokio::test]
@@ -648,15 +611,15 @@ async fn a_fallback_serves_unmatched_paths() {
         .with(Endpoint::<Input>::get("known", "/known").handle(unit))
         .fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "fallback") });
 
-    let reply = send(&router, "GET", "/missing", &[], b"").await;
+    let reply = TestRequest::get(&router, "/missing").send().await;
     assert_eq!(reply.status, StatusCode::NOT_ACCEPTABLE);
     assert_eq!(reply.text(), "fallback");
 
-    let reply = send(&router, "GET", "/known", &[], b"").await;
+    let reply = TestRequest::get(&router, "/known").send().await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT);
 
     // A known path with the wrong method is still a 405, not a fallback.
-    let reply = send(&router, "POST", "/known", &[], b"").await;
+    let reply = TestRequest::post(&router, "/known").send().await;
     assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
@@ -669,18 +632,19 @@ async fn a_nested_fallback_under_a_parametrised_prefix_is_reached() {
     let router = Router::new().nest("/org/:org", inner);
 
     assert_eq!(
-        send(&router, "GET", "/org/acme/missing", &[], b"")
+        TestRequest::get(&router, "/org/acme/missing")
+            .send()
             .await
             .text(),
         "inner"
     );
     assert_eq!(
-        send(&router, "GET", "/org/acme", &[], b"").await.text(),
+        TestRequest::get(&router, "/org/acme").send().await.text(),
         "inner",
         "the prefix itself is under the fallback"
     );
     assert_eq!(
-        send(&router, "GET", "/org", &[], b"").await.status,
+        TestRequest::get(&router, "/org").send().await.status,
         StatusCode::NOT_FOUND,
         "a shorter path is outside the prefix"
     );
@@ -699,18 +663,20 @@ async fn a_nested_fallback_receives_a_path_relative_to_its_prefix() {
     let router = Router::new().nest("/docs", inner);
 
     assert_eq!(
-        send(&router, "GET", "/docs/assets/app.js?v=1", &[], b"")
+        TestRequest::get(&router, "/docs/assets/app.js?v=1")
+            .send()
             .await
             .text(),
         "/assets/app.js?v=1"
     );
     assert_eq!(
-        send(&router, "GET", "/docs?tab=home", &[], b"")
+        TestRequest::get(&router, "/docs?tab=home")
+            .send()
             .await
             .text(),
         "/?tab=home"
     );
-    assert_eq!(send(&router, "GET", "/docs", &[], b"").await.text(), "/");
+    assert_eq!(TestRequest::get(&router, "/docs").send().await.text(), "/");
 }
 
 #[tokio::test]
@@ -720,7 +686,10 @@ async fn a_nested_fallback_strips_a_prefix_with_empty_segments() {
     });
     let router = Router::new().nest("/a//b", inner);
 
-    assert_eq!(send(&router, "GET", "/a//b/x", &[], b"").await.text(), "/x");
+    assert_eq!(
+        TestRequest::get(&router, "/a//b/x").send().await.text(),
+        "/x"
+    );
 }
 
 #[tokio::test]
@@ -731,15 +700,15 @@ async fn a_nested_fallback_is_scoped_to_its_prefix() {
     let router = Router::new().nest("/v1", inner);
 
     assert_eq!(
-        send(&router, "GET", "/v1/missing", &[], b"").await.text(),
+        TestRequest::get(&router, "/v1/missing").send().await.text(),
         "inner"
     );
     assert_eq!(
-        send(&router, "GET", "/missing", &[], b"").await.status,
+        TestRequest::get(&router, "/missing").send().await.status,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        send(&router, "GET", "/v1/inner", &[], b"").await.status,
+        TestRequest::get(&router, "/v1/inner").send().await.status,
         StatusCode::NO_CONTENT
     );
 }
@@ -752,11 +721,11 @@ async fn the_longest_fallback_prefix_wins() {
         .fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "root") });
 
     assert_eq!(
-        send(&router, "GET", "/v1/missing", &[], b"").await.text(),
+        TestRequest::get(&router, "/v1/missing").send().await.text(),
         "inner"
     );
     assert_eq!(
-        send(&router, "GET", "/missing", &[], b"").await.text(),
+        TestRequest::get(&router, "/missing").send().await.text(),
         "root"
     );
 }
@@ -766,7 +735,7 @@ async fn a_merged_fallback_applies_at_the_root() {
     let inner = Router::new().fallback(|_req| async { text(StatusCode::NOT_ACCEPTABLE, "merged") });
     let router = Router::new().merge(inner);
     assert_eq!(
-        send(&router, "GET", "/missing", &[], b"").await.text(),
+        TestRequest::get(&router, "/missing").send().await.text(),
         "merged"
     );
 }
@@ -839,7 +808,7 @@ async fn a_group_provides_state() {
     let router = Router::new().group(group);
     router.validate().unwrap();
 
-    let greeting: Greeting = send(&router, "GET", "/grouped", &[], b"").await.json();
+    let greeting: Greeting = TestRequest::get(&router, "/grouped").send().await.json();
     assert_eq!(greeting.name, "group");
 }
 
@@ -849,9 +818,9 @@ async fn an_endpoint_provides_its_own_state() {
         .with(own_state("first", "/first", "first"))
         .with(own_state("second", "/second", "second"));
 
-    let first: Greeting = send(&router, "GET", "/first", &[], b"").await.json();
+    let first: Greeting = TestRequest::get(&router, "/first").send().await.json();
     assert_eq!(first.name, "first");
-    let second: Greeting = send(&router, "GET", "/second", &[], b"").await.json();
+    let second: Greeting = TestRequest::get(&router, "/second").send().await.json();
     assert_eq!(second.name, "second");
 }
 
@@ -862,9 +831,9 @@ async fn merged_routers_keep_their_endpoints_state() {
         .with(own_state("outer", "/outer", "outer"))
         .merge(inner);
 
-    let inner: Greeting = send(&router, "GET", "/inner", &[], b"").await.json();
+    let inner: Greeting = TestRequest::get(&router, "/inner").send().await.json();
     assert_eq!(inner.name, "inner");
-    let outer: Greeting = send(&router, "GET", "/outer", &[], b"").await.json();
+    let outer: Greeting = TestRequest::get(&router, "/outer").send().await.json();
     assert_eq!(outer.name, "outer");
 }
 
@@ -884,7 +853,10 @@ async fn a_raw_handler_reads_state_and_the_body() {
         },
     ));
 
-    let reply = send(&router, "POST", "/raw", &[], b"hello").await;
+    let reply = TestRequest::post(&router, "/raw")
+        .body("hello")
+        .send()
+        .await;
     let greeting: Greeting = reply.json();
     assert_eq!(greeting.name, "raw:hello");
 }
@@ -900,7 +872,8 @@ async fn a_nested_handler_decodes_parameters_from_the_full_path() {
     router.validate().unwrap();
 
     assert_eq!(router.endpoints()[0].path(), "/v1/org/:org/items/:id");
-    let echo: Echo = send(&router, "GET", "/v1/org/acme/items/7", &[], b"")
+    let echo: Echo = TestRequest::get(&router, "/v1/org/acme/items/7")
+        .send()
         .await
         .json();
     assert_eq!(echo.org, "acme");

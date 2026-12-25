@@ -9,6 +9,7 @@ use ruse::{
     client::{Args, ClientError},
     errors::{Forbidden, NotFound, Unauthorized},
     response,
+    test::TestRequest,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -451,18 +452,14 @@ async fn handlers_in_a_stateful_group_spell_out_their_reply() {
     let router = Router::new().group(group);
     router.validate().unwrap();
 
-    let response = router
-        .handle(http::Request::get("/find").body(Body::empty()).unwrap())
-        .await;
-    assert_eq!(response.status(), http::StatusCode::NOT_FOUND);
-    let response = router
-        .handle(
-            http::Request::get("/no-errors")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    assert_eq!(response.status(), http::StatusCode::OK);
+    TestRequest::get(&router, "/find")
+        .send()
+        .await
+        .assert_status(http::StatusCode::NOT_FOUND);
+    TestRequest::get(&router, "/no-errors")
+        .send()
+        .await
+        .assert_status(http::StatusCode::OK);
 }
 #[tokio::test]
 async fn streamed_responses_pass_through_middleware() {
@@ -487,19 +484,13 @@ async fn streamed_responses_pass_through_middleware() {
         }),
     ));
 
-    let response = router
-        .handle(
-            http::Request::builder()
-                .uri("/download")
-                .body(Body::empty())
-                .unwrap(),
-        )
+    let mut stream = TestRequest::get(&router, "/download")
+        .send_streaming()
         .await;
-    let mut body = response.into_body();
-    assert_eq!(body.size_hint().exact(), Some(11));
+    assert_eq!(stream.size_hint().exact(), Some(11));
     let mut chunks = Vec::new();
-    while let Some(chunk) = body.chunk().await {
-        chunks.push(chunk.unwrap());
+    while let Some(chunk) = stream.next_chunk().await {
+        chunks.push(chunk);
     }
     assert_eq!(chunks, ["chunk", "-", "chunk"], "chunks arrive one by one");
 }

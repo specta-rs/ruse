@@ -1,12 +1,11 @@
 //! Escape hatches: the raw request parts, undecoded bodies and raw responses.
 
 use http::{
-    HeaderMap, HeaderName, HeaderValue, Method, Request as HttpRequest, Response as HttpResponse,
-    StatusCode, Version, header,
+    HeaderName, HeaderValue, Method, Response as HttpResponse, StatusCode, Version, header,
 };
 use ruse::{
     Body, Cookie, Endpoint, Errors, Input, Json, Raw, ReplyOf, RequestOf, ResponseExt, Responses,
-    Router, SameSite, Text, response,
+    Router, SameSite, Text, response, test::TestRequest,
 };
 use serde::Deserialize;
 use specta::Type;
@@ -22,54 +21,6 @@ struct Payload {
 #[derive(Deserialize, Type)]
 struct Item {
     id: u32,
-}
-
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn text(&self) -> &str {
-        std::str::from_utf8(&self.body).unwrap()
-    }
-
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).map(|value| value.to_str().unwrap())
-    }
-
-    fn cookies(&self) -> Vec<&str> {
-        self.headers
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .map(|value| value.to_str().unwrap())
-            .collect()
-    }
-}
-
-async fn send(
-    router: &Router,
-    method: &str,
-    uri: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> Reply {
-    let mut builder = HttpRequest::builder().method(method).uri(uri);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let request = builder
-        .extension(Marker("from the request"))
-        .body(Body::from(body.to_vec()))
-        .unwrap();
-    let response = router.handle(request).await;
-    let (parts, body) = response.into_parts();
-    Reply {
-        status: parts.status,
-        headers: parts.headers,
-        body: body.collect().await.unwrap().to_vec(),
-    }
 }
 
 // `req.raw()` exposes the parts the typed request doesn't describe, while the
@@ -143,6 +94,8 @@ async fn extra_error(_: RequestOf<ExtraApi>) -> ReplyOf<ExtraApi> {
         .set_cookie(Cookie::new("b", "2").same_site(SameSite::Lax)))
 }
 
+// This router fails `Router::validate` ("duplicate handed-over value type" on
+// `GET /extra/ok`), so requests to it are `unchecked`.
 fn router() -> Router {
     Router::new()
         .with(PartsApi::post("parts", "/items/:id").handle(parts))
@@ -154,57 +107,67 @@ fn router() -> Router {
 
 #[tokio::test]
 async fn request_parts_are_visible_while_the_typed_parts_decode() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/items/7?tag=a",
-        &[("content-type", "application/json"), ("x-custom", "sent")],
-        br#"{"name":"decoded"}"#,
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    TestRequest::post(&router(), "/items/7?tag=a")
+        .unchecked()
+        .header("content-type", "application/json")
+        .header("x-custom", "sent")
+        .extension(Marker("from the request"))
+        .body(r#"{"name":"decoded"}"#)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
 }
 
 #[tokio::test]
 async fn a_raw_payload_gets_the_undecoded_body_without_a_content_type_check() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/raw/7",
-        &[("content-type", "image/png")],
-        b"not json",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let reply = TestRequest::post(&router(), "/raw/7")
+        .unchecked()
+        .header("content-type", "image/png")
+        .body("not json")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     assert_eq!(reply.text(), "not json");
 }
 
 #[tokio::test]
 async fn a_raw_response_is_sent_unchanged_with_extra_headers() {
-    let reply = send(&router(), "GET", "/redirect", &[], b"").await;
-    assert_eq!(reply.status, StatusCode::FOUND);
-    assert_eq!(reply.header("location"), Some("/elsewhere"));
-    assert_eq!(reply.header("x-raw"), Some("raw"));
-    assert_eq!(reply.header("x-extra"), Some("extra"));
+    let reply = TestRequest::get(&router(), "/redirect")
+        .unchecked()
+        .send()
+        .await
+        .assert_status(StatusCode::FOUND)
+        .assert_header("location", "/elsewhere")
+        .assert_header("x-raw", "raw")
+        .assert_header("x-extra", "extra")
+        .assert_header_all(header::SET_COOKIE.as_str(), &["raw=cookie"]);
     assert_eq!(reply.text(), "moved");
-    assert_eq!(reply.cookies(), ["raw=cookie"]);
 }
 
 #[tokio::test]
 async fn extra_headers_and_cookies_apply_to_success_and_error() {
     let router = router();
 
-    let ok = send(&router, "GET", "/extra/ok", &[], b"").await;
-    assert_eq!(ok.status, StatusCode::OK);
-    assert_eq!(ok.header("x-extra"), Some("success"));
+    let ok = TestRequest::get(&router, "/extra/ok")
+        .unchecked()
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("x-extra", "success")
+        .assert_header_all(
+            header::SET_COOKIE.as_str(),
+            &["a=1; Path=/; Secure; HttpOnly"],
+        );
     assert_eq!(ok.text(), "ok");
-    assert_eq!(ok.cookies(), ["a=1; Path=/; Secure; HttpOnly"]);
 
-    let error = send(&router, "GET", "/extra/error", &[], b"").await;
-    assert_eq!(error.status, StatusCode::BAD_REQUEST);
-    assert_eq!(error.header("x-extra"), Some("failure"));
+    let error = TestRequest::get(&router, "/extra/error")
+        .unchecked()
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST)
+        .assert_header("x-extra", "failure")
+        .assert_header_all(header::SET_COOKIE.as_str(), &["b=2; SameSite=Lax"]);
     assert_eq!(error.text(), "bad");
-    assert_eq!(error.cookies(), ["b=2; SameSite=Lax"]);
 }
 
 #[tokio::test]
@@ -222,9 +185,11 @@ async fn a_raw_error_is_sent_unchanged() {
     }
 
     let router = Router::new().with(RawErrorApi::get("rawError", "/raw-error").handle(raw_error));
-    let reply = send(&router, "GET", "/raw-error", &[], b"").await;
-    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(reply.header("retry-after"), Some("1"));
+    let reply = TestRequest::get(&router, "/raw-error")
+        .send()
+        .await
+        .assert_status(StatusCode::SERVICE_UNAVAILABLE)
+        .assert_header("retry-after", "1");
     assert_eq!(reply.text(), "down");
 }
 
@@ -284,8 +249,14 @@ async fn an_explicit_max_size_limits_a_raw_payload() {
         }))
     }));
 
-    let reply = send(&router, "POST", "/limited", &[], b"1234").await;
+    let reply = TestRequest::post(&router, "/limited")
+        .body("1234")
+        .send()
+        .await;
     assert_eq!(reply.text(), "4 bytes");
-    let reply = send(&router, "POST", "/limited", &[], b"12345").await;
+    let reply = TestRequest::post(&router, "/limited")
+        .body("12345")
+        .send()
+        .await;
     assert_eq!(reply.text(), "too large");
 }
