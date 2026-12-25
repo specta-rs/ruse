@@ -403,11 +403,11 @@ fn custom_router() -> Router {
 
 #[tokio::test]
 async fn catch_panic_turns_a_middleware_panic_into_a_custom_error() {
-    let boom = ruse::test::client(custom_router()).map_request(|mut request| {
+    let boom = ruse::test::client(custom_router()).map_request(|_cx, mut request| {
         request
             .headers_mut()
             .insert("x-boom", HeaderValue::from_static("1"));
-        request
+        std::future::ready(request)
     });
     let Err(ClientError::Declared(errors)) =
         CUSTOM.call(&boom, Args::new((), (), (), NoPayload)).await
