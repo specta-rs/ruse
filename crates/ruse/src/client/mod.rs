@@ -72,7 +72,8 @@
 //!
 //! - [`Client`]: the transport, base URL, routes, credentials and response
 //!   limit shared by every call.
-//! - [`Args`]: the path, query, headers and payload of one call.
+//! - [`Args`]: the path, query, headers and payload of one call, and with
+//!   [`Args::accept`] the representation to ask for.
 //! - [`Endpoint::call`](crate::Endpoint::call),
 //!   [`call_with_raw`](crate::Endpoint::call_with_raw) and
 //!   [`call_raw`](crate::Endpoint::call_raw): send a call and decode as much
@@ -106,7 +107,7 @@ mod error;
 mod routes;
 mod url;
 
-pub use args::{Args, ClientInput, ClientPayload};
+pub use args::{Accept, AcceptDeclared, AcceptHeader, Args, ClientInput, ClientPayload};
 pub use error::ClientError;
 pub use routes::Routes;
 

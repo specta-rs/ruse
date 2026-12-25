@@ -457,7 +457,14 @@ fn body_schemas(body: BodyMeta) -> impl Iterator<Item = Schema> {
         BodyKind::WebSocket { outgoing } => Some(outgoing),
         _ => None,
     };
-    body.schema().into_iter().chain(extra)
+    let representations = body
+        .representations()
+        .filter_map(BodyMeta::schema)
+        .collect::<Vec<_>>();
+    body.schema()
+        .into_iter()
+        .chain(extra)
+        .chain(representations)
 }
 
 /// The schema of an opaque byte body.
@@ -483,8 +490,20 @@ fn media_schema(
 }
 
 /// The `content` map of a body: one entry per media type.
+///
+/// A `Representations` body documents each entry's media type with that
+/// entry's own schema.
 fn content(body: BodyMeta, types: &Types, phase: Phase) -> Result<Value, Error> {
     let mut content = Map::new();
+    if body.representations().next().is_some() {
+        for representation in body.representations() {
+            for media in representation.media() {
+                let schema = media_schema(representation, media.format(), types, phase)?;
+                content.insert(media.content_type().to_owned(), json!({ "schema": schema }));
+            }
+        }
+        return Ok(Value::Object(content));
+    }
     for media in body.media() {
         let mut entry = Map::new();
         if let BodyKind::EventStream { failure } = body.kind() {

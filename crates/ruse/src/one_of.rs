@@ -122,6 +122,25 @@ pub enum Four<A, B, C, D> {
     D(D),
 }
 
+/// One of five values: the value of a five-entry
+/// [`Representations`](crate::Representations) response.
+///
+/// A [`OneOf`] payload has at most four alternatives, so only
+/// `Representations` uses it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Five<A, B, C, D, E> {
+    /// The first entry.
+    A(A),
+    /// The second entry.
+    B(B),
+    /// The third entry.
+    C(C),
+    /// The fourth entry.
+    D(D),
+    /// The fifth entry.
+    E(E),
+}
+
 macro_rules! one_of {
     ($($value:ident: $($alternative:ident $index:tt),+;)+) => {$(
         impl<$($alternative: Alternative),+> OneOf<($($alternative,)+)> {

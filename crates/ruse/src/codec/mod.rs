@@ -3,7 +3,8 @@
 //! A codec turns a value into bytes and back for one content type. Payloads
 //! and responses pick theirs with the wrappers at the crate root:
 //! [`Json`](crate::Json), [`Form`](crate::Form), [`Text`](crate::Text),
-//! [`Bytes`](crate::Bytes), `Xml` with the `xml` feature, and
+//! [`Bytes`](crate::Bytes), `Xml` with the `xml` feature, `Yaml` with the
+//! `yaml` feature, and
 //! [`Accepts`](crate::Accepts) for several at once. A body type with no
 //! wrapper is JSON.
 //!
@@ -18,6 +19,7 @@
 //! | [`Text`] | `text/plain; charset=utf-8` | [`Text<T>`](crate::Text) | |
 //! | [`Binary`] | `application/octet-stream` | [`Bytes<T>`](crate::Bytes) | |
 //! | `Xml` | `application/xml` | `Xml<T>` | `xml` |
+//! | `Yaml` | `application/yaml` | `Yaml<T>` | `yaml` |
 //!
 //! A payload's codec is picked by the request's `Content-Type`, and a
 //! request no codec matches is answered with `415 Unsupported Media Type`.
@@ -613,6 +615,59 @@ impl<T: DeserializeOwned> Decoder<T> for Xml {
     }
 }
 
+/// `application/yaml`, with [`serde-saphyr`](https://docs.rs/serde-saphyr).
+///
+/// Encodes any `T: Serialize` as a single YAML document and decodes any
+/// `T: DeserializeOwned`. A payload also accepts the older
+/// `application/x-yaml`, `text/yaml` and `text/x-yaml` content types, and
+/// any `+yaml` suffix. Decoding runs under `serde-saphyr`'s default
+/// budget, which caps nesting depth and alias expansion, so a small request
+/// body can't expand into a large value. It is the codec of
+/// [`Yaml<T>`](crate::Yaml).
+///
+/// # Feature flags
+///
+/// Only available with the `yaml` feature, which is off by default.
+///
+/// ```
+/// use ruse::codec::{Decoder, Encoder, Yaml};
+///
+/// #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+/// struct Config {
+///     name: String,
+///     replicas: u32,
+/// }
+///
+/// let config = Config { name: "api".into(), replicas: 3 };
+/// let bytes = <Yaml as Encoder<_>>::encode(&config).unwrap();
+/// assert_eq!(bytes, "name: api\nreplicas: 3\n");
+/// let decoded: Config = <Yaml as Decoder<_>>::decode(bytes).unwrap();
+/// assert_eq!(decoded, config);
+/// ```
+#[cfg(feature = "yaml")]
+#[cfg_attr(docsrs, doc(cfg(feature = "yaml")))]
+#[derive(Clone, Copy, Debug)]
+pub struct Yaml;
+
+#[cfg(feature = "yaml")]
+impl Codec for Yaml {
+    const MEDIA_TYPE: MediaType = MediaType::new("application/yaml", Format::Structured);
+}
+
+#[cfg(feature = "yaml")]
+impl<T: Serialize> Encoder<T> for Yaml {
+    fn encode(value: T) -> Result<Bytes, BoxError> {
+        Ok(Bytes::from(serde_saphyr::to_string(&value)?))
+    }
+}
+
+#[cfg(feature = "yaml")]
+impl<T: DeserializeOwned> Decoder<T> for Yaml {
+    fn decode(body: Bytes) -> Result<T, String> {
+        serde_saphyr::from_slice(&body).map_err(|error| error.to_string())
+    }
+}
+
 /// The part of a content type before its parameters, trimmed.
 #[inline]
 pub(crate) fn essence(content_type: &str) -> &str {
@@ -645,15 +700,23 @@ pub(crate) fn media_matches(declared: &str, actual: &str) -> bool {
     if declared.eq_ignore_ascii_case("application/xml") {
         return actual.eq_ignore_ascii_case("text/xml") || suffix("+xml");
     }
+    if declared.eq_ignore_ascii_case("application/yaml") {
+        return ["application/x-yaml", "text/yaml", "text/x-yaml"]
+            .iter()
+            .any(|alias| actual.eq_ignore_ascii_case(alias))
+            || suffix("+yaml");
+    }
     false
 }
 
 /// Picks the media type a response is encoded with from the request's
 /// `Accept` header.
 ///
-/// The highest-quality range that matches one of `media` wins, and ties go to
-/// the earlier declaration. Without a usable `Accept` header, or when nothing
-/// matches, the first media type is used: Ruse never answers `406`.
+/// Each media type takes the `q` value of the most specific range that
+/// matches it (`text/plain` over `text/*` over `*/*`, as RFC 9110 says), the
+/// highest-quality media type wins, and ties go to the earlier declaration.
+/// Without a usable `Accept` header, or when nothing matches, the first
+/// media type is used: Ruse never answers `406`.
 pub(crate) fn negotiate(
     media: impl Iterator<Item = MediaType>,
     accept: Option<&HeaderValue>,
@@ -672,9 +735,10 @@ pub(crate) fn negotiate(
                 let quality = parts
                     .find_map(|parameter| parameter.trim().strip_prefix("q="))
                     .map_or(1000, parse_quality);
-                accept_matches(range, declared).then_some(quality)
+                accept_specificity(range, declared).map(|specificity| (specificity, quality))
             })
-            .max();
+            .max()
+            .map(|(_, quality)| quality);
         if let Some(quality) = quality
             && quality > 0
             && best.is_none_or(|(best, _)| quality > best)
@@ -685,17 +749,21 @@ pub(crate) fn negotiate(
     best.map_or(0, |(_, index)| index)
 }
 
-fn accept_matches(range: &str, declared: &str) -> bool {
+/// How specifically an `Accept` range matches a declared media type: `2`
+/// for the type itself (or a structured suffix of it), `1` for `type/*` and
+/// `0` for `*/*`, or `None` when it doesn't match.
+fn accept_specificity(range: &str, declared: &str) -> Option<u8> {
     if range == "*/*" {
-        return true;
+        return Some(0);
     }
     if let Some(kind) = range.strip_suffix("/*") {
         return declared
             .split('/')
             .next()
-            .is_some_and(|declared| declared.eq_ignore_ascii_case(kind));
+            .is_some_and(|declared| declared.eq_ignore_ascii_case(kind))
+            .then_some(1);
     }
-    media_matches(declared, range)
+    media_matches(declared, range).then_some(2)
 }
 
 /// Parses a `q` value into thousandths.
@@ -743,6 +811,9 @@ mod tests {
         assert_eq!(pick("text/xml"), 1);
         assert_eq!(pick("image/png"), 0);
         assert_eq!(pick("application/xml;q=0"), 0);
+        // The most specific range sets a media type's quality.
+        assert_eq!(pick("*/*, application/json;q=0"), 1);
+        assert_eq!(pick("application/*;q=0.2, application/xml;q=0.5, */*"), 1);
     }
 
     #[test]
@@ -752,6 +823,16 @@ mod tests {
             "application/problem+json; charset=utf-8"
         ));
         assert!(media_matches("application/xml", "application/atom+xml"));
+        assert!(media_matches("application/yaml", "application/x-yaml"));
+        assert!(media_matches(
+            "application/yaml",
+            "text/yaml; charset=utf-8"
+        ));
+        assert!(media_matches(
+            "application/yaml",
+            "application/openapi+yaml"
+        ));
+        assert!(!media_matches("application/yaml", "application/json"));
         assert!(!media_matches("application/json", "text/plain"));
     }
 

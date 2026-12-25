@@ -198,6 +198,7 @@
 //! | [`Form<T>`] | an `application/x-www-form-urlencoded` body | `req.payload: T` |
 //! | [`Text`], [`Bytes`] | a text or binary body | `String`, [`bytes::Bytes`] |
 //! | `Xml<T>` (feature `xml`) | an `application/xml` body | `T` |
+//! | `Yaml<T>` (feature `yaml`) | an `application/yaml` body | `T` |
 //! | [`Accepts<T, (codec::Form, codec::Json)>`](Accepts) | any of the listed codecs, by `Content-Type` | `T` |
 //! | [`OneOf<(Json<A>, Text)>`](OneOf) | whichever alternative's content type matches | an enum, [`one_of::Two`] etc. |
 //! | [`Multipart<T>`] / [`MultipartStream<T>`] | `multipart/form-data`, buffered or streamed | `T` / the parts |
@@ -221,7 +222,8 @@
 //! A response body type picks its encoding the way a payload does, except
 //! that a plain type is JSON (a request payload is always wrapped, as in
 //! `Json<T>`); and [`Text`], [`Bytes`], [`Form`], [`Accepts`] (negotiated by
-//! `Accept`), [`Body`] (streamed), [`Sse`] (server-sent events) and
+//! `Accept`), [`Representations`] (a different type per media type, picked
+//! by `Accept`), [`Body`] (streamed), [`Sse`] (server-sent events) and
 //! [`WebSocket`] (a `101` upgrade) choose another. Typed response headers are
 //! the third parameter: `response::Created<User, Location>` makes the handler
 //! return [`WithHeaders(user, location)`](WithHeaders).
@@ -334,6 +336,7 @@
 //!
 //! - `multipart` (default): [`Multipart`], [`MultipartStream`] and [`File`].
 //! - `xml`: `Xml<T>` bodies (`application/xml`).
+//! - `yaml`: `Yaml<T>` bodies (`application/yaml`).
 //! - `compression`: `Compression`, a [`ServerLayer`] that negotiates
 //!   Brotli or gzip response encoding.
 //!
@@ -426,6 +429,7 @@ pub mod one_of;
 mod panic;
 mod payload;
 mod prefix;
+pub mod representations;
 pub mod response;
 mod router;
 pub mod security;
@@ -450,6 +454,8 @@ pub use cookie::{Cookie, SameSite};
 pub use decode_error::DecodeErrorResponse;
 #[cfg(feature = "xml")]
 pub use encoded::Xml;
+#[cfg(feature = "yaml")]
+pub use encoded::Yaml;
 pub use encoded::{Accepts, Bytes, Encoded, Form, Json, Text};
 pub use endpoint::{
     Endpoint, EndpointTypes, MergedErrors, NotInferred, ReplyOf, RequestOf, Specifies,
@@ -478,6 +484,7 @@ pub use multipart::{File, Multipart, MultipartStream};
 pub use one_of::OneOf;
 pub use panic::Panicked;
 pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
+pub use representations::{Negotiated, Representations};
 pub use response::{NoHeaders, Response, WithHeaders, WithStatus};
 pub use router::Router;
 pub use spawner::Spawner;

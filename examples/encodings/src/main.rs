@@ -12,9 +12,10 @@ use std::{convert::Infallible, time::Duration};
 use futures_util::stream;
 use http::{StatusCode, header};
 use ruse::{
-    Accepts, Body, Cookie, Endpoint, ErasedEndpoint, Event, File, Form, Input, Json, Multipart,
-    MultipartStream, Payload, Raw, Response, ResponseExt, Responses, Router, SameSite, Sse, Text,
-    WebSocket, codec, response,
+    Accepts, Body, BoxError, Cookie, Encoded, Endpoint, ErasedEndpoint, Event, File, Form, Format,
+    Input, Json, MediaType, Multipart, MultipartStream, Payload, Raw, Representations, Response,
+    ResponseExt, Responses, Router, SameSite, Sse, Text, WebSocket, Yaml, bytes, codec,
+    one_of::Two, response,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -67,6 +68,123 @@ const EXPORT: Endpoint<Input, response::Ok<Text<&'static str>>> =
 
 fn export() -> ErasedEndpoint {
     EXPORT.handle(|_req| async { Ok(Responses::new("email\nferris@example.com\n")) })
+}
+
+// ---------------------------------------------------------------------------
+// Representations
+//
+// One resource, two shapes: a deployment's configuration as JSON is the full
+// resolved value, and as YAML it is a pruned projection a person edits, with
+// defaults and empty fields left out. `Accept` picks between them on one
+// endpoint; there is no `?format=yaml`.
+//
+// There are two ways to write it. `Representations` declares one type per
+// representation, so OpenAPI and the typed client see both shapes. A codec of
+// your own keeps one type and does the projection while encoding, which is
+// less to write but documents the YAML with the full schema.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Deserialize, Serialize, Type)]
+struct DeploymentPath {
+    id: u32,
+}
+
+/// The resolved configuration, every field present.
+#[derive(Clone, Deserialize, Serialize, Type)]
+struct DeploymentConfig {
+    image: String,
+    replicas: u32,
+    env: Vec<String>,
+    /// Set by the client that created the deployment; not for editing.
+    created_by: Option<String>,
+}
+
+impl DeploymentConfig {
+    fn load(_id: u32) -> Self {
+        Self {
+            image: "ghcr.io/example/api:1.4".into(),
+            replicas: 1,
+            env: Vec::new(),
+            created_by: Some("cli".into()),
+        }
+    }
+}
+
+/// What a person edits: defaults, empty lists and client-owned fields are
+/// left out.
+#[derive(Deserialize, Serialize, Type)]
+struct EditableConfig {
+    image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replicas: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    env: Vec<String>,
+}
+
+impl From<DeploymentConfig> for EditableConfig {
+    fn from(config: DeploymentConfig) -> Self {
+        Self {
+            image: config.image,
+            replicas: (config.replicas != 1).then_some(config.replicas),
+            env: config.env,
+        }
+    }
+}
+
+type ConfigBody = Representations<(Json<DeploymentConfig>, Yaml<EditableConfig>)>;
+
+/// `GET /deployments/7/config` with `Accept: application/yaml` gets the
+/// editable YAML; anything else gets the full JSON.
+const DEPLOYMENT_CONFIG: Endpoint<Input<DeploymentPath>, response::Ok<ConfigBody>> =
+    Endpoint::get("getDeploymentConfig", "/deployments/:id/config");
+
+fn deployment_config() -> ErasedEndpoint {
+    DEPLOYMENT_CONFIG.handle(|req| async move {
+        let config = DeploymentConfig::load(req.path.id);
+        if req.negotiated::<ConfigBody>().is::<codec::Yaml, _>() {
+            Ok(Responses::new(Two::B(EditableConfig::from(config))))
+        } else {
+            Ok(Responses::new(Two::A(config)))
+        }
+    })
+}
+
+/// The same projection as a codec: `DeploymentConfig` is encoded as
+/// `EditableConfig` YAML. The handler doesn't need to know about it.
+struct EditableYaml;
+
+impl codec::Codec for EditableYaml {
+    const MEDIA_TYPE: MediaType = MediaType::new("application/yaml", Format::Structured);
+}
+
+impl codec::Encoder<DeploymentConfig> for EditableYaml {
+    fn encode(config: DeploymentConfig) -> Result<bytes::Bytes, BoxError> {
+        <codec::Yaml as codec::Encoder<_>>::encode(EditableConfig::from(config))
+    }
+}
+
+const DEPLOYMENT_CONFIG_VIA_CODEC: Endpoint<
+    Input<DeploymentPath>,
+    response::Ok<Accepts<DeploymentConfig, (codec::Json, EditableYaml)>>,
+> = Endpoint::get(
+    "getDeploymentConfigViaCodec",
+    "/deployments/:id/config-via-codec",
+);
+
+fn deployment_config_via_codec() -> ErasedEndpoint {
+    DEPLOYMENT_CONFIG_VIA_CODEC
+        .handle(|req| async move { Ok(Responses::new(DeploymentConfig::load(req.path.id))) })
+}
+
+// `Encoded` names a codec of your own directly, for one representation.
+const EDITABLE_ONLY: Endpoint<
+    Input<DeploymentPath>,
+    response::Ok<Encoded<EditableYaml, DeploymentConfig>>,
+> = Endpoint::get("getEditableConfig", "/deployments/:id/config.yaml");
+
+fn editable_only() -> ErasedEndpoint {
+    EDITABLE_ONLY
+        .handle(|req| async move { Ok(Responses::new(DeploymentConfig::load(req.path.id))) })
 }
 
 // ---------------------------------------------------------------------------
@@ -326,6 +444,9 @@ async fn main() {
         .with(signup())
         .with(shout())
         .with(export())
+        .with(deployment_config())
+        .with(deployment_config_via_codec())
+        .with(editable_only())
         .with(avatar())
         .with(video())
         .with(echo())

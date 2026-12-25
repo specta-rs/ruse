@@ -16,6 +16,8 @@ default = ["multipart"]
 multipart = ["dep:multer"]
 # `application/xml` bodies through `Xml<T>`.
 xml = ["dep:quick-xml"]
+# `application/yaml` bodies through `Yaml<T>`.
+yaml = ["dep:serde-saphyr"]
 # Response compression layer with Brotli and gzip (`Compression`).
 compression = ["dep:brotli", "dep:flate2"]
 
@@ -35,6 +37,7 @@ multer = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+serde-saphyr = { workspace = true, optional = true }
 specta = { workspace = true, features = ["bytes1", "derive", "serde_json1"] }
 specta-serde.workspace = true
 

@@ -419,6 +419,142 @@ mod xml {
     }
 }
 
+#[cfg(feature = "yaml")]
+mod yaml {
+    use super::*;
+    use ruse::Yaml;
+
+    type YamlApi = Endpoint<Input<(), (), (), Yaml<User>>, (response::Ok<Yaml<User>>,)>;
+
+    fn router() -> Router {
+        Router::new().with(YamlApi::post("yaml", "/yaml").handle(|req| async move {
+            Ok(Responses::new(User {
+                id: req.payload.id + 1,
+                name: req.payload.name,
+            }))
+        }))
+    }
+
+    #[tokio::test]
+    async fn round_trips_yaml() {
+        let reply = send(
+            &router(),
+            "POST",
+            "/yaml",
+            &[("content-type", "application/yaml")],
+            b"id: 1\nname: Ferris\n",
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+        assert_eq!(reply.header("content-type"), Some("application/yaml"));
+        assert_eq!(reply.text(), "id: 2\nname: Ferris\n");
+    }
+
+    #[tokio::test]
+    async fn accepts_the_older_yaml_content_types() {
+        for content_type in [
+            "application/x-yaml",
+            "text/yaml",
+            "text/x-yaml; charset=utf-8",
+        ] {
+            let reply = send(
+                &router(),
+                "POST",
+                "/yaml",
+                &[("content-type", content_type)],
+                b"id: 1\nname: Ferris\n",
+            )
+            .await;
+            assert_eq!(
+                reply.status,
+                StatusCode::OK,
+                "{content_type}: {}",
+                reply.text()
+            );
+        }
+        let json = send(
+            &router(),
+            "POST",
+            "/yaml",
+            &[("content-type", "application/json")],
+            br#"{"id":1,"name":"Ferris"}"#,
+        )
+        .await;
+        assert_eq!(json.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    #[tokio::test]
+    async fn bad_yaml_is_a_body_decode_error() {
+        let reply = send(
+            &router(),
+            "POST",
+            "/yaml",
+            &[("content-type", "application/yaml")],
+            b"id: [not a number\n",
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        let error: DecodeError = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(error.location, DecodeLocation::Body);
+    }
+
+    #[tokio::test]
+    async fn an_alias_bomb_is_rejected() {
+        use std::fmt::Write;
+
+        // Each level repeats the previous one nine times; fully expanded,
+        // this is about 10^8 strings.
+        let mut bomb = String::from(
+            "a: &a [\"lol\",\"lol\",\"lol\",\"lol\",\"lol\",\"lol\",\"lol\",\"lol\",\"lol\"]\n",
+        );
+        let names = ["b", "c", "d", "e", "f", "g", "h", "i"];
+        let mut previous = "a";
+        for name in names {
+            let refs = vec![format!("*{previous}"); 9].join(",");
+            writeln!(bomb, "{name}: &{name} [{refs}]").unwrap();
+            previous = name;
+        }
+        bomb.push_str("id: 1\nname: Ferris\n");
+        let reply = send(
+            &router(),
+            "POST",
+            "/yaml",
+            &[("content-type", "application/yaml")],
+            bomb.as_bytes(),
+        )
+        .await;
+        // `User` ignores the unknown keys; the decoder's budget refuses to
+        // expand the aliases at all.
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.text());
+    }
+
+    type AcceptsYamlApi =
+        Endpoint<Input, (response::Ok<Accepts<User, (codec::Json, codec::Yaml)>>,)>;
+
+    #[tokio::test]
+    async fn accepts_negotiates_yaml() {
+        let router = Router::new().with(AcceptsYamlApi::get("user", "/user").handle(|_| async {
+            Ok(Responses::new(User {
+                id: 1,
+                name: "Ferris".into(),
+            }))
+        }));
+        router.validate().unwrap();
+        let reply = send(
+            &router,
+            "GET",
+            "/user",
+            &[("accept", "application/x-yaml")],
+            b"",
+        )
+        .await;
+        assert_eq!(reply.header("content-type"), Some("application/yaml"));
+        assert_eq!(reply.text(), "id: 1\nname: Ferris\n");
+        let reply = send(&router, "GET", "/user", &[], b"").await;
+        assert_eq!(reply.header("content-type"), Some("application/json"));
+    }
+}
+
 mod one_of {
     use super::*;
     use ruse::{Input, OneOf, ValidationErrorKind, one_of::Two};

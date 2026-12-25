@@ -1,7 +1,8 @@
 //! The arguments a client call takes.
 
-use std::fmt;
+use std::{fmt, marker::PhantomData};
 
+use http::HeaderValue;
 use serde::Serialize;
 use specta::Type;
 
@@ -10,7 +11,8 @@ use crate::{
     codec::{self, Codec, DecodeSet, EncodeSet},
     encoded::Encoded,
     input::{NoPayload, PayloadPart},
-    meta::MediaType,
+    meta::{MediaType, ResponseMeta},
+    representations::DeclaresCodec,
 };
 
 /// The arguments of a call, in the same shape as
@@ -35,6 +37,10 @@ use crate::{
 /// a handler reading it with the wrong type.
 ///
 /// [`Args::default`] works when every part is `Default`.
+///
+/// The second type parameter is the `Accept` header the call sends:
+/// [`AcceptDeclared`] by default, or [`Accept<C>`](Accept) after
+/// [`accept`](Self::accept).
 ///
 /// # Examples
 ///
@@ -81,7 +87,7 @@ use crate::{
 /// assert_eq!(message, "ferris joined crabs (notified: true)");
 /// # }
 /// ```
-pub struct Args<In: crate::InputType> {
+pub struct Args<In: crate::InputType, A = AcceptDeclared> {
     /// The path parameters.
     pub path: In::Path,
     /// The query parameters.
@@ -90,6 +96,7 @@ pub struct Args<In: crate::InputType> {
     pub headers: In::Headers,
     /// The payload, as the handler would read it.
     pub payload: <In::Payload as PayloadPart>::Value,
+    accept: PhantomData<fn() -> A>,
 }
 
 impl<In: crate::InputType> Args<In> {
@@ -108,7 +115,150 @@ impl<In: crate::InputType> Args<In> {
             query,
             headers,
             payload,
+            accept: PhantomData,
         }
+    }
+}
+
+impl<In: crate::InputType, A> Args<In, A> {
+    /// Asks the server for the representation encoded with the codec `C`.
+    ///
+    /// The call sends `Accept: <C's media type>` instead of the default list
+    /// of every declared media type (see [`AcceptDeclared`]). It only
+    /// compiles when one of the endpoint's success responses can be sent as
+    /// `C`: a plain or [`Json`](crate::Json) body offers
+    /// [`codec::Json`](crate::codec::Json), an [`Accepts`](crate::Accepts)
+    /// body offers each of its codecs, and a
+    /// [`Representations`](crate::Representations) body each entry's.
+    ///
+    /// The server still has the last word, so the response is decoded by its
+    /// `Content-Type` as usual; read a `Representations` entry with
+    /// [`Responses::take_representation`](crate::Responses::take_representation).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ruse::{Accepts, Endpoint, Responses, Router, client::Args, codec, response, Input};
+    ///
+    /// #[derive(serde::Deserialize, serde::Serialize, specta::Type)]
+    /// struct User {
+    ///     name: String,
+    /// }
+    ///
+    /// const GET_USER: Endpoint<Input, response::Ok<Accepts<User, (codec::Json, codec::Form)>>> =
+    ///     Endpoint::get("getUser", "/me");
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let router = Router::new()
+    ///     .with(GET_USER.handle(|_req| async { Ok(Responses::new(User { name: "Ferris".into() })) }));
+    /// let client = ruse::test::client(router);
+    ///
+    /// let (reply, parts) = GET_USER
+    ///     .call_with_raw(&client, Args::default().accept::<codec::Form>())
+    ///     .await
+    ///     .unwrap();
+    /// assert_eq!(parts.headers["content-type"], "application/x-www-form-urlencoded");
+    /// assert_eq!(reply.take::<User, _>().unwrap().name, "Ferris");
+    /// # }
+    /// ```
+    ///
+    /// A codec the endpoint doesn't declare fails to compile:
+    ///
+    /// ```compile_fail
+    /// # use ruse::{Endpoint, Responses, Router, client::Args, codec, response, Input};
+    /// const PING: Endpoint<Input, response::Ok<String>> = Endpoint::get("ping", "/ping");
+    /// # async fn call(client: &ruse::client::Client<ruse::test::RouterTransport>) {
+    /// PING.call(client, Args::default().accept::<codec::Text>()).await;
+    /// # }
+    /// ```
+    pub fn accept<C: Codec>(self) -> Args<In, Accept<C>> {
+        Args {
+            path: self.path,
+            query: self.query,
+            headers: self.headers,
+            payload: self.payload,
+            accept: PhantomData,
+        }
+    }
+}
+
+/// The default `Accept` of a call: every media type the endpoint declares.
+///
+/// When one of the endpoint's success responses can be sent in more than one
+/// media type, through [`Accepts`](crate::Accepts) or
+/// [`Representations`](crate::Representations), the call sends an
+/// `Accept` header listing every media type of its declared responses and
+/// errors, in declaration order and without `q` values, so the server's
+/// first choice wins. Otherwise it sends no `Accept` header. A header set
+/// with [`Client::map_request`](crate::client::Client::map_request) is
+/// left alone.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AcceptDeclared;
+
+/// The `Accept` of a call that asked for one codec with
+/// [`Args::accept`].
+pub struct Accept<C>(PhantomData<fn() -> C>);
+
+impl<C> fmt::Debug for Accept<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Accept")
+    }
+}
+
+/// The `Accept` header a call sends for the endpoint's responses `Out`.
+///
+/// Implemented for [`AcceptDeclared`] and for [`Accept<C>`](Accept) when a
+/// response in `Out` can be sent as `C`. Users never implement it by hand.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` asks for a codec none of the endpoint's success responses declare",
+    label = "codec not declared",
+    note = "`Args::accept` only takes a codec one of the endpoint's success responses lists, through `Json`, `Accepts` or `Representations`"
+)]
+pub trait AcceptHeader<Out, I> {
+    /// The header value, or `None` to send none.
+    fn header(responses: &[ResponseMeta], errors: &[ResponseMeta]) -> Option<HeaderValue>;
+}
+
+impl<Out> AcceptHeader<Out, ()> for AcceptDeclared {
+    fn header(responses: &[ResponseMeta], errors: &[ResponseMeta]) -> Option<HeaderValue> {
+        let negotiates = responses.iter().any(|meta| {
+            let body = meta.body();
+            meta.has_body() && !body.is_overridden() && body.media().nth(1).is_some()
+        });
+        if !negotiates {
+            return None;
+        }
+        let mut seen: Vec<&'static str> = Vec::new();
+        for meta in responses
+            .iter()
+            .chain(errors)
+            .filter(|meta| meta.has_body())
+        {
+            for media in meta.body().media() {
+                let content_type = media.content_type();
+                let essence = codec::essence(content_type);
+                if !seen
+                    .iter()
+                    .any(|other| codec::essence(other).eq_ignore_ascii_case(essence))
+                {
+                    seen.push(content_type);
+                }
+            }
+        }
+        HeaderValue::from_str(&seen.join(", ")).ok()
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<Out, C, I> AcceptHeader<Out, I> for Accept<C>
+where
+    C: Codec,
+    Out: DeclaresCodec<C, I>,
+{
+    fn header(_: &[ResponseMeta], _: &[ResponseMeta]) -> Option<HeaderValue> {
+        HeaderValue::from_str(C::MEDIA_TYPE.content_type()).ok()
     }
 }
 
@@ -125,11 +275,12 @@ where
             query: In::Query::default(),
             headers: In::Headers::default(),
             payload: <In::Payload as PayloadPart>::Value::default(),
+            accept: PhantomData,
         }
     }
 }
 
-impl<In: crate::InputType> fmt::Debug for Args<In> {
+impl<In: crate::InputType, A> fmt::Debug for Args<In, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Args").finish_non_exhaustive()
     }

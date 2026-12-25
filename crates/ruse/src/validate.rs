@@ -77,9 +77,20 @@ pub enum ValidationErrorKind {
     /// A body is declared where it can't be used: a stream as an error or on
     /// `HEAD`, or a WebSocket on anything but a `GET`'s `101` response.
     UnsupportedBody,
-    /// Two alternatives of a `OneOf` payload accept the same content type,
-    /// so a request can't pick between them.
+    /// Two alternatives of a `OneOf` payload, or two codecs of an
+    /// [`Accepts`](crate::Accepts) payload, accept the same content type, so
+    /// a request can't pick between them. An earlier `application/json`
+    /// also takes every `application/*+json` request, so it shadows a later
+    /// `application/problem+json`; list the specific one first.
     AmbiguousPayload,
+    /// Two representations of a response body overlap, so an `Accept`
+    /// header can't pick between them: two codecs of an
+    /// [`Accepts`](crate::Accepts) response or two entries of a
+    /// [`Representations`](crate::Representations) response with the same
+    /// media type, or an earlier one that matches a later one, such as
+    /// `application/json` before `application/problem+json`. List the
+    /// specific one first, or drop the duplicate.
+    AmbiguousRepresentation,
     /// An `on_decode_error` replacement has the same status as a declared
     /// response or error with a different body value type, so the status would
     /// document two shapes.
@@ -127,6 +138,7 @@ impl fmt::Display for ValidationErrorKind {
             Self::DuplicateIdentifier => "duplicate identifier",
             Self::UnsupportedBody => "unsupported body",
             Self::AmbiguousPayload => "ambiguous payload",
+            Self::AmbiguousRepresentation => "ambiguous response representation",
             Self::DecodeErrorStatus => "decode error response conflicts with a declared response",
             Self::UndeclaredDecodeError => "decode error response is not declared",
             Self::InvalidPrefix => "invalid prefix",
@@ -307,6 +319,7 @@ fn validate_endpoint(
 
     validate_bodies(endpoint)?;
     validate_alternatives(endpoint)?;
+    validate_representations(endpoint)?;
     validate_responses(endpoint)?;
     if let Some(replacement) = decode_error {
         validate_decode_error(endpoint, replacement)?;
@@ -510,29 +523,78 @@ fn validate_bodies(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// Checks that a `OneOf` payload's alternatives accept different content
-/// types.
+/// Checks that a payload's codecs, and a `OneOf` payload's alternatives,
+/// accept different content types.
+///
+/// A request picks the first media type that matches its `Content-Type`, so
+/// a media type is unreachable when an earlier one already matches it.
 fn validate_alternatives(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
     let Some(payload) = endpoint.input().payload() else {
         return Ok(());
     };
-    let mut seen: Vec<&str> = Vec::new();
-    for body in payload.bodies() {
-        for media in body.media() {
-            let essence = crate::codec::essence(media.content_type());
-            if seen.iter().any(|other| other.eq_ignore_ascii_case(essence)) {
-                return Err(ValidationError::new(
-                    ValidationErrorKind::AmbiguousPayload,
-                    format!(
-                        "{} accepts `{essence}` in more than one payload alternative",
-                        route(endpoint)
-                    ),
-                ));
-            }
-            seen.push(essence);
+    let media: Vec<&str> = payload
+        .bodies()
+        .flat_map(|body| body.media().map(crate::meta::MediaType::content_type))
+        .collect();
+    if let Some((earlier, later)) = shadowed(&media) {
+        return Err(ValidationError::new(
+            ValidationErrorKind::AmbiguousPayload,
+            format!(
+                "{} accepts `{later}` in more than one place: `{earlier}` already matches it",
+                route(endpoint)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Checks that each response body's media types can be told apart by an
+/// `Accept` header, and that a `Representations` body keeps its own content
+/// types.
+fn validate_representations(endpoint: &ErasedEndpoint) -> Result<(), ValidationError> {
+    for meta in endpoint.responses().iter().chain(endpoint.errors()) {
+        let body = meta.body();
+        let representations = body.representations().next().is_some();
+        if representations && body.is_overridden() {
+            return Err(ValidationError::new(
+                ValidationErrorKind::UnsupportedBody,
+                format!(
+                    "{} sets a content type on the {} `Representations` response, which would hide which representation was sent",
+                    route(endpoint),
+                    meta.status().as_u16()
+                ),
+            ));
+        }
+        if body.is_overridden() {
+            continue;
+        }
+        let media: Vec<&str> = body
+            .codec_media()
+            .map(crate::meta::MediaType::content_type)
+            .collect();
+        if let Some((earlier, later)) = shadowed(&media) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::AmbiguousRepresentation,
+                format!(
+                    "{}'s {} response can't be sent as both `{earlier}` and `{later}`: `Accept: {later}` already matches `{earlier}`",
+                    route(endpoint),
+                    meta.status().as_u16()
+                ),
+            ));
         }
     }
     Ok(())
+}
+
+/// The first media type that an earlier one in `media` already matches, and
+/// that earlier one.
+fn shadowed<'a>(media: &[&'a str]) -> Option<(&'a str, &'a str)> {
+    media.iter().enumerate().find_map(|(index, later)| {
+        media[..index]
+            .iter()
+            .find(|earlier| crate::codec::media_matches(earlier, later))
+            .map(|earlier| (*earlier, *later))
+    })
 }
 
 /// The fields of a flat struct, checking that every field decodes from a
