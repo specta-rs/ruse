@@ -224,8 +224,8 @@ impl Middleware for KeyAuth {
     type Security = (ApiKey<Key>, ApiKey<QueryKey>, ApiKey<CookieKey>);
 }
 
-pass_through!(HttpLayer, HttpAuth, ());
-pass_through!(KeyLayer, KeyAuth, ());
+pass_through!(HttpLayer, HttpAuth);
+pass_through!(KeyLayer, KeyAuth);
 
 /// `docs/typescript.md` documents how generators read `type`, `scheme`, `in`
 /// and `name`; keep those fields stable for every built-in scheme.
