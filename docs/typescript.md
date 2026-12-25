@@ -161,6 +161,13 @@ bearer schemes, Hey API also sets `auth.key` to the scheme's name so you can
 tell them apart. If a request already has the header, query parameter or
 cookie, Hey API leaves it alone, so a value passed to a single call wins.
 
+On the server, a security middleware that accepts several schemes tries every
+credential the request carries, in the order the middleware declares them,
+and lets the request through on the first one that authenticates. So an
+expired session cookie sent alongside a valid API key still gets in. When
+every credential fails, the server answers with the last failure. Sending
+extra credentials is therefore harmless, but each one costs a check on the
+server, so send only what the client means to use.
 #### Cookie sessions in the browser
 
 Browsers don't let `fetch` set the `Cookie` header, so returning a value for
@@ -196,6 +203,11 @@ client.interceptors.request.use(async (request, options) => {
 });
 ```
 
+On the server, declare such a scheme by implementing `security::Scheme`; see
+[Custom schemes](../skills/ruse/references/middleware.md#custom-schemes) in
+the middleware reference. A scheme built on `SchemeKind::Http` appears in
+`securitySchemes` as `{"type": "http", "scheme": "DPoP"}`, so the interceptor
+can find the operations that use it in `options.security`.
 Interceptors run after `auth` has been applied, so an interceptor can also
 replace what `auth` set. Hey API documents both in its
 [Fetch client guide](https://heyapi.dev/docs/openapi/typescript/clients/fetch#auth).
