@@ -15,6 +15,7 @@ use ruse::{
     client::{Args, ClientError},
     errors::InternalServerError,
     response,
+    test::{TestRequest, TestResponse},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
@@ -31,20 +32,15 @@ async fn boom(_req: RequestOf<PlainApi>) -> ReplyOf<PlainApi> {
     panic!("the handler exploded")
 }
 
-fn get(path: &str) -> http::Request<Body> {
-    http::Request::get(path).body(Body::empty()).unwrap()
-}
-
 /// Asserts `response` is the router's panic `500` and returns its message.
-async fn assert_panicked(response: HttpResponse<Body>) -> Option<String> {
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+fn assert_panicked(response: &TestResponse) -> Option<String> {
+    assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
     let message = response
-        .extensions()
-        .get::<Panicked>()
+        .extension::<Panicked>()
         .expect("the response carries `Panicked`")
         .message()
         .map(str::to_owned);
-    let body = response.into_body().collect().await.unwrap();
+    let body = &response.body;
     assert!(body.is_empty(), "the panic isn't sent: {body:?}");
     message
 }
@@ -54,10 +50,12 @@ async fn a_panicking_handler_gets_an_empty_500_and_the_router_keeps_serving() {
     let router = Router::new().with(OK.handle(ok)).with(BOOM.handle(boom));
 
     for _ in 0..3 {
-        let message = assert_panicked(router.handle(get("/boom")).await).await;
+        let message = assert_panicked(&TestRequest::get(&router, "/boom").send().await);
         assert_eq!(message.as_deref(), Some("the handler exploded"));
-        let response = router.handle(get("/ok")).await;
-        assert_eq!(response.status(), StatusCode::OK);
+        TestRequest::get(&router, "/ok")
+            .send()
+            .await
+            .assert_status(StatusCode::OK);
     }
 }
 
@@ -76,10 +74,10 @@ async fn formatted_and_non_string_payloads() {
             Ok(Responses::new(String::new()))
         }));
 
-    let message = assert_panicked(router.handle(get("/ok")).await).await;
+    let message = assert_panicked(&TestRequest::get(&router, "/ok").send().await);
     assert_eq!(message.as_deref(), Some("user 7 exploded"));
     assert_eq!(
-        assert_panicked(router.handle(get("/boom")).await).await,
+        assert_panicked(&TestRequest::get(&router, "/boom").send().await),
         None
     );
 }
@@ -106,13 +104,18 @@ async fn panics_before_the_handler_future_is_polled_are_caught() {
             panic!("the closure exploded")
         },
     ));
-    let message = assert_panicked(sync.handle(get("/boom")).await).await;
+    let message = assert_panicked(&TestRequest::get(&sync, "/boom").send().await);
     assert_eq!(message.as_deref(), Some("the closure exploded"));
 
     // Decoding runs before the handler too.
     let decoding =
         Router::new().with(QUERY.handle(|_req| async { Ok(Responses::new(String::new())) }));
-    let message = assert_panicked(decoding.handle(get("/query?value=1")).await).await;
+    let message = assert_panicked(
+        &TestRequest::get(&decoding, "/query?value=1")
+            .unchecked()
+            .send()
+            .await,
+    );
     assert_eq!(message.as_deref(), Some("decoding exploded"));
 }
 
@@ -154,9 +157,15 @@ async fn server_layers_see_the_panic_response() {
         .with(QUERY.handle(|_req| async { Ok(Responses::new(String::new())) }))
         .layer(recorder.clone());
 
-    assert_panicked(router.handle(get("/boom")).await).await;
-    assert_panicked(router.handle(get("/query?value=1")).await).await;
-    router.handle(get("/ok")).await;
+    // Unchecked: `ExplodingQuery`'s `deserialize_with` fails router validation.
+    assert_panicked(&TestRequest::get(&router, "/boom").unchecked().send().await);
+    assert_panicked(
+        &TestRequest::get(&router, "/query?value=1")
+            .unchecked()
+            .send()
+            .await,
+    );
+    TestRequest::get(&router, "/ok").unchecked().send().await;
 
     assert_eq!(
         *recorder.0.lock().unwrap(),
@@ -188,14 +197,14 @@ async fn exploding_fallback(_request: http::Request<Body>) -> HttpResponse<Body>
 #[tokio::test]
 async fn a_panicking_server_layer_or_fallback_gets_a_500() {
     let router = Router::new().with(OK.handle(ok)).layer(PanickingLayer);
-    let message = assert_panicked(router.handle(get("/ok")).await).await;
+    let message = assert_panicked(&TestRequest::get(&router, "/ok").send().await);
     assert_eq!(message.as_deref(), Some("the server layer exploded"));
 
     let recorder = Recorder::default();
     let router = Router::new()
         .fallback(exploding_fallback)
         .layer(recorder.clone());
-    let message = assert_panicked(router.handle(get("/anything")).await).await;
+    let message = assert_panicked(&TestRequest::get(&router, "/anything").send().await);
     assert_eq!(message.as_deref(), Some("the fallback exploded"));
     assert_eq!(
         *recorder.0.lock().unwrap(),
@@ -222,17 +231,18 @@ async fn a_body_stream_that_panics_ends_with_a_panicked_error() {
     );
 
     // The head was ready before the body ran, so the status stands.
-    let response = router.handle(get("/stream")).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let mut body = response.into_body();
-    assert_eq!(body.chunk().await.unwrap().unwrap(), "first chunk");
-    let error = body.chunk().await.unwrap().unwrap_err();
+    let mut stream = TestRequest::get(&router, "/stream")
+        .send_streaming()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(stream.next_chunk().await.unwrap(), "first chunk");
+    let error = stream.try_next_chunk().await.unwrap().unwrap_err();
     let panicked = error
         .downcast_ref::<Panicked>()
         .expect("a `Panicked` error");
     assert_eq!(panicked.message(), Some("the stream exploded"));
     assert!(
-        body.chunk().await.is_none(),
+        stream.try_next_chunk().await.is_none(),
         "the body ends after the panic"
     );
 }
@@ -303,22 +313,22 @@ async fn a_panic_in_middleware_is_caught_and_hooks_still_run() {
         }),
     );
 
-    let request = http::Request::get("/guarded")
+    let response = TestRequest::get(&router, "/guarded")
         .header("x-boom", "1")
-        .body(Body::empty())
-        .unwrap();
-    let response = router.handle(request).await;
+        .send()
+        .await;
     assert_eq!(
-        response.headers()["x-hooked"],
-        "1",
+        response.headers["x-hooked"], "1",
         "hooks run on the panic 500"
     );
-    let message = assert_panicked(response).await;
+    let message = assert_panicked(&response);
     assert_eq!(message.as_deref(), Some("the middleware exploded"));
 
-    let response = router.handle(get("/guarded")).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["x-hooked"], "1");
+    TestRequest::get(&router, "/guarded")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("x-hooked", "1");
 }
 
 type HandlerBehindMiddlewareApi = Endpoint<Input, response::Ok<String>, (), With<(), (Hooked,)>>;
@@ -332,10 +342,10 @@ async fn a_handler_panic_behind_middleware_reaches_the_middleware_as_a_500() {
             ReplyOf<HandlerBehindMiddlewareApi>,
         > { panic!("the closure exploded") },
     ));
-    let response = router.handle(get("/behind")).await;
-    assert_eq!(response.headers()["x-hooked"], "1");
+    let response = TestRequest::get(&router, "/behind").send().await;
+    assert_eq!(response.headers["x-hooked"], "1");
     assert_eq!(
-        assert_panicked(response).await.as_deref(),
+        assert_panicked(&response).as_deref(),
         Some("the closure exploded")
     );
 }
@@ -352,21 +362,17 @@ async fn caught_boom(_req: RequestOf<CaughtApi>) -> ReplyOf<CaughtApi> {
 #[tokio::test]
 async fn catch_panic_sends_internal_server_error_by_default() {
     let router = Router::new().with(CAUGHT.handle_with((CatchPanicLayer::default(),), caught_boom));
-    let response = router.handle(get("/caught")).await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(response.headers()["content-type"], "application/json");
+    let response = TestRequest::get(&router, "/caught")
+        .send()
+        .await
+        .assert_status(StatusCode::INTERNAL_SERVER_ERROR)
+        .assert_header("content-type", "application/json");
     assert_eq!(
-        response
-            .extensions()
-            .get::<Panicked>()
-            .and_then(Panicked::message),
+        response.extension::<Panicked>().and_then(Panicked::message),
         Some("the handler exploded"),
         "the typed error keeps `Panicked` for the server layers"
     );
-    assert_eq!(
-        response.into_body().collect().await.unwrap(),
-        r#"{"_tag":"InternalServerError"}"#
-    );
+    assert_eq!(response.body, r#"{"_tag":"InternalServerError"}"#);
 
     let client = ruse::test::client(router);
     let Err(ClientError::Declared(errors)) =
@@ -431,18 +437,14 @@ async fn catch_panic_turns_a_middleware_panic_into_a_custom_error() {
 
 #[tokio::test]
 async fn catch_panic_errors_get_their_status_and_hooks() {
-    let request = http::Request::get("/custom")
+    let response = TestRequest::get(&custom_router(), "/custom")
         .header("x-boom", "1")
-        .body(Body::empty())
-        .unwrap();
-    let response = custom_router().handle(request).await;
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(response.headers()["x-hooked"], "1");
-    assert!(response.extensions().get::<Panicked>().is_some());
-    assert_eq!(
-        response.into_body().collect().await.unwrap(),
-        r#"{"detail":"the middleware exploded"}"#
-    );
+        .send()
+        .await
+        .assert_status(StatusCode::SERVICE_UNAVAILABLE)
+        .assert_header("x-hooked", "1");
+    assert!(response.extension::<Panicked>().is_some());
+    assert_eq!(response.body, r#"{"detail":"the middleware exploded"}"#);
 }
 
 struct PanicApi;

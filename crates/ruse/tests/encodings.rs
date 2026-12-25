@@ -1,10 +1,10 @@
 //! Payload and response encodings: JSON, forms, XML, text, bytes and
 //! content negotiation.
 
-use http::{HeaderMap, Request as HttpRequest, StatusCode};
+use http::StatusCode;
 use ruse::{
-    Accepts, Body, Bytes, DecodeError, DecodeLocation, Endpoint, Form, Input, Json, Payload,
-    ReplyOf, RequestOf, Response, Responses, Router, Text, codec, response,
+    Accepts, Bytes, DecodeError, DecodeLocation, Endpoint, Form, Input, Json, Payload, ReplyOf,
+    RequestOf, Response, Responses, Router, Text, codec, response, test::TestRequest,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -21,44 +21,6 @@ struct CreateUser {
 struct User {
     id: u32,
     name: String,
-}
-
-pub(crate) struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn text(&self) -> &str {
-        std::str::from_utf8(&self.body).unwrap()
-    }
-
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).map(|value| value.to_str().unwrap())
-    }
-}
-
-async fn send(
-    router: &Router,
-    method: &str,
-    uri: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> Reply {
-    let mut builder = HttpRequest::builder().method(method).uri(uri);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let response = router
-        .handle(builder.body(Body::from(body.to_vec())).unwrap())
-        .await;
-    let (parts, body) = response.into_parts();
-    Reply {
-        status: parts.status,
-        headers: parts.headers,
-        body: body.collect().await.unwrap().to_vec(),
-    }
 }
 
 type FormApi = Endpoint<Input<(), (), (), Form<CreateUser>>, (response::Ok<CreateUser>,)>;
@@ -140,16 +102,13 @@ const FORM: &str = "application/x-www-form-urlencoded";
 
 #[tokio::test]
 async fn decodes_a_form_payload_with_repeated_keys() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/form",
-        &[("content-type", FORM)],
-        b"name=Ferris+Crab&tags=a&tags=b%21&age=7",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
-    let user: CreateUser = serde_json::from_slice(&reply.body).unwrap();
+    let user: CreateUser = TestRequest::post(&router(), "/form")
+        .header("content-type", FORM)
+        .body("name=Ferris+Crab&tags=a&tags=b%21&age=7")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!(
         user,
         CreateUser {
@@ -164,16 +123,13 @@ async fn decodes_a_form_payload_with_repeated_keys() {
 // list must decode as `[]` rather than a missing field.
 #[tokio::test]
 async fn an_absent_form_list_is_empty() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/form",
-        &[("content-type", FORM)],
-        b"name=x&age=7",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
-    let user: CreateUser = serde_json::from_slice(&reply.body).unwrap();
+    let user: CreateUser = TestRequest::post(&router(), "/form")
+        .header("content-type", FORM)
+        .body("name=x&age=7")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!(
         user,
         CreateUser {
@@ -209,185 +165,151 @@ async fn a_client_sends_an_empty_form_list_as_no_key() {
 
 #[tokio::test]
 async fn a_form_endpoint_rejects_json() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/form",
-        &[("content-type", "application/json")],
-        b"{}",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    TestRequest::post(&router(), "/form")
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
 
 #[tokio::test]
 async fn a_bad_form_is_a_body_decode_error() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/form",
-        &[("content-type", FORM)],
-        b"name=x&age=old",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    let error: DecodeError = serde_json::from_slice(&reply.body).unwrap();
+    let error: DecodeError = TestRequest::post(&router(), "/form")
+        .header("content-type", FORM)
+        .body("name=x&age=old")
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST)
+        .json();
     assert_eq!(error.location, DecodeLocation::Body);
 }
 
 #[tokio::test]
 async fn accepts_decodes_either_content_type() {
     let router = router();
-    let json = send(
-        &router,
-        "POST",
-        "/accepts",
-        &[("content-type", "application/json")],
-        br#"{"name":"json","tags":[],"age":null}"#,
-    )
-    .await;
-    assert_eq!(json.status, StatusCode::OK);
-    assert_eq!(json.header("content-type"), Some("application/json"));
-    assert_eq!(json.header("vary"), Some("accept"));
+    TestRequest::post(&router, "/accepts")
+        .header("content-type", "application/json")
+        .body(r#"{"name":"json","tags":[],"age":null}"#)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "application/json")
+        .assert_header("vary", "accept");
 
-    let form = send(
-        &router,
-        "POST",
-        "/accepts",
-        &[("content-type", FORM)],
-        b"name=form&tags=a",
-    )
-    .await;
-    assert_eq!(form.status, StatusCode::OK, "{}", form.text());
+    let form = TestRequest::post(&router, "/accepts")
+        .header("content-type", FORM)
+        .body("name=form&tags=a")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     assert!(form.text().contains(r#""name":"form""#));
 }
 
 #[tokio::test]
 async fn accepts_negotiates_the_response_encoding() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/accepts",
-        &[
-            ("content-type", "application/json"),
-            (
-                "accept",
-                "application/json;q=0.5, application/x-www-form-urlencoded",
-            ),
-        ],
-        br#"{"name":"a b","tags":["x","y"]}"#,
-    )
-    .await;
-    assert_eq!(reply.header("content-type"), Some(FORM));
+    let reply = TestRequest::post(&router(), "/accepts")
+        .header("content-type", "application/json")
+        .header(
+            "accept",
+            "application/json;q=0.5, application/x-www-form-urlencoded",
+        )
+        .body(r#"{"name":"a b","tags":["x","y"]}"#)
+        .send()
+        .await
+        .assert_header("content-type", FORM);
     assert_eq!(reply.text(), "name=a+b&tags=x&tags=y");
 }
 
 #[tokio::test]
 async fn text_round_trips() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/text",
-        &[("content-type", "text/plain")],
-        b"hello",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.header("content-type"),
-        Some("text/plain; charset=utf-8")
-    );
+    let reply = TestRequest::post(&router(), "/text")
+        .header("content-type", "text/plain")
+        .body("hello")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "text/plain; charset=utf-8");
     assert_eq!(reply.text(), "HELLO");
 }
 
 #[tokio::test]
 async fn a_declared_content_type_replaces_the_codecs() {
-    let reply = send(&router(), "GET", "/csv", &[], &[]).await;
-    assert_eq!(reply.header("content-type"), Some("text/csv"));
+    let reply = TestRequest::get(&router(), "/csv")
+        .send()
+        .await
+        .assert_header("content-type", "text/csv");
     assert_eq!(reply.text(), "a,b\n1,2\n");
 
-    let reply = send(&router(), "GET", "/problem", &[], &[]).await;
-    assert_eq!(
-        reply.header("content-type"),
-        Some("application/problem+json")
-    );
+    TestRequest::get(&router(), "/problem")
+        .send()
+        .await
+        .assert_header("content-type", "application/problem+json");
 }
 
 #[tokio::test]
 async fn bytes_accept_any_content_type_until_one_is_declared() {
     let router = router();
-    let reply = send(&router, "POST", "/bytes", &[], b"abc").await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.header("content-type"),
-        Some("application/octet-stream")
-    );
-    assert_eq!(reply.body, b"cba");
+    let reply = TestRequest::post(&router, "/bytes")
+        .body("abc")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "application/octet-stream");
+    assert_eq!(reply.body, &b"cba"[..]);
 
-    let wrong = send(
-        &router,
-        "POST",
-        "/png",
-        &[("content-type", "image/jpeg")],
-        b"x",
-    )
-    .await;
-    assert_eq!(wrong.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    let right = send(
-        &router,
-        "POST",
-        "/png",
-        &[("content-type", "image/png")],
-        b"x",
-    )
-    .await;
-    assert_eq!(right.status, StatusCode::OK);
+    TestRequest::post(&router, "/png")
+        .header("content-type", "image/jpeg")
+        .body("x")
+        .send()
+        .await
+        .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    TestRequest::post(&router, "/png")
+        .header("content-type", "image/png")
+        .body("x")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
 }
 
 #[tokio::test]
 async fn json_accepts_structured_suffixes() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/json",
-        &[("content-type", "application/vnd.ruse+json")],
-        br#"{"name":"suffix","tags":[]}"#,
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::CREATED);
+    TestRequest::post(&router(), "/json")
+        .header("content-type", "application/vnd.ruse+json")
+        .body(r#"{"name":"suffix","tags":[]}"#)
+        .send()
+        .await
+        .assert_status(StatusCode::CREATED);
 }
 
 #[tokio::test]
 async fn a_payload_over_its_limit_is_413() {
     let router = router();
-    let json = [("content-type", "application/json")];
-    let over = send(
-        &router,
-        "POST",
-        "/limited",
-        &json,
-        br#"{"name":"a","tags":[]}"#,
-    )
-    .await;
-    assert_eq!(over.status, StatusCode::PAYLOAD_TOO_LARGE);
+    TestRequest::post(&router, "/limited")
+        .header("content-type", "application/json")
+        .body(r#"{"name":"a","tags":[]}"#)
+        .send()
+        .await
+        .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
 
     // Under the limit the body is decoded, and this one is missing `name`.
-    let under = send(&router, "POST", "/limited", &json, br#"{"tags":[]}"#).await;
-    assert_eq!(under.status, StatusCode::BAD_REQUEST);
+    TestRequest::post(&router, "/limited")
+        .header("content-type", "application/json")
+        .body(r#"{"tags":[]}"#)
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
 async fn the_default_limit_applies_to_buffered_payloads() {
     let body = format!(r#"{{"name":"{}","tags":[]}}"#, "x".repeat(3 * 1024 * 1024));
-    let reply = send(
-        &router(),
-        "POST",
-        "/json",
-        &[("content-type", "application/json")],
-        body.as_bytes(),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    TestRequest::post(&router(), "/json")
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[cfg(feature = "xml")]
@@ -405,16 +327,13 @@ mod xml {
                 name: req.payload.name,
             }))
         }));
-        let reply = send(
-            &router,
-            "POST",
-            "/xml",
-            &[("content-type", "text/xml")],
-            b"<user><id>1</id><name>Ferris</name></user>",
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
-        assert_eq!(reply.header("content-type"), Some("application/xml"));
+        let reply = TestRequest::post(&router, "/xml")
+            .header("content-type", "text/xml")
+            .body("<user><id>1</id><name>Ferris</name></user>")
+            .send()
+            .await
+            .assert_status(StatusCode::OK)
+            .assert_header("content-type", "application/xml");
         assert_eq!(reply.text(), "<user><id>2</id><name>Ferris</name></user>");
     }
 }
@@ -437,16 +356,13 @@ mod yaml {
 
     #[tokio::test]
     async fn round_trips_yaml() {
-        let reply = send(
-            &router(),
-            "POST",
-            "/yaml",
-            &[("content-type", "application/yaml")],
-            b"id: 1\nname: Ferris\n",
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
-        assert_eq!(reply.header("content-type"), Some("application/yaml"));
+        let reply = TestRequest::post(&router(), "/yaml")
+            .header("content-type", "application/yaml")
+            .body("id: 1\nname: Ferris\n")
+            .send()
+            .await
+            .assert_status(StatusCode::OK)
+            .assert_header("content-type", "application/yaml");
         assert_eq!(reply.text(), "id: 2\nname: Ferris\n");
     }
 
@@ -457,14 +373,11 @@ mod yaml {
             "text/yaml",
             "text/x-yaml; charset=utf-8",
         ] {
-            let reply = send(
-                &router(),
-                "POST",
-                "/yaml",
-                &[("content-type", content_type)],
-                b"id: 1\nname: Ferris\n",
-            )
-            .await;
+            let reply = TestRequest::post(&router(), "/yaml")
+                .header("content-type", content_type)
+                .body("id: 1\nname: Ferris\n")
+                .send()
+                .await;
             assert_eq!(
                 reply.status,
                 StatusCode::OK,
@@ -472,29 +385,23 @@ mod yaml {
                 reply.text()
             );
         }
-        let json = send(
-            &router(),
-            "POST",
-            "/yaml",
-            &[("content-type", "application/json")],
-            br#"{"id":1,"name":"Ferris"}"#,
-        )
-        .await;
-        assert_eq!(json.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        TestRequest::post(&router(), "/yaml")
+            .header("content-type", "application/json")
+            .body(r#"{"id":1,"name":"Ferris"}"#)
+            .send()
+            .await
+            .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
     #[tokio::test]
     async fn bad_yaml_is_a_body_decode_error() {
-        let reply = send(
-            &router(),
-            "POST",
-            "/yaml",
-            &[("content-type", "application/yaml")],
-            b"id: [not a number\n",
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-        let error: DecodeError = serde_json::from_slice(&reply.body).unwrap();
+        let error: DecodeError = TestRequest::post(&router(), "/yaml")
+            .header("content-type", "application/yaml")
+            .body("id: [not a number\n")
+            .send()
+            .await
+            .assert_status(StatusCode::BAD_REQUEST)
+            .json();
         assert_eq!(error.location, DecodeLocation::Body);
     }
 
@@ -515,17 +422,14 @@ mod yaml {
             previous = name;
         }
         bomb.push_str("id: 1\nname: Ferris\n");
-        let reply = send(
-            &router(),
-            "POST",
-            "/yaml",
-            &[("content-type", "application/yaml")],
-            bomb.as_bytes(),
-        )
-        .await;
         // `User` ignores the unknown keys; the decoder's budget refuses to
         // expand the aliases at all.
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.text());
+        TestRequest::post(&router(), "/yaml")
+            .header("content-type", "application/yaml")
+            .body(bomb)
+            .send()
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
     }
 
     type AcceptsYamlApi =
@@ -540,18 +444,16 @@ mod yaml {
             }))
         }));
         router.validate().unwrap();
-        let reply = send(
-            &router,
-            "GET",
-            "/user",
-            &[("accept", "application/x-yaml")],
-            b"",
-        )
-        .await;
-        assert_eq!(reply.header("content-type"), Some("application/yaml"));
+        let reply = TestRequest::get(&router, "/user")
+            .header("accept", "application/x-yaml")
+            .send()
+            .await
+            .assert_header("content-type", "application/yaml");
         assert_eq!(reply.text(), "id: 1\nname: Ferris\n");
-        let reply = send(&router, "GET", "/user", &[], b"").await;
-        assert_eq!(reply.header("content-type"), Some("application/json"));
+        TestRequest::get(&router, "/user")
+            .send()
+            .await
+            .assert_header("content-type", "application/json");
     }
 }
 
@@ -577,33 +479,24 @@ mod one_of {
     async fn the_content_type_picks_the_alternative() {
         let router = Router::new().with(NoteApi::post("note", "/note").handle(note));
         router.validate().unwrap();
-        let json = send(
-            &router,
-            "POST",
-            "/note",
-            &[("content-type", "application/json")],
-            br#"{"text":"hi"}"#,
-        )
-        .await;
+        let json = TestRequest::post(&router, "/note")
+            .header("content-type", "application/json")
+            .body(r#"{"text":"hi"}"#)
+            .send()
+            .await;
         assert_eq!(json.text(), "json: hi");
-        let text = send(
-            &router,
-            "POST",
-            "/note",
-            &[("content-type", "text/plain")],
-            b"hi",
-        )
-        .await;
+        let text = TestRequest::post(&router, "/note")
+            .header("content-type", "text/plain")
+            .body("hi")
+            .send()
+            .await;
         assert_eq!(text.text(), "text: hi");
-        let other = send(
-            &router,
-            "POST",
-            "/note",
-            &[("content-type", "image/png")],
-            b"hi",
-        )
-        .await;
-        assert_eq!(other.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        TestRequest::post(&router, "/note")
+            .header("content-type", "image/png")
+            .body("hi")
+            .send()
+            .await
+            .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
     type RawOrJsonApi =
@@ -618,23 +511,17 @@ mod one_of {
                     Two::B(bytes) => format!("{} bytes", bytes.len()),
                 }))
             }));
-        let json = send(
-            &router,
-            "POST",
-            "/raw",
-            &[("content-type", "application/json")],
-            br#"{"text":"x"}"#,
-        )
-        .await;
+        let json = TestRequest::post(&router, "/raw")
+            .header("content-type", "application/json")
+            .body(r#"{"text":"x"}"#)
+            .send()
+            .await;
         assert_eq!(json.text(), "json");
-        let png = send(
-            &router,
-            "POST",
-            "/raw",
-            &[("content-type", "image/png")],
-            b"1234",
-        )
-        .await;
+        let png = TestRequest::post(&router, "/raw")
+            .header("content-type", "image/png")
+            .body("1234")
+            .send()
+            .await;
         assert_eq!(png.text(), "4 bytes");
     }
 

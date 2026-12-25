@@ -1,50 +1,12 @@
 //! The predefined errors, bodyless declarations and `on_decode_error`.
 
-use http::{HeaderMap, Request as HttpRequest, StatusCode};
+use http::StatusCode;
 use ruse::{
-    Body, DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Input, Json, Payload, ReplyOf,
-    RequestOf, Response, Responses, Router, response,
+    DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Input, Json, Payload, ReplyOf,
+    RequestOf, Response, Responses, Router, response, test::TestRequest,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
-
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json<T: serde::de::DeserializeOwned>(&self) -> T {
-        serde_json::from_slice(&self.body).unwrap()
-    }
-
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).map(|value| value.to_str().unwrap())
-    }
-}
-
-async fn send(
-    router: &Router,
-    method: &str,
-    uri: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> Reply {
-    let mut builder = HttpRequest::builder().method(method).uri(uri);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let response = router
-        .handle(builder.body(Body::from(body.to_vec())).unwrap())
-        .await;
-    let (parts, body) = response.into_parts();
-    Reply {
-        status: parts.status,
-        headers: parts.headers,
-        body: body.collect().await.unwrap().to_vec(),
-    }
-}
 
 #[test]
 fn every_error_uses_its_tag() {
@@ -187,27 +149,27 @@ async fn no_content_sends_only_a_status() {
         .with(NOT_FOUND.handle(not_found))
         .with(DELETE.handle(delete));
 
-    let reply = send(&router, "GET", "/items/1", &[], b"").await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    let reply = TestRequest::get(&router, "/items/1")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND)
+        .assert_no_header("content-type");
     assert_eq!(reply.body.len(), 0);
-    assert_eq!(reply.header("content-type"), None);
 
-    let reply = send(&router, "DELETE", "/items/1", &[], b"").await;
-    assert_eq!(reply.status, StatusCode::OK);
+    let reply = TestRequest::delete(&router, "/items/1")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_no_header("content-type");
     assert_eq!(reply.body.len(), 0);
-    assert_eq!(reply.header("content-type"), None);
 
     // A tuple of declarations takes `Response::new()` for the ones that
     // aren't bodyless.
-    let reply = send(
-        &Router::new().with(TWO_ERRORS.handle(two_errors)),
-        "GET",
-        "/two-errors",
-        &[],
-        b"",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    let two_errors_router = Router::new().with(TWO_ERRORS.handle(two_errors));
+    let reply = TestRequest::get(&two_errors_router, "/two-errors")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
     assert_eq!(reply.body.len(), 0);
 }
 
@@ -305,32 +267,32 @@ async fn an_endpoint_replaces_its_decode_error() {
         .with(QUERY.handle(query_handler))
         .with(HEADERS.handle(headers_handler));
 
-    let reply = send(
-        &router,
-        "POST",
-        "/items",
-        &[("content-type", "application/json")],
-        b"{",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(reply.header("content-type"), Some("application/json"));
-    let error: ValidationError = reply.json();
+    let error: ValidationError = TestRequest::post(&router, "/items")
+        .header("content-type", "application/json")
+        .body("{")
+        .send()
+        .await
+        .assert_header("content-type", "application/json")
+        .assert_error();
     assert_eq!(error.location, DecodeLocation::Body);
 
-    let reply = send(&router, "GET", "/items/not-a-number/typed", &[], b"").await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let error: ValidationError = reply.json();
+    let error: ValidationError = TestRequest::get(&router, "/items/not-a-number/typed")
+        .send()
+        .await
+        .assert_error();
     assert_eq!(error.location, DecodeLocation::Path);
 
-    let reply = send(&router, "GET", "/items?page=many", &[], b"").await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let error: ValidationError = reply.json();
+    let error: ValidationError = TestRequest::get(&router, "/items?page=many")
+        .send()
+        .await
+        .assert_error();
     assert_eq!(error.location, DecodeLocation::Query);
 
-    let reply = send(&router, "GET", "/versioned", &[("x-version", "many")], b"").await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let error: ValidationError = reply.json();
+    let error: ValidationError = TestRequest::get(&router, "/versioned")
+        .header("x-version", "many")
+        .send()
+        .await
+        .assert_error();
     assert_eq!(error.location, DecodeLocation::Headers);
 }
 
@@ -340,16 +302,12 @@ async fn a_router_default_applies_to_endpoints_added_earlier() {
         .with(CREATE.handle(create))
         .on_decode_error::<ValidationError>();
 
-    let reply = send(
-        &router,
-        "POST",
-        "/items",
-        &[("content-type", "application/json")],
-        b"{",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let error: ValidationError = reply.json();
+    let error: ValidationError = TestRequest::post(&router, "/items")
+        .header("content-type", "application/json")
+        .body("{")
+        .send()
+        .await
+        .assert_error();
     assert_eq!(error.location, DecodeLocation::Body);
 }
 
@@ -367,14 +325,11 @@ async fn an_endpoint_replacement_wins_over_the_router() {
         .with(OWN.handle(|_| async { Ok(Responses::new(Item { id: 0 })) }))
         .on_decode_error::<ValidationError>();
 
-    let reply = send(
-        &router,
-        "POST",
-        "/own-items",
-        &[("content-type", "application/json")],
-        b"{",
-    )
-    .await;
+    let reply = TestRequest::post(&router, "/own-items")
+        .header("content-type", "application/json")
+        .body("{")
+        .send()
+        .await;
     assert_eq!(
         reply.status,
         StatusCode::BAD_REQUEST,
@@ -396,19 +351,13 @@ async fn a_predefined_error_can_replace_the_decode_error() {
 
     let router =
         Router::new().with(TAGGED.handle(|_| async { Ok(Responses::new(Item { id: 0 })) }));
-    let reply = send(
-        &router,
-        "POST",
-        "/tagged",
-        &[("content-type", "application/json")],
-        b"{",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        reply.json::<serde_json::Value>(),
-        serde_json::json!({"_tag": "UnprocessableEntity"})
-    );
+    TestRequest::post(&router, "/tagged")
+        .header("content-type", "application/json")
+        .body("{")
+        .send()
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY)
+        .assert_json(&serde_json::json!({"_tag": "UnprocessableEntity"}));
 }
 
 type EchoApi = Endpoint<Input<(), (), (), Json<CreateItem>>, response::Ok<Item>, ValidationErr>;
@@ -427,25 +376,19 @@ async fn echo(req: RequestOf<EchoApi>) -> ReplyOf<EchoApi> {
 async fn payload_statuses_are_unaffected() {
     let router = Router::new().with(ECHO.handle(echo));
 
-    let reply = send(
-        &router,
-        "POST",
-        "/echo",
-        &[("content-type", "text/plain")],
-        b"{}",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    TestRequest::post(&router, "/echo")
+        .header("content-type", "text/plain")
+        .body("{}")
+        .send()
+        .await
+        .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
-    let reply = send(
-        &router,
-        "POST",
-        "/echo",
-        &[("content-type", "application/json")],
-        br#"{"name":"this is far too long"}"#,
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    TestRequest::post(&router, "/echo")
+        .header("content-type", "application/json")
+        .body(r#"{"name":"this is far too long"}"#)
+        .send()
+        .await
+        .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -559,15 +502,12 @@ async fn bodyless(_req: RequestOf<BodylessApi>) -> ReplyOf<BodylessApi> {
 #[tokio::test]
 async fn a_bodyless_decode_error_replacement_sends_no_body() {
     let router = Router::new().with(BODYLESS.handle(bodyless));
-    let reply = send(
-        &router,
-        "POST",
-        "/bodyless",
-        &[("content-type", "application/json")],
-        b"{",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT);
-    assert!(reply.header("content-type").is_none());
-    assert_eq!(reply.body, Vec::<u8>::new());
+    let reply = TestRequest::post(&router, "/bodyless")
+        .header("content-type", "application/json")
+        .body("{")
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT)
+        .assert_no_header("content-type");
+    assert!(reply.body.is_empty());
 }

@@ -1,6 +1,6 @@
 //! The endpoint that serves the generated document.
 
-use ruse::{Endpoint, Input, Request, Responses, Router, StatusCode};
+use ruse::{Endpoint, Input, Request, Responses, Router, StatusCode, test::TestRequest};
 use ruse_openapi::{Info, generate, json_endpoint};
 
 async fn ok(_request: Request<Input>) -> ruse::Result<Responses<()>> {
@@ -25,28 +25,20 @@ async fn a_repeated_if_none_match_header_still_revalidates() {
     let document = generate(&router, Info::new("Document", "0.1.0")).unwrap();
     let router = router.with(json_endpoint("/openapi.json", document));
 
-    let first = http::Request::builder()
-        .uri("/openapi.json")
-        .body(ruse::Body::empty())
-        .unwrap();
-    let etag = router
-        .handle(first)
+    let etag = TestRequest::get(&router, "/openapi.json")
+        .send()
         .await
-        .headers()
-        .get("etag")
-        .unwrap()
-        .to_str()
+        .header("etag")
         .unwrap()
         .to_owned();
 
-    let request = http::Request::builder()
-        .uri("/openapi.json")
+    let response = TestRequest::get(&router, "/openapi.json")
         .header("if-none-match", "\"stale\"")
         .header("if-none-match", &etag)
-        .body(ruse::Body::empty())
-        .unwrap();
+        .send()
+        .await;
     assert_eq!(
-        router.handle(request).await.status(),
+        response.status,
         StatusCode::NOT_MODIFIED,
         "the matching ETag is in the second field"
     );

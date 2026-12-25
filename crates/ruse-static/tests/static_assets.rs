@@ -4,8 +4,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use http::{Method, Request, Response, StatusCode};
-use ruse::{Body, Router};
+use http::{Method, Response, StatusCode};
+use ruse::{Body, Router, test::TestRequest};
 use ruse_static::{EmbeddedFile, StaticAssets};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -42,33 +42,13 @@ impl Drop for TempSite {
     }
 }
 
-fn request(method: Method, uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    builder.body(Body::empty()).unwrap()
+/// The site as a router's fallback, the way an app mounts it.
+fn site(assets: StaticAssets) -> Router {
+    assets.attach(Router::new())
 }
-
-async fn call(assets: StaticAssets, request: Request<Body>) -> Response<Body> {
-    assets.attach(Router::new()).handle(request).await
-}
-
-fn header(response: &Response<Body>, name: &str) -> Option<String> {
-    response
-        .headers()
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-}
-
-async fn body(response: Response<Body>) -> Vec<u8> {
-    response.into_body().collect().await.unwrap().to_vec()
-}
-
 #[tokio::test]
 async fn serves_files_indexes_and_spa_fallback_with_cache_tiers() {
-    let site = TempSite::new(&[
+    let site_dir = TempSite::new(&[
         ("index.html", "<html>root</html>"),
         ("guide/index.html", "<html>guide</html>"),
         ("assets/app-abc123.js", "console.log('app')"),
@@ -76,66 +56,50 @@ async fn serves_files_indexes_and_spa_fallback_with_cache_tiers() {
         ("robots.txt", "User-agent: *"),
     ]);
 
-    let response = call(site.assets(), request(Method::GET, "/login", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        header(&response, "content-type").as_deref(),
-        Some("text/html; charset=utf-8")
-    );
-    assert_eq!(
-        header(&response, "cache-control").as_deref(),
-        Some("no-cache")
-    );
-    assert_eq!(body(response).await, b"<html>root</html>");
+    let response = TestRequest::get(&site(site_dir.assets()), "/login")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "text/html; charset=utf-8")
+        .assert_header("cache-control", "no-cache");
+    assert_eq!(response.body, b"<html>root</html>"[..]);
 
-    let response = call(site.assets(), request(Method::GET, "/guide", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await, b"<html>guide</html>");
+    let response = TestRequest::get(&site(site_dir.assets()), "/guide")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.body, b"<html>guide</html>"[..]);
 
-    let response = call(
-        site.assets(),
-        request(Method::GET, "/assets/app-abc123.js", &[]),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        header(&response, "content-type").as_deref(),
-        Some("text/javascript; charset=utf-8")
-    );
-    assert_eq!(
-        header(&response, "cache-control").as_deref(),
-        Some("public, max-age=31536000, immutable")
-    );
+    TestRequest::get(&site(site_dir.assets()), "/assets/app-abc123.js")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "text/javascript; charset=utf-8")
+        .assert_header("cache-control", "public, max-age=31536000, immutable");
 
-    let response = call(site.assets(), request(Method::GET, "/favicon.ico", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        header(&response, "content-type").as_deref(),
-        Some("image/x-icon")
-    );
-    assert_eq!(
-        header(&response, "cache-control").as_deref(),
-        Some("public, max-age=3600")
-    );
+    TestRequest::get(&site(site_dir.assets()), "/favicon.ico")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "image/x-icon")
+        .assert_header("cache-control", "public, max-age=3600");
 
-    let response = call(site.assets(), request(Method::GET, "/robots.txt", &[])).await;
-    assert_eq!(
-        header(&response, "content-type").as_deref(),
-        Some("text/plain; charset=utf-8")
-    );
-    assert_eq!(
-        header(&response, "cache-control").as_deref(),
-        Some("public, max-age=3600")
-    );
+    TestRequest::get(&site(site_dir.assets()), "/robots.txt")
+        .send()
+        .await
+        .assert_header("content-type", "text/plain; charset=utf-8")
+        .assert_header("cache-control", "public, max-age=3600");
 }
 
 #[tokio::test]
 async fn revalidates_with_strong_etag() {
-    let site = TempSite::new(&[("index.html", "<html>root</html>")]);
+    let site_dir = TempSite::new(&[("index.html", "<html>root</html>")]);
 
-    let response = call(site.assets(), request(Method::GET, "/", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let etag = header(&response, "etag").expect("ETag header");
+    let response = TestRequest::get(&site(site_dir.assets()), "/")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    let etag = response.header("etag").expect("ETag header").to_owned();
     assert!(etag.starts_with('"') && etag.ends_with('"'));
 
     for value in [
@@ -144,54 +108,47 @@ async fn revalidates_with_strong_etag() {
         format!("\"stale\", W/{etag}"),
         String::from("*"),
     ] {
-        let response = call(
-            site.assets(),
-            request(Method::GET, "/", &[("if-none-match", value.as_str())]),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{value}");
-        assert_eq!(header(&response, "etag").as_deref(), Some(etag.as_str()));
-        assert_eq!(
-            header(&response, "cache-control").as_deref(),
-            Some("no-cache")
-        );
-        assert_eq!(body(response).await.len(), 0);
+        let response = TestRequest::get(&site(site_dir.assets()), "/")
+            .header("if-none-match", &value)
+            .send()
+            .await;
+        assert_eq!(response.status, StatusCode::NOT_MODIFIED, "{value}");
+        let response = response
+            .assert_header("etag", &etag)
+            .assert_header("cache-control", "no-cache");
+        assert_eq!(response.body.len(), 0);
     }
 
-    let response = call(
-        site.assets(),
-        request(Method::GET, "/", &[("if-none-match", "\"stale\"")]),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await, b"<html>root</html>");
+    let response = TestRequest::get(&site(site_dir.assets()), "/")
+        .header("if-none-match", "\"stale\"")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.body, b"<html>root</html>"[..]);
 }
 
 #[tokio::test]
 async fn serves_head_without_a_body() {
-    let site = TempSite::new(&[("index.html", "<html>root</html>"), ("favicon.ico", "icon")]);
+    let site_dir = TempSite::new(&[("index.html", "<html>root</html>"), ("favicon.ico", "icon")]);
 
-    let response = call(site.assets(), request(Method::HEAD, "/favicon.ico", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        header(&response, "content-type").as_deref(),
-        Some("image/x-icon")
-    );
-    assert_eq!(
-        header(&response, "cache-control").as_deref(),
-        Some("public, max-age=3600")
-    );
-    assert!(header(&response, "etag").is_some());
-    assert_eq!(header(&response, "content-length").as_deref(), Some("4"));
-    assert_eq!(body(response).await.len(), 0);
+    let response = TestRequest::head(&site(site_dir.assets()), "/favicon.ico")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "image/x-icon")
+        .assert_header("cache-control", "public, max-age=3600")
+        .assert_header("content-length", "4");
+    assert!(response.header("etag").is_some());
+    assert_eq!(response.body.len(), 0);
 
-    let direct = site
-        .assets()
-        .serve(&request(Method::HEAD, "/favicon.ico", &[]));
-    assert_eq!(direct.status(), StatusCode::OK);
-    assert!(header(&direct, "etag").is_some());
-    assert_eq!(header(&direct, "content-length").as_deref(), Some("4"));
-    assert_eq!(body(direct).await.len(), 0);
+    // `StaticAssets` is a test service itself, so this calls `serve` directly.
+    let direct = TestRequest::head(&site_dir.assets(), "/favicon.ico")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-length", "4");
+    assert!(direct.header("etag").is_some());
+    assert_eq!(direct.body.len(), 0);
 }
 
 #[tokio::test]
@@ -228,25 +185,27 @@ async fn head_reaches_layers_with_the_representation_body() {
         }
     }
 
-    let site = TempSite::new(&[
+    let site_dir = TempSite::new(&[
         ("index.html", "<html>root</html>"),
         ("logo.png", "not really a png"),
     ]);
     let capture = Capture(Arc::new(Mutex::new(None)), |_, content_type| {
         content_type.starts_with("text/")
     });
-    let router = site.assets().attach(Router::new()).layer(capture.clone());
+    let router = site(site_dir.assets()).layer(capture.clone());
 
-    let response = router.handle(request(Method::HEAD, "/", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await.len(), 0);
+    let response = TestRequest::head(&router, "/")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.body.len(), 0);
     assert_eq!(
         capture.0.lock().unwrap().as_deref(),
         Some(b"<html>root</html>".as_slice())
     );
 
     let capture = Capture(Arc::new(Mutex::new(None)), |_, _| true);
-    let assets = site.assets();
+    let assets = site_dir.assets();
     let router = Router::new()
         .fallback(move |request| {
             let assets = assets.clone();
@@ -254,9 +213,11 @@ async fn head_reaches_layers_with_the_representation_body() {
         })
         .layer(capture.clone());
 
-    let response = router.handle(request(Method::HEAD, "/", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await.len(), 0);
+    let response = TestRequest::head(&router, "/")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.body.len(), 0);
     assert_eq!(
         capture.0.lock().unwrap().as_deref(),
         Some(b"<html>root</html>".as_slice())
@@ -264,32 +225,39 @@ async fn head_reaches_layers_with_the_representation_body() {
 
     // Layers that don't read HEAD bodies don't make the site build one.
     let capture = Capture(Arc::new(Mutex::new(None)), |_, _| false);
-    let router = site.assets().attach(Router::new()).layer(capture.clone());
-    let response = router.handle(request(Method::HEAD, "/", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let router = site(site_dir.assets()).layer(capture.clone());
+    TestRequest::head(&router, "/")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     assert_eq!(capture.0.lock().unwrap().as_deref(), Some(b"".as_slice()));
 
     // Nor do layers that only read other content types.
     let capture = Capture(Arc::new(Mutex::new(None)), |_, content_type| {
         content_type.starts_with("text/")
     });
-    let router = site.assets().attach(Router::new()).layer(capture.clone());
-    let response = router.handle(request(Method::HEAD, "/logo.png", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let router = site(site_dir.assets()).layer(capture.clone());
+    TestRequest::head(&router, "/logo.png")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     assert_eq!(capture.0.lock().unwrap().as_deref(), Some(b"".as_slice()));
 
     // Layers decide per request, against the original request's headers.
     let capture = Capture(Arc::new(Mutex::new(None)), |request, _| {
         request.headers().contains_key("x-read-head")
     });
-    let router = site.assets().attach(Router::new()).layer(capture.clone());
-    let response = router.handle(request(Method::HEAD, "/", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let router = site(site_dir.assets()).layer(capture.clone());
+    TestRequest::head(&router, "/")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     assert_eq!(capture.0.lock().unwrap().as_deref(), Some(b"".as_slice()));
-    let response = router
-        .handle(request(Method::HEAD, "/", &[("x-read-head", "1")]))
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    TestRequest::head(&router, "/")
+        .header("x-read-head", "1")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     assert_eq!(
         capture.0.lock().unwrap().as_deref(),
         Some(b"<html>root</html>".as_slice())
@@ -298,35 +266,34 @@ async fn head_reaches_layers_with_the_representation_body() {
 
 #[tokio::test]
 async fn empty_files_match_between_get_and_head_when_identity_is_refused() {
-    let site = TempSite::new(&[("index.html", "<html>root</html>"), ("empty.css", "")]);
-    let router = site
-        .assets()
-        .attach(Router::new())
-        .layer(ruse::Compression::new());
-    let refuse_identity = [("accept-encoding", "br, identity;q=0")];
+    let site_dir = TempSite::new(&[("index.html", "<html>root</html>"), ("empty.css", "")]);
+    let router = site(site_dir.assets()).layer(ruse::Compression::new());
 
     for method in [Method::GET, Method::HEAD] {
-        let response = router
-            .handle(request(method.clone(), "/empty.css", &refuse_identity))
+        let response = TestRequest::new(&router, method.clone(), "/empty.css")
+            .header("accept-encoding", "br, identity;q=0")
+            .send_streaming()
             .await;
-        assert_eq!(response.status(), StatusCode::OK, "{method}");
+        assert_eq!(response.status, StatusCode::OK, "{method}");
         // `HEAD` states the length; `GET` leaves it to the server.
-        let length = (method == Method::HEAD).then(|| "0".to_owned());
-        assert_eq!(header(&response, "content-length"), length, "{method}");
-        assert_eq!(header(&response, "content-encoding"), None, "{method}");
-        assert_eq!(response.body().size_hint().exact(), Some(0), "{method}");
+        let length = (method == Method::HEAD).then_some("0");
+        assert_eq!(response.header("content-length"), length, "{method}");
+        assert_eq!(response.header("content-encoding"), None, "{method}");
+        assert_eq!(response.size_hint().exact(), Some(0), "{method}");
     }
 }
 
 #[tokio::test]
 async fn get_leaves_content_length_to_the_server_so_layers_can_rewrite_bodies() {
-    let site = TempSite::new(&[("index.html", "<html>root</html>")]);
+    let site_dir = TempSite::new(&[("index.html", "<html>root</html>")]);
 
-    let response = call(site.assets(), request(Method::GET, "/", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(header(&response, "content-length"), None);
+    let response = TestRequest::get(&site(site_dir.assets()), "/")
+        .send_streaming()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.header("content-length"), None);
     assert_eq!(
-        response.body().size_hint().exact(),
+        response.size_hint().exact(),
         Some(b"<html>root</html>".len() as u64)
     );
 }
@@ -334,40 +301,37 @@ async fn get_leaves_content_length_to_the_server_so_layers_can_rewrite_bodies() 
 #[tokio::test]
 async fn not_modified_omits_content_type_but_stays_consistent_under_compression() {
     let html = format!("<html>{}</html>", "a".repeat(4096));
-    let site = TempSite::new(&[("index.html", &html), ("logo.png", "not really a png")]);
-    let router = site
-        .assets()
-        .attach(Router::new())
-        .layer(ruse::Compression::new());
-    let accept = ("accept-encoding", "br");
+    let site_dir = TempSite::new(&[("index.html", &html), ("logo.png", "not really a png")]);
+    let router = site(site_dir.assets()).layer(ruse::Compression::new());
 
     for path in ["/", "/logo.png"] {
-        let ok = router.handle(request(Method::GET, path, &[accept])).await;
-        assert_eq!(ok.status(), StatusCode::OK, "{path}");
-        let etag = header(&ok, "etag").unwrap();
-        let vary = header(&ok, "vary");
-
-        let not_modified = router
-            .handle(request(
-                Method::GET,
-                path,
-                &[accept, ("if-none-match", &etag)],
-            ))
+        let ok = TestRequest::get(&router, path)
+            .header("accept-encoding", "br")
+            .send()
             .await;
-        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED, "{path}");
-        assert_eq!(header(&not_modified, "content-type"), None, "{path}");
-        assert_eq!(header(&not_modified, "etag"), Some(etag), "{path}");
-        assert_eq!(header(&not_modified, "vary"), vary, "{path}");
+        assert_eq!(ok.status, StatusCode::OK, "{path}");
+        let etag = ok.header("etag").unwrap();
+        let vary = ok.header("vary");
+
+        let not_modified = TestRequest::get(&router, path)
+            .header("accept-encoding", "br")
+            .header("if-none-match", etag)
+            .send()
+            .await;
+        assert_eq!(not_modified.status, StatusCode::NOT_MODIFIED, "{path}");
+        assert_eq!(not_modified.header("content-type"), None, "{path}");
+        assert_eq!(not_modified.header("etag"), Some(etag), "{path}");
+        assert_eq!(not_modified.header("vary"), vary, "{path}");
     }
 
-    let direct = site
-        .assets()
-        .serve(&request(Method::GET, "/", &[("if-none-match", "*")]));
-    assert_eq!(direct.status(), StatusCode::NOT_MODIFIED);
+    let direct = TestRequest::get(&site_dir.assets(), "/")
+        .header("if-none-match", "*")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_MODIFIED);
     assert_eq!(
         direct
-            .extensions()
-            .get::<ruse::NotModifiedContentType>()
+            .extension::<ruse::NotModifiedContentType>()
             .map(|content_type| content_type.0.clone()),
         Some(http::HeaderValue::from_static("text/html; charset=utf-8"))
     );
@@ -378,44 +342,43 @@ async fn large_files_are_streamed_consistently_under_compression() {
     // Above the streaming threshold but small enough to be hashed in memory
     // on the first request, before its `ETag` is cached.
     let css = "a".repeat(300 * 1024);
-    let site = TempSite::new(&[("index.html", "<html>root</html>"), ("big.css", &css)]);
-    let router = site
-        .assets()
-        .attach(Router::new())
-        .layer(ruse::Compression::new());
-    let accept = [("accept-encoding", "br")];
+    let site_dir = TempSite::new(&[("index.html", "<html>root</html>"), ("big.css", &css)]);
+    let router = site(site_dir.assets()).layer(ruse::Compression::new());
     let length = css.len().to_string();
 
     for attempt in 0..2 {
-        let response = router
-            .handle(request(Method::GET, "/big.css", &accept))
+        let response = TestRequest::get(&router, "/big.css")
+            .header("accept-encoding", "br")
+            .send_streaming()
             .await;
-        assert_eq!(response.status(), StatusCode::OK, "GET {attempt}");
-        assert_eq!(header(&response, "content-encoding"), None, "GET {attempt}");
-        assert_eq!(header(&response, "content-length"), None, "GET {attempt}");
+        assert_eq!(response.status, StatusCode::OK, "GET {attempt}");
+        assert_eq!(response.header("content-encoding"), None, "GET {attempt}");
+        assert_eq!(response.header("content-length"), None, "GET {attempt}");
         assert_eq!(
-            response.body().size_hint().exact(),
+            response.size_hint().exact(),
             Some(css.len() as u64),
             "GET {attempt}"
         );
-        assert_eq!(body(response).await.len(), css.len(), "GET {attempt}");
+        assert_eq!(
+            response.collect().await.body.len(),
+            css.len(),
+            "GET {attempt}"
+        );
     }
 
-    let response = router
-        .handle(request(Method::HEAD, "/big.css", &accept))
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(header(&response, "content-encoding"), None);
-    assert_eq!(
-        header(&response, "content-length").as_deref(),
-        Some(length.as_str())
-    );
-    assert_eq!(body(response).await.len(), 0);
+    let response = TestRequest::head(&router, "/big.css")
+        .header("accept-encoding", "br")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_no_header("content-encoding")
+        .assert_header("content-length", &length);
+    assert_eq!(response.body.len(), 0);
 }
 
 #[tokio::test]
 async fn does_not_swallow_protocol_404s() {
-    let site = TempSite::new(&[
+    let site_dir = TempSite::new(&[
         ("index.html", "<html>root</html>"),
         ("oauth-client.json", "{}"),
     ]);
@@ -426,95 +389,105 @@ async fn does_not_swallow_protocol_404s() {
         "/.well-known/missing",
         "/.well-known",
     ] {
-        let response = call(site.assets(), request(Method::GET, path, &[])).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
-        assert!(body(response).await.is_empty(), "{path}");
+        let response = TestRequest::get(&site(site_dir.assets()), path)
+            .send()
+            .await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{path}");
+        assert!(response.body.is_empty(), "{path}");
     }
 
     for prefix in ["/oauth", "oauth", "/oauth/"] {
-        let response = call(
-            site.assets().exclude_prefix(prefix),
-            request(Method::GET, "/oauth/missing", &[]),
+        let response = TestRequest::get(
+            &site(site_dir.assets().exclude_prefix(prefix)),
+            "/oauth/missing",
         )
+        .send()
         .await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{prefix}");
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{prefix}");
     }
 
     for path in ["/%61pi/missing", "/api%2Fmissing", "//api/missing"] {
-        let response = call(site.assets(), request(Method::GET, path, &[])).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
-        assert!(body(response).await.is_empty(), "{path}");
+        let response = TestRequest::get(&site(site_dir.assets()), path)
+            .send()
+            .await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{path}");
+        assert!(response.body.is_empty(), "{path}");
     }
 
-    let response = call(
-        site.assets().exclude_prefix("/oauth"),
-        request(Method::GET, "/%6fauth/missing", &[]),
+    TestRequest::get(
+        &site(site_dir.assets().exclude_prefix("/oauth")),
+        "/%6fauth/missing",
     )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    .send()
+    .await
+    .assert_status(StatusCode::NOT_FOUND);
 
-    let response = call(site.assets(), request(Method::POST, "/api/missing", &[])).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body(response).await, b"");
+    let response = TestRequest::post(&site(site_dir.assets()), "/api/missing")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(response.body, b""[..]);
 
-    let response = call(
-        site.assets().exclude_prefix("/oauth"),
-        request(Method::POST, "/oauth/missing", &[]),
+    TestRequest::post(
+        &site(site_dir.assets().exclude_prefix("/oauth")),
+        "/oauth/missing",
     )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    .send()
+    .await
+    .assert_status(StatusCode::NOT_FOUND);
 
-    let response = call(site.assets(), request(Method::POST, "/login", &[])).await;
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(header(&response, "allow").as_deref(), Some("GET, HEAD"));
+    TestRequest::post(&site(site_dir.assets()), "/login")
+        .send()
+        .await
+        .assert_status(StatusCode::METHOD_NOT_ALLOWED)
+        .assert_header("allow", "GET, HEAD");
 }
 
 #[tokio::test]
 async fn other_methods_return_404_when_the_path_is_not_servable() {
     let without_index = TempSite::new(&[("favicon.ico", "icon")]);
 
-    let response = call(
-        without_index.assets(),
-        request(Method::POST, "/missing", &[]),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    TestRequest::post(&site(without_index.assets()), "/missing")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 
-    let response = call(
-        without_index.assets(),
-        request(Method::POST, "/favicon.ico", &[]),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    TestRequest::post(&site(without_index.assets()), "/favicon.ico")
+        .send()
+        .await
+        .assert_status(StatusCode::METHOD_NOT_ALLOWED);
 
-    let site = TempSite::new(&[("index.html", "<html>root</html>"), ("favicon.ico", "icon")]);
-    let assets = site.assets().without_spa_fallback();
+    let site_dir = TempSite::new(&[("index.html", "<html>root</html>"), ("favicon.ico", "icon")]);
+    let router = site(site_dir.assets().without_spa_fallback());
 
-    let response = call(assets.clone(), request(Method::GET, "/missing", &[])).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    TestRequest::get(&router, "/missing")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 
-    let response = call(assets, request(Method::POST, "/missing", &[])).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    TestRequest::post(&router, "/missing")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 
     let long_segment = "a".repeat(300);
-    let response = call(
-        site.assets().without_spa_fallback(),
-        request(Method::GET, &format!("/{long_segment}"), &[]),
+    TestRequest::get(
+        &site(site_dir.assets().without_spa_fallback()),
+        format!("/{long_segment}"),
     )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    .send()
+    .await
+    .assert_status(StatusCode::NOT_FOUND);
 
-    let response = call(
-        without_index.assets(),
-        request(Method::GET, "/favicon.ico/", &[]),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    TestRequest::get(&site(without_index.assets()), "/favicon.ico/")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn rejects_path_traversal() {
-    let site = TempSite::new(&[
+    let site_dir = TempSite::new(&[
         ("index.html", "<html>root</html>"),
         ("secret.txt", "secret"),
         ("assets/app.js", "app"),
@@ -530,10 +503,11 @@ async fn rejects_path_traversal() {
         "/C:/secret.txt",
         "/C:..%2Fsecret.txt",
     ] {
-        let response = call(site.assets(), request(Method::GET, path, &[])).await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
-        let bytes = body(response).await;
-        assert_eq!(bytes.len(), 0, "{path}");
+        let response = TestRequest::get(&site(site_dir.assets()), path)
+            .send()
+            .await;
+        assert_eq!(response.status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(response.body.len(), 0, "{path}");
     }
 }
 
@@ -544,24 +518,21 @@ async fn streams_large_disk_files_in_bounded_chunks() {
     let contents: Vec<u8> = (0..3 * 1024 * 1024)
         .map(|index| u8::try_from(index % 251).unwrap())
         .collect();
-    let site = TempSite::new(&[]);
-    fs::create_dir_all(&site.root).unwrap();
-    fs::write(site.root.join("big.bin"), &contents).unwrap();
+    let site_dir = TempSite::new(&[]);
+    fs::create_dir_all(&site_dir.root).unwrap();
+    fs::write(site_dir.root.join("big.bin"), &contents).unwrap();
 
-    let response = call(site.assets(), request(Method::GET, "/big.bin", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
     let expected_etag = ruse_static::etag(&contents);
-    assert_eq!(
-        header(&response, "etag").as_deref(),
-        Some(expected_etag.as_str())
-    );
-    let mut body = response.into_body();
-    assert_eq!(body.size_hint().exact(), Some(contents.len() as u64));
+    let mut response = TestRequest::get(&site(site_dir.assets()), "/big.bin")
+        .send_streaming()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.header("etag"), Some(expected_etag.as_str()));
+    assert_eq!(response.size_hint().exact(), Some(contents.len() as u64));
 
     let mut collected = Vec::new();
     let mut chunks = 0;
-    while let Some(chunk) = body.chunk().await {
-        let chunk = chunk.unwrap();
+    while let Some(chunk) = response.next_chunk().await {
         assert!(chunk.len() <= 64 * 1024);
         collected.extend_from_slice(&chunk);
         chunks += 1;
@@ -574,33 +545,34 @@ async fn streams_large_disk_files_in_bounded_chunks() {
 /// with the same length still changes it.
 #[tokio::test]
 async fn cached_disk_etags_follow_rewrites() {
-    let site = TempSite::new(&[("page.txt", "version one")]);
-    let assets = site.assets();
+    let site_dir = TempSite::new(&[("page.txt", "version one")]);
+    let assets = site_dir.assets();
     // Files changed in the last two seconds are never cached.
     std::thread::sleep(std::time::Duration::from_millis(2200));
 
-    let first = call(assets.clone(), request(Method::GET, "/page.txt", &[])).await;
-    let first_etag = header(&first, "etag").unwrap();
+    let first = TestRequest::get(&site(assets.clone()), "/page.txt")
+        .send()
+        .await;
+    let first_etag = first.header("etag").unwrap().to_owned();
     assert_eq!(first_etag, ruse_static::etag(b"version one"));
-    assert_eq!(body(first).await, b"version one");
+    assert_eq!(first.body, b"version one"[..]);
 
     // Served again from the cached tag; a match is a `304`.
-    let cached = call(
-        assets.clone(),
-        request(Method::GET, "/page.txt", &[("if-none-match", &first_etag)]),
-    )
-    .await;
-    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+    TestRequest::get(&site(assets.clone()), "/page.txt")
+        .header("if-none-match", &first_etag)
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_MODIFIED);
 
     // Same length, rewritten in place: the change time moves, so the cached
     // tag is not reused.
-    fs::write(site.root.join("page.txt"), "version two").unwrap();
-    let second = call(assets, request(Method::GET, "/page.txt", &[])).await;
+    fs::write(site_dir.root.join("page.txt"), "version two").unwrap();
+    let second = TestRequest::get(&site(assets), "/page.txt").send().await;
     assert_eq!(
-        header(&second, "etag").unwrap(),
+        second.header("etag").unwrap(),
         ruse_static::etag(b"version two")
     );
-    assert_eq!(body(second).await, b"version two");
+    assert_eq!(second.body, b"version two"[..]);
 }
 
 #[tokio::test]
@@ -616,39 +588,36 @@ async fn serves_embedded_files() {
         },
     ];
 
-    let assets = StaticAssets::embedded(FILES);
+    let router = site(StaticAssets::embedded(FILES));
 
-    let response = call(
-        assets.clone(),
-        request(Method::GET, "/assets/app-123.css", &[]),
+    let response = TestRequest::get(&router, "/assets/app-123.css")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "text/css; charset=utf-8");
+    assert_eq!(response.body, b"body { color: red; }"[..]);
+
+    let response = TestRequest::get(&router, "/settings")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    let etag = response.header("etag").expect("ETag header");
+    assert_eq!(response.body, b"<html>embedded</html>"[..]);
+
+    TestRequest::get(&router, "/settings")
+        .header("if-none-match", etag)
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_MODIFIED);
+
+    let response = TestRequest::get(
+        &site(StaticAssets::embedded(FILES).spa_index("/index.html")),
+        "/settings",
     )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        header(&response, "content-type").as_deref(),
-        Some("text/css; charset=utf-8")
-    );
-    assert_eq!(body(response).await, b"body { color: red; }");
-
-    let response = call(assets.clone(), request(Method::GET, "/settings", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let etag = header(&response, "etag").expect("ETag header");
-    assert_eq!(body(response).await, b"<html>embedded</html>");
-
-    let response = call(
-        assets,
-        request(Method::GET, "/settings", &[("if-none-match", &etag)]),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
-
-    let response = call(
-        StaticAssets::embedded(FILES).spa_index("/index.html"),
-        request(Method::GET, "/settings", &[]),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await, b"<html>embedded</html>");
+    .send()
+    .await
+    .assert_status(StatusCode::OK);
+    assert_eq!(response.body, b"<html>embedded</html>"[..]);
 }
 
 #[tokio::test]
@@ -672,67 +641,69 @@ async fn mounts_multiple_asset_sets_under_prefixes() {
     let router =
         StaticAssets::embedded(WEB).attach(Router::new().nest("/docs", docs.into_router()));
 
-    let response = router
-        .handle(request(Method::GET, "/docs/guide", &[]))
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await, b"<html>docs</html>");
+    let response = TestRequest::get(&router, "/docs/guide")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.body, b"<html>docs</html>"[..]);
 
-    let response = router
-        .handle(request(Method::GET, "/docs/assets/app.js", &[]))
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        header(&response, "content-type").as_deref(),
-        Some("text/javascript; charset=utf-8")
-    );
-    assert_eq!(
-        header(&response, "cache-control").as_deref(),
-        Some("public, max-age=31536000, immutable")
-    );
-    assert_eq!(body(response).await, b"console.log('docs')");
+    let response = TestRequest::get(&router, "/docs/assets/app.js")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "text/javascript; charset=utf-8")
+        .assert_header("cache-control", "public, max-age=31536000, immutable");
+    assert_eq!(response.body, b"console.log('docs')"[..]);
 
-    let response = router
-        .handle(request(Method::GET, "/docs/api/missing", &[]))
-        .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body(response).await, b"");
+    let response = TestRequest::get(&router, "/docs/api/missing")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(response.body, b""[..]);
 
-    let response = router.handle(request(Method::GET, "/login", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await, b"<html>web</html>");
+    let response = TestRequest::get(&router, "/login")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.body, b"<html>web</html>"[..]);
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn does_not_follow_symlinks_out_of_the_root() {
     let outside = TempSite::new(&[("secret.txt", "secret")]);
-    let site = TempSite::new(&[
+    let site_dir = TempSite::new(&[
         ("index.html", "<html>root</html>"),
         ("assets/app.js", "app"),
     ]);
-    std::os::unix::fs::symlink(outside.root.join("secret.txt"), site.root.join("leak.txt"))
-        .unwrap();
-    std::os::unix::fs::symlink(&outside.root, site.root.join("outside")).unwrap();
-    std::os::unix::fs::symlink(site.root.join("assets/app.js"), site.root.join("alias.js"))
-        .unwrap();
+    std::os::unix::fs::symlink(
+        outside.root.join("secret.txt"),
+        site_dir.root.join("leak.txt"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&outside.root, site_dir.root.join("outside")).unwrap();
+    std::os::unix::fs::symlink(
+        site_dir.root.join("assets/app.js"),
+        site_dir.root.join("alias.js"),
+    )
+    .unwrap();
 
     for path in ["/leak.txt", "/outside/secret.txt"] {
-        let assets = site.assets().without_spa_fallback();
-        let response = call(assets, request(Method::GET, path, &[])).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        let router = site(site_dir.assets().without_spa_fallback());
+        let response = TestRequest::get(&router, path).send().await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{path}");
     }
 
     // A symlink that stays inside the root is still served.
-    let response = call(site.assets(), request(Method::GET, "/alias.js", &[])).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await, b"app");
+    let response = TestRequest::get(&site(site_dir.assets()), "/alias.js")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.body, b"app"[..]);
 }
 
 #[tokio::test]
 async fn test_request_calls_static_assets_directly() {
-    use ruse::test::TestRequest;
-
     static FILES: &[EmbeddedFile] = &[EmbeddedFile {
         path: "app.js",
         bytes: b"console.log(1)",

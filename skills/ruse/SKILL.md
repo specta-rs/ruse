@@ -296,13 +296,22 @@ let error = TestRequest::get(&router, "/users/0").send().await.assert_error::<Us
 - Builders: `get/post/put/patch/delete/head/options(&svc, path)`,
   `method(&svc, "PROPFIND" | Method, path)`, `.query(&value)`,
   `.cookie(name, value)`, `.json(&v)`, `.form(&[(k, v)])`,
-  `.encoded(codec::Form, &v)` (any codec), `.body(raw)`, `.unchecked()`
-  (skip router validation to test an invalid router).
+  `.encoded(codec::Form, &v)` (any codec), `.multipart(&form)` (a
+  `Serialize` struct with `File` fields, encoded like the client),
+  `.extension(value)` (a request extension such as a `Spawner` or `Timer`),
+  `.header_value(name, HeaderValue)` (non-UTF-8 bytes),
+  `.body(raw)`, `.unchecked()` (skip router validation to test an invalid
+  router).
 - Response: `status`, `headers`, `body`, `text()`, `json::<T>()`,
-  `assert_json(&expected)`, `assert_no_header(name)`, `cookie(name)`.
+  `assert_json(&expected)`, `assert_no_header(name)`,
+  `header_all(name)` / `assert_header_all(name, &[..])` (every value of a
+  repeated header such as `Vary`), `cookie(name)`, `extension::<T>()`
+  (a response extension such as `ruse::Panicked`).
 - Streams: `.send_streaming().await` → `TestStream` with `next_chunk()`,
   `next_event()` / `sse_events()` (parsed `SseEvent { event, data, id,
-  retry }`), `collect()`.
+  retry }`), `try_next_chunk()` (returns a body error instead of panicking),
+  `size_hint()`, `extensions` (such as a WebSocket `OnUpgrade`),
+  `collect()`.
 - Targets: anything implementing `ruse::test::TestService`: `Router`,
   `ruse_static::StaticAssets`, or a closure
   `|req: http::Request<Body>| async { http::Response<Body> }`.

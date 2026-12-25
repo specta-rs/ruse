@@ -1,10 +1,10 @@
 //! Router matching and runtime behaviour, driven directly with `http` values.
 
-use http::{HeaderMap, HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode};
+use http::{HeaderValue, Response as HttpResponse, StatusCode};
 use ruse::{
     Annotation, Body, Bytes, DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Input,
     Json, NoPayload, Payload, ReplyOf, Request, RequestOf, Response, Responses, Result, Router,
-    WithHeaders, client::Args, response, status,
+    WithHeaders, client::Args, response, status, test::TestRequest,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -274,79 +274,48 @@ fn router() -> Router {
         .with(BYTES.handle(bytes))
 }
 
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Vec<u8>,
-}
-
-async fn send(
-    router: &Router,
-    method: &str,
-    uri: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> Reply {
-    let mut builder = HttpRequest::builder().method(method).uri(uri);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let request = builder.body(Body::from(body.to_vec())).unwrap();
-    let response = router.handle(request).await;
-    let (parts, body) = response.into_parts();
-    Reply {
-        status: parts.status,
-        headers: parts.headers,
-        body: body.collect().await.unwrap().to_vec(),
-    }
-}
-
-fn json<T: serde::de::DeserializeOwned>(reply: &Reply) -> T {
-    serde_json::from_slice(&reply.body).unwrap_or_else(|error| {
-        panic!(
-            "expected JSON body, got {:?}: {error}",
-            String::from_utf8_lossy(&reply.body)
-        )
-    })
-}
-
 #[tokio::test]
 async fn routes_by_method_and_path() {
     let router = router();
 
-    let reply = send(&router, "GET", "/users/42", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.headers.get("content-type").unwrap(),
-        "application/json"
-    );
-    let user: User = json(&reply);
+    let user: User = TestRequest::get(&router, "/users/42")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "application/json")
+        .json();
     assert_eq!(user.id, 42);
     assert_eq!(user.name, "anonymous");
 }
 
 #[tokio::test]
 async fn decodes_path_percent_escapes() {
-    let reply = send(&router(), "GET", "/users/4%32", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let user: User = json(&reply);
+    let user: User = TestRequest::get(&router(), "/users/4%32")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!(user.id, 42);
 }
 
 #[tokio::test]
 async fn decodes_query_into_option_and_repeated_vec() {
-    let reply = send(&router(), "GET", "/users?page=2&tag=a&tag=b", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let page: UserPage = json(&reply);
+    let page: UserPage = TestRequest::get(&router(), "/users?page=2&tag=a&tag=b")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!(page.page, 2);
     assert_eq!(page.tags, ["a", "b"]);
 }
 
 #[tokio::test]
 async fn missing_query_option_is_none_and_url_decoding_works() {
-    let reply = send(&router(), "GET", "/users?tag=a+b%21", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let page: UserPage = json(&reply);
+    let page: UserPage = TestRequest::get(&router(), "/users?tag=a+b%21")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!(page.page, 0);
     assert_eq!(page.tags, ["a b!"]);
 }
@@ -356,9 +325,11 @@ async fn missing_query_option_is_none_and_url_decoding_works() {
 // scalar keeps its default and an `Option` stays `None`.
 #[tokio::test]
 async fn an_absent_query_list_is_empty() {
-    let reply = send(&router(), "GET", "/search?term=a", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let search: Search = json(&reply);
+    let search: Search = TestRequest::get(&router(), "/search?term=a")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!(search.term, "a");
     assert_eq!(search.limit, 10);
     assert_eq!(search.tags, None);
@@ -369,9 +340,11 @@ async fn an_absent_query_list_is_empty() {
 // rule doesn't hide a genuinely missing value.
 #[tokio::test]
 async fn an_absent_required_query_scalar_is_a_decode_error() {
-    let reply = send(&router(), "GET", "/search?ids=1", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    let error: DecodeError = json(&reply);
+    let error: DecodeError = TestRequest::get(&router(), "/search?ids=1")
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST)
+        .json();
     assert_eq!(error.location, DecodeLocation::Query);
     assert!(error.message.contains("missing field `term`"), "{error}");
 }
@@ -403,219 +376,220 @@ async fn a_client_sends_an_empty_query_list_as_no_key() {
 
 #[tokio::test]
 async fn decodes_headers_case_insensitively() {
-    let reply = send(
-        &router(),
-        "GET",
-        "/users/1",
-        &[("X-Request-Id", "abc")],
-        &[],
-    )
-    .await;
-    let user: User = json(&reply);
+    let user: User = TestRequest::get(&router(), "/users/1")
+        .header("X-Request-Id", "abc")
+        .send()
+        .await
+        .json();
     assert_eq!(user.name, "abc");
 }
 
 #[tokio::test]
 async fn unknown_path_is_404() {
-    let reply = send(&router(), "GET", "/nope", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
-    assert_eq!(reply.body, Vec::<u8>::new());
+    let reply = TestRequest::get(&router(), "/nope")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    assert!(reply.body.is_empty());
 }
 
 #[tokio::test]
 async fn wrong_method_is_405_with_allow() {
-    let reply = send(&router(), "PUT", "/users", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
-    // `HEAD` is allowed wherever `GET` is, even without a `HEAD` endpoint.
-    assert_eq!(reply.headers.get("allow").unwrap(), "GET, HEAD, POST");
+    TestRequest::put(&router(), "/users")
+        .send()
+        .await
+        .assert_status(StatusCode::METHOD_NOT_ALLOWED)
+        // `HEAD` is allowed wherever `GET` is, even without a `HEAD` endpoint.
+        .assert_header("allow", "GET, HEAD, POST");
 }
 
 #[tokio::test]
 async fn wrong_method_on_param_route_lists_its_methods() {
-    let reply = send(&router(), "POST", "/users/1", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(reply.headers.get("allow").unwrap(), "GET, HEAD, DELETE");
+    TestRequest::post(&router(), "/users/1")
+        .send()
+        .await
+        .assert_status(StatusCode::METHOD_NOT_ALLOWED)
+        .assert_header("allow", "GET, HEAD, DELETE");
 }
 
 #[tokio::test]
 async fn path_decode_failure_is_400() {
-    let reply = send(&router(), "GET", "/users/abc", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    let raw: serde_json::Value = json(&reply);
-    assert_eq!(raw["location"], "path");
-    let error: DecodeError = json(&reply);
+    let reply = TestRequest::get(&router(), "/users/abc")
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(reply.json_value()["location"], "path");
+    let error: DecodeError = reply.json();
     assert_eq!(error.location, DecodeLocation::Path);
     assert!(error.message.contains("integer"));
 }
 
 #[tokio::test]
 async fn query_decode_failure_is_400() {
-    let reply = send(&router(), "GET", "/users?page=abc", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    let error: DecodeError = json(&reply);
+    let error: DecodeError = TestRequest::get(&router(), "/users?page=abc")
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST)
+        .json();
     assert_eq!(error.location, DecodeLocation::Query);
 }
 
 #[tokio::test]
 async fn headers_decode_failure_is_400() {
-    let reply = send(&router(), "GET", "/count", &[("x-count", "many")], &[]).await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    let error: DecodeError = json(&reply);
+    let error: DecodeError = TestRequest::get(&router(), "/count")
+        .header("x-count", "many")
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST)
+        .json();
     assert_eq!(error.location, DecodeLocation::Headers);
 }
 
 #[tokio::test]
 async fn body_decode_failure_is_400() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/users",
-        &[("content-type", "application/json")],
-        b"{not json",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    let error: DecodeError = json(&reply);
+    let error: DecodeError = TestRequest::post(&router(), "/users")
+        .header("content-type", "application/json")
+        .body("{not json")
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST)
+        .json();
     assert_eq!(error.location, DecodeLocation::Body);
 }
 
 #[tokio::test]
 async fn missing_content_type_is_415() {
-    let reply = send(&router(), "POST", "/users", &[], b"{\"name\":\"x\"}").await;
-    assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    TestRequest::post(&router(), "/users")
+        .body("{\"name\":\"x\"}")
+        .send()
+        .await
+        .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
 
 #[tokio::test]
 async fn wrong_content_type_is_415() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/users",
-        &[("content-type", "text/plain")],
-        b"{\"name\":\"x\"}",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    TestRequest::post(&router(), "/users")
+        .header("content-type", "text/plain")
+        .body("{\"name\":\"x\"}")
+        .send()
+        .await
+        .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
 
 #[tokio::test]
 async fn accepts_json_with_parameters() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/users",
-        &[("content-type", "application/json; charset=utf-8")],
-        b"{\"name\":\"ferris\"}",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::CREATED);
+    TestRequest::post(&router(), "/users")
+        .header("content-type", "application/json; charset=utf-8")
+        .body("{\"name\":\"ferris\"}")
+        .send()
+        .await
+        .assert_status(StatusCode::CREATED);
 }
 
 #[tokio::test]
 async fn encodes_created_response_with_typed_headers() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/users",
-        &[("content-type", "application/json")],
-        b"{\"name\":\"ferris\"}",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::CREATED);
-    assert_eq!(reply.headers.get("location").unwrap(), "/users/1");
-    let user: User = json(&reply);
+    let user: User = TestRequest::post(&router(), "/users")
+        .header("content-type", "application/json")
+        .body("{\"name\":\"ferris\"}")
+        .send()
+        .await
+        .assert_status(StatusCode::CREATED)
+        .assert_header("location", "/users/1")
+        .json();
     assert_eq!(user.id, 1);
     assert_eq!(user.name, "ferris");
 }
 
 #[tokio::test]
 async fn encodes_accepted_response() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/users",
-        &[("content-type", "application/json")],
-        b"{\"name\":\"queue\"}",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::ACCEPTED);
-    let queued: Queued = json(&reply);
+    let queued: Queued = TestRequest::post(&router(), "/users")
+        .header("content-type", "application/json")
+        .body("{\"name\":\"queue\"}")
+        .send()
+        .await
+        .assert_status(StatusCode::ACCEPTED)
+        .json();
     assert_eq!(queued.job_id, 7);
 }
 
 #[tokio::test]
 async fn encodes_http_status_errors() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/users",
-        &[("content-type", "application/json")],
-        b"{\"name\":\"\"}",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let error: ValidationError = json(&reply);
+    let error: ValidationError = TestRequest::post(&router(), "/users")
+        .header("content-type", "application/json")
+        .body("{\"name\":\"\"}")
+        .send()
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY)
+        .json();
     assert_eq!(error.message, "name is required");
 }
 
 #[tokio::test]
 async fn encodes_explicitly_statused_errors() {
-    let reply = send(&router(), "POST", "/protected", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    let body: serde_json::Value = json(&reply);
-    assert_eq!(body, serde_json::Value::Null);
+    TestRequest::post(&router(), "/protected")
+        .send()
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED)
+        .assert_json(&serde_json::Value::Null);
 }
 
 #[tokio::test]
 async fn declared_error_is_encoded() {
-    let reply = send(&router(), "GET", "/users/0", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
-    let error: NotFound = json(&reply);
+    let error: NotFound = TestRequest::get(&router(), "/users/0")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND)
+        .json();
     assert_eq!(error.id, 0);
 }
 
 #[tokio::test]
 async fn endpoint_without_responses_is_204() {
-    let reply = send(&router(), "DELETE", "/users/1", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT);
-    assert_eq!(reply.body, Vec::<u8>::new());
-    assert!(reply.headers.get("content-type").is_none());
+    let reply = TestRequest::delete(&router(), "/users/1")
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT)
+        .assert_no_header("content-type");
+    assert!(reply.body.is_empty());
 }
 
 #[tokio::test]
 async fn unit_body_is_empty() {
-    let reply = send(&router(), "GET", "/empty", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.body, Vec::<u8>::new());
+    let reply = TestRequest::get(&router(), "/empty")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert!(reply.body.is_empty());
 }
 
 #[tokio::test]
 async fn encodes_an_explicit_status() {
-    let reply = send(&router(), "GET", "/teapot", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::IM_A_TEAPOT);
-    let teapot: Teapot = json(&reply);
+    let teapot: Teapot = TestRequest::get(&router(), "/teapot")
+        .send()
+        .await
+        .assert_status(StatusCode::IM_A_TEAPOT)
+        .json();
     assert_eq!(teapot.message, "short and stout");
 }
 
 #[tokio::test]
 async fn no_content_status_drops_the_body() {
-    let reply = send(&router(), "GET", "/no-content", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT);
-    assert_eq!(reply.body, Vec::<u8>::new());
-    assert!(reply.headers.get("content-type").is_none());
+    let reply = TestRequest::get(&router(), "/no-content")
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT)
+        .assert_no_header("content-type");
+    assert!(reply.body.is_empty());
 }
 
 #[tokio::test]
 async fn encodes_the_second_declared_error() {
-    let reply = send(
-        &router(),
-        "POST",
-        "/users",
-        &[("content-type", "application/json")],
-        b"{\"name\":\"nobody\"}",
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    TestRequest::post(&router(), "/users")
+        .header("content-type", "application/json")
+        .body("{\"name\":\"nobody\"}")
+        .send()
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
 }
 
 async fn noop(_req: Request<Input>) -> Result<Responses<()>> {
@@ -642,28 +616,22 @@ async fn every_method_constructor_routes_its_method() {
         ("HEAD", "/m/head"),
         ("OPTIONS", "/m/options"),
     ] {
-        let reply = send(&router, method, path, &[], &[]).await;
-        assert_eq!(
-            reply.status,
-            StatusCode::NO_CONTENT,
-            "{method} {path} did not route"
-        );
+        TestRequest::method(&router, method, path)
+            .send()
+            .await
+            .assert_status(StatusCode::NO_CONTENT);
     }
 }
 
 #[tokio::test]
 async fn encodes_a_byte_response_verbatim() {
-    let reply = send(&router(), "GET", "/bytes", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.headers.get("content-type").unwrap(),
-        "text/plain; charset=utf-8"
-    );
-    assert_eq!(
-        reply.headers.get("cache-control").unwrap(),
-        "public, max-age=60"
-    );
-    assert_eq!(reply.body, b"hello");
+    let reply = TestRequest::get(&router(), "/bytes")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "text/plain; charset=utf-8")
+        .assert_header("cache-control", "public, max-age=60");
+    assert_eq!(reply.body, "hello");
 }
 
 #[tokio::test]
@@ -675,8 +643,10 @@ async fn merged_routers_serve_both_sides() {
     let router = left.merge(right);
 
     for path in ["/left", "/right"] {
-        let reply = send(&router, "GET", path, &[], &[]).await;
-        assert_eq!(reply.status, StatusCode::OK);
+        TestRequest::get(&router, path)
+            .send()
+            .await
+            .assert_status(StatusCode::OK);
     }
 }
 
@@ -706,12 +676,16 @@ async fn a_turbofish_types_an_inline_closure() {
         }),
     );
 
-    let reply = send(&router, "GET", "/closure/7", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(json::<User>(&reply).id, 7);
+    let reply = TestRequest::get(&router, "/closure/7")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(reply.json::<User>().id, 7);
 
-    let reply = send(&router, "GET", "/closure/0", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    TestRequest::get(&router, "/closure/0")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 }
 
 /// Every part at once, and a single `Out` and `Err` without a tuple.
@@ -754,29 +728,23 @@ async fn parts_decode_in_any_order_with_single_declarations() {
     assert_eq!(endpoint.errors().len(), 1);
 
     let router = Router::new().with(endpoint);
-    let json_header = [("content-type", "application/json"), ("x-count", "3")];
-
-    let reply = send(
-        &router,
-        "PUT",
-        "/parts/7?page=2&tag=a&tag=b",
-        &json_header,
-        br#"{"name":"x"}"#,
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::CREATED);
-    let user = json::<User>(&reply);
+    let user: User = TestRequest::put(&router, "/parts/7?page=2&tag=a&tag=b")
+        .header("content-type", "application/json")
+        .header("x-count", "3")
+        .body(r#"{"name":"x"}"#)
+        .send()
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json();
     assert_eq!((user.id, user.name.as_str()), (7, "x:3:2:a,b"));
 
-    let reply = send(
-        &router,
-        "PUT",
-        "/parts/0?tag=a",
-        &json_header,
-        br#"{"name":"x"}"#,
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    TestRequest::put(&router, "/parts/0?tag=a")
+        .header("content-type", "application/json")
+        .header("x-count", "3")
+        .body(r#"{"name":"x"}"#)
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -785,8 +753,10 @@ async fn unit_input_takes_nothing() {
         Endpoint::<Input, response::Ok<Bytes<&'static str>>>::get("unit", "/unit")
             .handle(|_req| async { Ok(Responses::new("hi")) }),
     );
-    let reply = send(&router, "GET", "/unit", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
+    let reply = TestRequest::get(&router, "/unit")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     assert_eq!(&reply.body[..], b"hi");
 }
 
@@ -912,17 +882,21 @@ async fn an_invalid_percent_escape_stays_literal_in_a_path() {
         Endpoint::<Input<NamePath>, (response::Ok<String>,)>::get("name", "/names/:name")
             .handle(name),
     );
-    let reply = send(&router, "GET", "/names/%\u{20ac}", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let value: String = json(&reply);
+    let value: String = TestRequest::get(&router, "/names/%\u{20ac}")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!(value, "%\u{20ac}");
 }
 
 #[tokio::test]
 async fn an_invalid_percent_escape_stays_literal_in_the_query() {
-    let reply = send(&router(), "GET", "/users?tag=%\u{20ac}", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let page: UserPage = json(&reply);
+    let page: UserPage = TestRequest::get(&router(), "/users?tag=%\u{20ac}")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
     assert_eq!(page.tags, ["%\u{20ac}"]);
 }
 
@@ -942,16 +916,16 @@ async fn slug(_req: Request<Input<SlugPath>>) -> Result<Responses<()>> {
 async fn a_path_parameter_does_not_match_an_empty_segment() {
     let router =
         Router::new().with(Endpoint::<Input<SlugPath>>::get("user", "/users/:slug").handle(slug));
-    assert_eq!(
-        send(&router, "GET", "/users/", &[], &[]).await.status,
-        StatusCode::NOT_FOUND
-    );
+    TestRequest::get(&router, "/users/")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 
     let root = Router::new().with(Endpoint::<Input<SlugPath>>::get("root", "/:slug").handle(slug));
-    assert_eq!(
-        send(&root, "GET", "/", &[], &[]).await.status,
-        StatusCode::NOT_FOUND
-    );
+    TestRequest::get(&root, "/")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 }
 
 #[derive(Deserialize, Type)]
@@ -972,15 +946,12 @@ async fn secret(_req: Request<Input<(), (), SecretHeader>>) -> Result<Responses<
 async fn a_non_utf8_typed_header_is_a_decode_error() {
     let router = Router::new()
         .with(Endpoint::<Input<(), (), SecretHeader>>::get("secret", "/secret").handle(secret));
-    let request = HttpRequest::builder()
-        .uri("/secret")
-        .header("x-secret", HeaderValue::from_bytes(b"\xff\xfe").unwrap())
-        .body(Body::empty())
-        .unwrap();
-    let response = router.handle(request).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let (_, body) = response.into_parts();
-    let error: DecodeError = serde_json::from_slice(&body.collect().await.unwrap()).unwrap();
+    let error: DecodeError = TestRequest::get(&router, "/secret")
+        .header_value("x-secret", HeaderValue::from_bytes(b"\xff\xfe").unwrap())
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST)
+        .json();
     assert_eq!(error.location, DecodeLocation::Headers);
 }
 
@@ -1009,17 +980,20 @@ async fn a_header_list_splits_one_line_and_collects_each_line() {
             .handle(tag_headers),
     );
 
-    let one_line = [("x-tag", "a, b")];
-    let reply = send(&router, "GET", "/tags", &one_line, &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let echoed: String = json(&reply);
-    assert_eq!(echoed, "2:a|b");
+    TestRequest::get(&router, "/tags")
+        .header("x-tag", "a, b")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_json(&"2:a|b");
 
-    let two_lines = [("x-tag", "a"), ("x-tag", "b")];
-    let reply = send(&router, "GET", "/tags", &two_lines, &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let echoed: String = json(&reply);
-    assert_eq!(echoed, "2:a|b");
+    TestRequest::get(&router, "/tags")
+        .header("x-tag", "a")
+        .header("x-tag", "b")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_json(&"2:a|b");
 }
 
 #[derive(Serialize, Deserialize, Type)]
@@ -1039,14 +1013,13 @@ async fn head(_req: Request<Input>) -> Result<Responses<(response::Ok<Health>,)>
 #[tokio::test]
 async fn a_head_response_has_no_body() {
     let router = Router::new().with(HEAD.handle(head));
-    let reply = send(&router, "HEAD", "/head", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
+    let reply = TestRequest::head(&router, "/head")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "application/json")
+        .assert_no_header("content-length");
     assert!(reply.body.is_empty(), "HEAD response carried a body");
-    assert_eq!(
-        reply.headers.get("content-type").unwrap(),
-        "application/json"
-    );
-    assert!(reply.headers.get("content-length").is_none());
 }
 
 // Regression: a `HEAD` request for a path with no `HEAD` endpoint answered
@@ -1056,22 +1029,25 @@ async fn a_head_response_has_no_body() {
 async fn an_implicit_head_is_served_by_the_get_route() {
     let router = router();
 
-    let reply = send(&router, "HEAD", "/users/42", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
+    let reply = TestRequest::head(&router, "/users/42")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "application/json")
+        .assert_no_header("content-length");
     assert!(reply.body.is_empty(), "HEAD response carried a body");
-    assert_eq!(
-        reply.headers.get("content-type").unwrap(),
-        "application/json"
-    );
-    assert!(reply.headers.get("content-length").is_none());
 
     // The `GET` handler's error status is kept too, with its body stripped.
-    let reply = send(&router, "HEAD", "/users/0", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    let reply = TestRequest::head(&router, "/users/0")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
     assert!(reply.body.is_empty(), "HEAD response carried a body");
 
-    let reply = send(&router, "HEAD", "/nope", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    TestRequest::head(&router, "/nope")
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -1080,21 +1056,27 @@ async fn an_explicit_head_route_wins_over_the_get_route() {
         .with(Endpoint::<Input, (response::Ok<Health>,)>::get("bothGet", "/both").handle(head))
         .with(Endpoint::<Input>::head("bothHead", "/both").handle(noop));
 
-    let reply = send(&router, "GET", "/both", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
+    let reply = TestRequest::get(&router, "/both")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     assert!(!reply.body.is_empty(), "the GET response has a body");
 
     // The explicit handler answers with its own status, not the `GET` one.
-    let reply = send(&router, "HEAD", "/both", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT);
-    assert_eq!(reply.body, Vec::<u8>::new());
+    let reply = TestRequest::head(&router, "/both")
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    assert!(reply.body.is_empty());
 }
 
 #[tokio::test]
 async fn head_is_not_allowed_where_no_get_is() {
-    let reply = send(&router(), "HEAD", "/protected", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(reply.headers.get("allow").unwrap(), "POST");
+    TestRequest::head(&router(), "/protected")
+        .send()
+        .await
+        .assert_status(StatusCode::METHOD_NOT_ALLOWED)
+        .assert_header("allow", "POST");
 }
 
 // Layers and uninterruptible endpoints take the same path as an explicit
@@ -1142,20 +1124,16 @@ async fn an_implicit_head_runs_layers_and_the_spawner() {
         )
         .layer(Record(Arc::clone(&layers)));
 
-    let mut request = HttpRequest::builder()
-        .method("HEAD")
-        .uri("/layered")
-        .body(Body::empty())
-        .unwrap();
-    request.extensions_mut().insert(spawner);
-    let response = router.handle(request).await;
+    let response = TestRequest::head(&router, "/layered")
+        .extension(spawner)
+        .send_streaming()
+        .await
+        .assert_status(StatusCode::OK);
 
-    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(layers.load(Ordering::SeqCst), 1);
     assert_eq!(spawns.load(Ordering::SeqCst), 1);
-    let (_, body) = response.into_parts();
     assert!(
-        body.collect().await.unwrap().is_empty(),
+        response.collect().await.body.is_empty(),
         "HEAD response carried a body"
     );
 }
@@ -1190,10 +1168,12 @@ async fn a_head_response_keeps_a_content_length_it_set() {
     }
 
     let router = Router::new().with(Endpoint::<Input>::head("rawHead", "/raw").handle(raw));
-    let reply = send(&router, "HEAD", "/raw", &[], &[]).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.body, Vec::<u8>::new());
-    assert_eq!(reply.headers.get("content-length").unwrap(), "5");
+    let reply = TestRequest::head(&router, "/raw")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-length", "5");
+    assert!(reply.body.is_empty());
 }
 
 #[tokio::test]
@@ -1212,26 +1192,29 @@ async fn a_static_segment_wins_over_a_parameter_whatever_the_order() {
         Router::new().with(me()).with(by_id()),
     ] {
         router.validate().unwrap();
-        let get = |path: &'static str| HttpRequest::get(path).body(Body::empty()).unwrap();
-        let body = |response: HttpResponse<Body>| async move {
-            String::from_utf8(response.into_body().collect().await.unwrap().to_vec()).unwrap()
-        };
-        assert_eq!(body(router.handle(get("/users/me")).await).await, "\"me\"");
         assert_eq!(
-            body(router.handle(get("/users/7")).await).await,
+            TestRequest::get(&router, "/users/me").send().await.text(),
+            "\"me\""
+        );
+        assert_eq!(
+            TestRequest::get(&router, "/users/7").send().await.text(),
             "\"user 7\""
         );
         // An implicit `HEAD` picks the same `GET`.
-        let head = HttpRequest::head("/users/me").body(Body::empty()).unwrap();
-        assert_eq!(router.handle(head).await.status(), StatusCode::OK);
+        TestRequest::head(&router, "/users/me")
+            .send()
+            .await
+            .assert_status(StatusCode::OK);
     }
 
     // Static segments are compared from the left: `/users/:id` beats `/:a/me`.
     let router = Router::new()
         .with(NESTED.handle(|_req| async { Ok(Responses::new("nested".to_owned())) }))
         .with(by_id());
-    let response = router
-        .handle(HttpRequest::get("/users/me").body(Body::empty()).unwrap())
-        .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    // `NESTED` has no path type for `:a`, so this router fails validation.
+    TestRequest::get(&router, "/users/me")
+        .unchecked()
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
 }

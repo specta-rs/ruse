@@ -8,7 +8,8 @@ use std::{
     time::Duration,
 };
 
-use ruse::{Body, Endpoint, Group, Input, Request, Responses, Router, Spawner};
+use http::StatusCode;
+use ruse::{Endpoint, Group, Input, Request, Responses, Router, Spawner, test::TestRequest};
 use tokio::sync::Barrier;
 
 fn spawner() -> Spawner {
@@ -62,15 +63,14 @@ async fn the_handler_finishes_after_the_response_future_is_dropped() {
 
     let router = Arc::new(Router::new().with(slow_endpoint(&started, &finished, &barrier)));
 
-    let mut request = http::Request::builder()
-        .uri("/slow")
-        .body(Body::empty())
-        .unwrap();
-    request.extensions_mut().insert(spawner());
-
     let response = tokio::spawn({
         let router = Arc::clone(&router);
-        async move { router.handle(request).await }
+        async move {
+            TestRequest::get(&*router, "/slow")
+                .extension(spawner())
+                .send()
+                .await
+        }
     });
 
     // The handler starts, then blocks; dropping the response future is the
@@ -95,16 +95,15 @@ async fn without_a_spawner_the_endpoint_runs_inline() {
     let router = Router::new().with(slow_endpoint(&started, &finished, &barrier));
     assert!(router.endpoints()[0].is_uninterruptible());
 
-    let request = http::Request::builder()
-        .uri("/slow")
-        .body(Body::empty())
-        .unwrap();
-    let response = tokio::spawn(async move { router.handle(request).await });
+    let response = tokio::spawn(async move { TestRequest::get(&router, "/slow").send().await });
 
     wait_for(&started).await;
     barrier.wait().await;
     wait_for(&finished).await;
-    assert_eq!(response.await.unwrap().status(), 204);
+    response
+        .await
+        .unwrap()
+        .assert_status(StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]

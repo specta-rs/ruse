@@ -869,3 +869,177 @@ async fn next_event_follows_the_event_stream_format() {
     assert_eq!(stream.next_event().await.unwrap(), SseEvent::default());
     assert_eq!(stream.next_event().await, None);
 }
+
+#[derive(Clone)]
+struct RequestTag(&'static str);
+
+#[tokio::test]
+async fn extension_reaches_the_service() {
+    let service = |request: http::Request<Body>| async move {
+        let tag = request
+            .extensions()
+            .get::<RequestTag>()
+            .map_or("none", |tag| tag.0);
+        http::Response::new(Body::from(tag))
+    };
+    let response = TestRequest::get(&service, "/")
+        .extension(RequestTag("first"))
+        .extension(RequestTag("second"))
+        .send()
+        .await;
+    assert_eq!(response.text(), "second");
+    assert_eq!(TestRequest::get(&service, "/").send().await.text(), "none");
+}
+
+#[tokio::test]
+async fn extension_carries_a_spawner_to_the_router() {
+    let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+    let sender = std::sync::Mutex::new(Some(sender));
+    let router = Router::new().with(
+        Endpoint::<Input>::get("detached", "/detached")
+            .uninterruptible()
+            .handle(|_req| async { Ok(Responses::empty()) }),
+    );
+    let spawner = ruse::Spawner::new(move |future| {
+        if let Some(sender) = sender.lock().unwrap().take() {
+            let _ = sender.send(());
+        }
+        tokio::spawn(future);
+    });
+    TestRequest::get(&router, "/detached")
+        .extension(spawner)
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    receiver.await.expect("the router used the spawner");
+}
+
+#[cfg(feature = "multipart")]
+#[tokio::test]
+async fn multipart_sends_a_typed_form() {
+    #[derive(Debug, Deserialize, Serialize, Type)]
+    struct Upload {
+        title: String,
+        tags: Vec<String>,
+        avatar: ruse::File,
+    }
+
+    type UploadApi = Endpoint<Input<(), (), (), ruse::Multipart<Upload>>, response::Ok<String>>;
+    const UPLOAD: UploadApi = Endpoint::post("upload", "/upload");
+
+    let router = Router::new().with(UPLOAD.handle(|req: RequestOf<UploadApi>| async move {
+        let form = req.payload;
+        Ok(Responses::new(format!(
+            "{} {:?} {} {}",
+            form.title,
+            form.tags,
+            form.avatar.file_name().unwrap_or_default(),
+            String::from_utf8_lossy(form.avatar.bytes())
+        )))
+    }));
+
+    TestRequest::post(&router, "/upload")
+        .multipart(&Upload {
+            title: "Hello".to_owned(),
+            tags: vec!["a".to_owned(), "b".to_owned()],
+            avatar: ruse::File::new("me.txt", "text/plain", "face"),
+        })
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_json(&r#"Hello ["a", "b"] me.txt face"#);
+}
+
+#[tokio::test]
+async fn header_all_reads_every_value_in_order() {
+    let service = |_request: http::Request<Body>| async {
+        http::Response::builder()
+            .header("vary", "accept")
+            .header("vary", "accept-encoding")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = TestRequest::get(&service, "/").send().await;
+    assert_eq!(response.header_all("vary"), ["accept", "accept-encoding"]);
+    assert_eq!(response.header_all("etag"), Vec::<&str>::new());
+    response
+        .assert_header_all("vary", &["accept", "accept-encoding"])
+        .assert_header_all("etag", &[]);
+}
+
+#[tokio::test]
+#[should_panic(expected = "GET / returned different values for the header `vary`")]
+async fn assert_header_all_names_the_header() {
+    let service = |_request: http::Request<Body>| async {
+        http::Response::builder()
+            .header("vary", "accept")
+            .body(Body::empty())
+            .unwrap()
+    };
+    TestRequest::get(&service, "/")
+        .send()
+        .await
+        .assert_header_all("vary", &["accept", "accept-encoding"]);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ResponseTag(&'static str);
+
+#[tokio::test]
+async fn response_extensions_are_kept() {
+    let service = |_request: http::Request<Body>| async {
+        let mut response = http::Response::new(Body::from("hello"));
+        response.extensions_mut().insert(ResponseTag("tagged"));
+        response
+    };
+    let stream = TestRequest::get(&service, "/").send_streaming().await;
+    assert_eq!(
+        stream.extension::<ResponseTag>(),
+        Some(&ResponseTag("tagged"))
+    );
+    let response = stream.collect().await;
+    assert_eq!(
+        response.extension::<ResponseTag>(),
+        Some(&ResponseTag("tagged"))
+    );
+    assert!(response.extension::<RequestTag>().is_none());
+}
+
+#[tokio::test]
+async fn size_hint_counts_the_unread_body() {
+    let service = |_request: http::Request<Body>| async {
+        http::Response::new(Body::from("data: 1\n\ndata: 2"))
+    };
+    let mut stream = TestRequest::get(&service, "/").send_streaming().await;
+    assert_eq!(stream.size_hint().exact(), Some(16));
+    assert_eq!(stream.next_event().await.unwrap().data, "1");
+    // The unfinished second event is buffered, not lost.
+    assert_eq!(stream.size_hint().exact(), Some(7));
+}
+
+#[tokio::test]
+async fn try_next_chunk_returns_the_body_error() {
+    let service = |_request: http::Request<Body>| async {
+        http::Response::new(Body::from_stream(stream::iter([
+            Ok(bytes::Bytes::from_static(b"first")),
+            Err(io::Error::other("the stream broke")),
+        ])))
+    };
+    let mut stream = TestRequest::get(&service, "/").send_streaming().await;
+    assert_eq!(stream.try_next_chunk().await.unwrap().unwrap(), "first");
+    let error = stream.try_next_chunk().await.unwrap().unwrap_err();
+    assert!(error.to_string().contains("the stream broke"), "{error}");
+}
+
+#[tokio::test]
+async fn header_value_sends_bytes_that_arent_text() {
+    let service = |request: http::Request<Body>| async move {
+        let raw = request.headers()["x-raw"].as_bytes().to_vec();
+        http::Response::new(Body::from(raw))
+    };
+    let response = TestRequest::get(&service, "/")
+        .header_value("x-raw", http::HeaderValue::from_bytes(b"caf\xe9").unwrap())
+        .send()
+        .await;
+    assert_eq!(&response.body[..], b"caf\xe9");
+}

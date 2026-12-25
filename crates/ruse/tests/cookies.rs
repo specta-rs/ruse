@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
-use http::{HeaderMap, Request as HttpRequest, Response as HttpResponse, StatusCode};
+use http::{Response as HttpResponse, StatusCode};
 use ruse::{
     Body, Cookie, Endpoint, Input, ReplyOf, RequestOf, Responses, Router, SameSite, Text, response,
+    test::{TestRequest, TestResponse},
 };
 
 type CookieApi = Endpoint<Input, response::Ok<Text>>;
@@ -18,41 +19,38 @@ async fn read_cookies(req: RequestOf<CookieApi>) -> ReplyOf<CookieApi> {
     )))
 }
 
-async fn send(router: &Router, cookie_headers: &[&str]) -> (StatusCode, HeaderMap, String) {
-    let mut request = HttpRequest::builder().uri("/cookies");
-    for value in cookie_headers {
-        request = request.header("cookie", *value);
-    }
-    let response = router.handle(request.body(Body::empty()).unwrap()).await;
-    let (parts, body) = response.into_parts();
-    let body = body.collect().await.unwrap();
-    (
-        parts.status,
-        parts.headers,
-        String::from_utf8(body.to_vec()).unwrap(),
-    )
+/// Sends `GET /cookies` with one `Cookie` header per value.
+async fn send(router: &Router, cookie_headers: &[&str]) -> TestResponse {
+    cookie_headers
+        .iter()
+        .fold(TestRequest::get(router, "/cookies"), |request, value| {
+            request.header("cookie", value)
+        })
+        .send()
+        .await
 }
 
 #[tokio::test]
 async fn reads_cookies_from_one_or_more_headers() {
     let router = Router::new().with(CookieApi::get("cookies", "/cookies").handle(read_cookies));
 
-    let (status, _, text) = send(&router, &["a=1; b=two"]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(text, r#"Some("1")/Some("two")/None"#);
+    let response = send(&router, &["a=1; b=two"])
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.text(), r#"Some("1")/Some("two")/None"#);
 
-    let (_, _, text) = send(&router, &["a=1", "b=\"two\""]).await;
-    assert_eq!(text, r#"Some("1")/Some("two")/None"#);
+    let response = send(&router, &["a=1", "b=\"two\""]).await;
+    assert_eq!(response.text(), r#"Some("1")/Some("two")/None"#);
 
-    let (_, _, text) = send(&router, &[]).await;
-    assert_eq!(text, "None/None/None");
+    let response = send(&router, &[]).await;
+    assert_eq!(response.text(), "None/None/None");
 }
 
 #[tokio::test]
 async fn cookie_names_match_exactly() {
     let router = Router::new().with(CookieApi::get("cookies", "/cookies").handle(read_cookies));
-    let (_, _, text) = send(&router, &["aa=1; a_b=2; A=3"]).await;
-    assert_eq!(text, "None/None/None");
+    let response = send(&router, &["aa=1; a_b=2; A=3"]).await;
+    assert_eq!(response.text(), "None/None/None");
 }
 
 #[test]
@@ -130,9 +128,10 @@ fn formats_every_same_site_value() {
 async fn a_cookie_value_round_trips() {
     let router = Router::new().with(CookieApi::get("cookies", "/cookies").handle(read_cookies));
     let encoded = Cookie::new("a", "a b").to_header_value();
-    let (status, _, text) = send(&router, &[encoded.to_str().unwrap()]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(text, r#"Some("a b")/None/None"#);
+    let response = send(&router, &[encoded.to_str().unwrap()])
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.text(), r#"Some("a b")/None/None"#);
 }
 
 #[test]
@@ -157,15 +156,9 @@ async fn empty_responses_keep_their_cookies() {
         Ok(Responses::empty().set_cookie(Cookie::new("session", "abc")))
     }
     let router = Router::new().with(Endpoint::<Input>::post("logout", "/logout").handle(handler));
-    let response = router
-        .handle(
-            HttpRequest::builder()
-                .method("POST")
-                .uri("/logout")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    assert_eq!(response.headers()["set-cookie"], "session=abc");
+    TestRequest::post(&router, "/logout")
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT)
+        .assert_header("set-cookie", "session=abc");
 }

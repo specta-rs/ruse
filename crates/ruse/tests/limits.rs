@@ -14,9 +14,11 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::stream;
-use http::{Request as HttpRequest, StatusCode};
+use http::StatusCode;
 use http_body::{Frame, SizeHint};
-use ruse::{Body, Endpoint, Input, Json, Payload, Responses, Router, Text, response};
+use ruse::{
+    Body, Endpoint, Input, Json, Payload, Responses, Router, Text, response, test::TestRequest,
+};
 use serde::Deserialize;
 use specta::Type;
 
@@ -88,15 +90,15 @@ fn router() -> Router {
 #[tokio::test]
 async fn a_huge_declared_body_is_413_without_being_polled() {
     let polls = Arc::new(AtomicUsize::new(0));
-    let request = HttpRequest::post("/json-limit")
+    TestRequest::post(&router(), "/json-limit")
         .header("content-type", "application/json")
-        .body(DeclaredBody {
+        .body(Body::new(DeclaredBody {
             len: u64::MAX,
             polls: Arc::clone(&polls),
-        })
-        .unwrap();
-    let response = router().handle(request).await;
-    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }))
+        .send()
+        .await
+        .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(polls.load(Ordering::SeqCst), 0);
 }
 
@@ -117,15 +119,15 @@ async fn a_huge_declared_body_is_413_without_being_polled_for_multipart() {
             Router::new().with(FORM_API.handle(|_| async { Ok(Responses::new(String::new())) }));
 
         let polls = Arc::new(AtomicUsize::new(0));
-        let request = HttpRequest::post("/form-limit")
+        TestRequest::post(&router, "/form-limit")
             .header("content-type", "multipart/form-data; boundary=XYZ")
-            .body(DeclaredBody {
+            .body(Body::new(DeclaredBody {
                 len: u64::MAX,
                 polls: Arc::clone(&polls),
-            })
-            .unwrap();
-        let response = router.handle(request).await;
-        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            }))
+            .send()
+            .await
+            .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(polls.load(Ordering::SeqCst), 0);
     }
 }
@@ -136,28 +138,25 @@ async fn a_chunked_buffered_body_over_its_limit_is_413() {
         Ok::<_, Infallible>(Bytes::from(vec![b'a'; 8])),
         Ok(Bytes::from(vec![b'a'; 8])),
     ];
-    let request = HttpRequest::post("/text-limit")
+    let response = TestRequest::post(&router(), "/text-limit")
         .header("content-type", "text/plain")
         .body(Body::from_stream(stream::iter(at_limit)))
-        .unwrap();
-    let response = router().handle(request).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.into_body().collect().await.unwrap(),
-        "aaaaaaaaaaaaaaaa"
-    );
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.body, "aaaaaaaaaaaaaaaa");
 
     let over_limit = vec![
         Ok::<_, Infallible>(Bytes::from(vec![b'a'; 8])),
         Ok(Bytes::from(vec![b'a'; 8])),
         Ok(Bytes::from_static(b"b")),
     ];
-    let request = HttpRequest::post("/text-limit")
+    TestRequest::post(&router(), "/text-limit")
         .header("content-type", "text/plain")
         .body(Body::from_stream(stream::iter(over_limit)))
-        .unwrap();
-    let response = router().handle(request).await;
-    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        .send()
+        .await
+        .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]
@@ -171,12 +170,12 @@ async fn a_query_with_many_distinct_and_repeated_keys_decodes() {
         write!(uri, "&tags={index}").unwrap();
         tags.push(index.to_string());
     }
-    let request = HttpRequest::get(uri).body(Body::empty()).unwrap();
-    let response = router().handle(request).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response.into_body().collect().await.unwrap();
+    let response = TestRequest::get(&router(), uri)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     assert_eq!(
-        std::str::from_utf8(&body).unwrap(),
+        std::str::from_utf8(&response.body).unwrap(),
         format!("ok:40:{}", tags.join(","))
     );
 }
@@ -204,11 +203,11 @@ async fn a_buffered_form_with_many_distinct_fields_decodes() {
     );
     let router = Router::new()
         .with(FORM_API.handle(|req| async move { Ok(Responses::new(req.payload.title)) }));
-    let request = HttpRequest::post("/many-fields")
+    let response = TestRequest::post(&router, "/many-fields")
         .header("content-type", "multipart/form-data; boundary=XYZ")
-        .body(Body::from(body))
-        .unwrap();
-    let response = router.handle(request).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.into_body().collect().await.unwrap(), "hello");
+        .body(body)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.body, "hello");
 }

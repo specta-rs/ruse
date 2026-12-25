@@ -5,10 +5,11 @@ use std::fmt;
 
 use bytes::{Bytes, BytesMut};
 use futures_core::Stream;
-use http::{HeaderMap, Method, StatusCode};
+use http::{Extensions, HeaderMap, Method, StatusCode};
+use http_body::SizeHint;
 use serde::de::DeserializeOwned;
 
-use crate::{Body, test::TestResponse};
+use crate::{Body, BoxError, test::TestResponse};
 
 /// A response whose body hasn't been read yet, from
 /// [`TestRequest::send_streaming`](crate::test::TestRequest::send_streaming).
@@ -51,6 +52,10 @@ pub struct TestStream {
     pub status: StatusCode,
     /// The response headers the router returned.
     pub headers: HeaderMap,
+    /// The response extensions the router returned, such as a WebSocket
+    /// [`OnUpgrade`](crate::ws::OnUpgrade) or the
+    /// [`Panicked`](crate::Panicked) marker.
+    pub extensions: Extensions,
     body: Body,
     /// Bytes read from the body but not yet returned as a chunk or event.
     buffer: BytesMut,
@@ -66,6 +71,7 @@ impl TestStream {
         path: String,
         status: StatusCode,
         headers: HeaderMap,
+        extensions: Extensions,
         body: Body,
     ) -> Self {
         Self {
@@ -73,6 +79,7 @@ impl TestStream {
             path,
             status,
             headers,
+            extensions,
             body,
             buffer: BytesMut::new(),
             pending: PendingEvent::default(),
@@ -94,6 +101,26 @@ impl TestStream {
     /// isn't printable ASCII.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    /// The response extension of type `T`, if the router inserted one.
+    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.extensions.get::<T>()
+    }
+
+    /// The size hint of the unread body, including bytes already read by
+    /// [`next_event`](Self::next_event) but not yet returned.
+    ///
+    /// A buffered body has an exact hint; a streamed one usually doesn't.
+    pub fn size_hint(&self) -> SizeHint {
+        let hint = self.body.size_hint();
+        let buffered = self.buffer.len() as u64;
+        let mut total = SizeHint::new();
+        total.set_lower(hint.lower().saturating_add(buffered));
+        if let Some(upper) = hint.upper() {
+            total.set_upper(upper.saturating_add(buffered));
+        }
+        total
     }
 
     /// Fails the test unless the response has `status`.
@@ -128,22 +155,43 @@ impl TestStream {
         self.read().await
     }
 
+    /// The next chunk of the body, or the error it failed with, or `None`
+    /// once it has ended.
+    ///
+    /// Use it to check how a stream fails, such as a handler that panics
+    /// after the head was sent. [`next_chunk`](Self::next_chunk) panics on
+    /// the error instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error the body failed with.
+    pub async fn try_next_chunk(&mut self) -> Option<Result<Bytes, BoxError>> {
+        if !self.buffer.is_empty() {
+            return Some(Ok(self.buffer.split().freeze()));
+        }
+        self.try_read().await
+    }
+
     /// Reads the next chunk from the body, marking the stream done at its end.
     async fn read(&mut self) -> Option<Bytes> {
-        if self.done {
-            return None;
-        }
-        match self.body.chunk().await {
-            Some(Ok(chunk)) => Some(chunk),
-            Some(Err(error)) => panic!(
+        match self.try_read().await? {
+            Ok(chunk) => Some(chunk),
+            Err(error) => panic!(
                 "{} {} returned {} but its body failed to read: {error}",
                 self.method, self.path, self.status
             ),
-            None => {
-                self.done = true;
-                None
-            }
         }
+    }
+
+    async fn try_read(&mut self) -> Option<Result<Bytes, BoxError>> {
+        if self.done {
+            return None;
+        }
+        let chunk = self.body.chunk().await;
+        if chunk.is_none() {
+            self.done = true;
+        }
+        chunk
     }
 
     /// The next server-sent event, or `None` once the body has ended.
@@ -235,6 +283,7 @@ impl TestStream {
             path: self.path,
             status: self.status,
             headers: self.headers,
+            extensions: self.extensions,
             body,
         }
     }
