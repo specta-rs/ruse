@@ -5,7 +5,10 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use ruse::{Endpoint, Input, ReplyOf, RequestOf, Responses, Router, response};
+use ruse::{
+    Endpoint, Input, ReplyOf, RequestOf, Responses, Router, StatusCode, response,
+    test::{TestRequest, TestResponse},
+};
 use ruse_openapi::OpenAPI;
 use ruse_tracing::Tracing;
 use serde::{Deserialize, Serialize};
@@ -45,16 +48,11 @@ fn router(tracing: Tracing) -> Router {
     Router::new().with(GET_USER.handle(get_user)).layer(tracing)
 }
 
-async fn call(router: &Router, path: &str) -> http::Response<ruse::Body> {
-    router
-        .handle(
-            http::Request::builder()
-                .uri(path)
-                .header("authorization", "Bearer secret")
-                .header("x-test", "1")
-                .body(ruse::Body::empty())
-                .unwrap(),
-        )
+async fn call(router: &Router, path: &str) -> TestResponse {
+    TestRequest::get(router, path)
+        .header("authorization", "Bearer secret")
+        .header("x-test", "1")
+        .send()
         .await
 }
 
@@ -178,8 +176,9 @@ async fn records_a_matched_request() {
     let capture = Capture::default();
     let _guard = install(&capture);
 
-    let response = call(&router(Tracing::new()), "/users/7").await;
-    assert_eq!(response.status(), 200);
+    call(&router(Tracing::new()), "/users/7")
+        .await
+        .assert_status(StatusCode::OK);
 
     let state = capture.state();
     assert_eq!(state.spans.len(), 1, "one span per request");
@@ -211,8 +210,9 @@ async fn records_an_unmatched_request() {
     let capture = Capture::default();
     let _guard = install(&capture);
 
-    let response = call(&router(Tracing::new()), "/missing").await;
-    assert_eq!(response.status(), 404);
+    call(&router(Tracing::new()), "/missing")
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 
     let state = capture.state();
     assert_eq!(state.spans.len(), 1);
@@ -273,8 +273,9 @@ async fn records_a_caught_panic() {
     let _guard = install(&capture);
 
     let router = Router::new().with(BOOM.handle(boom)).layer(Tracing::new());
-    let response = call(&router, "/boom/1").await;
-    assert_eq!(response.status(), 500);
+    call(&router, "/boom/1")
+        .await
+        .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
 
     let state = capture.state();
     assert_eq!(state.spans.len(), 1);
