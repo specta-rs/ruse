@@ -1,5 +1,8 @@
 //! The raw request and response helpers in `ruse::test`.
 
+// The test security layer checks its credential without awaiting anything.
+#![allow(clippy::unused_async_trait_impl)]
+
 use std::{io, time::Duration};
 
 use futures_util::{StreamExt, stream};
