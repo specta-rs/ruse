@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use http::{HeaderValue, Response as HttpResponse};
 use ruse::{
     Api, ApiDef, Body, Endpoint, Errors, Group, GroupDef, Input, Layer, LayerRequest, Middleware,
-    Next, NoPayload, ReplyOf, RequestOf, Responses, Router, With,
+    Next, NoPayload, Provide, ReplyOf, RequestOf, Responses, Router, With,
     client::{Args, ClientError},
     errors::{Forbidden, NotFound, Unauthorized},
     response,
@@ -356,6 +356,114 @@ fn endpoints_without_middleware_keep_their_errors() {
     same::<ruse::MergedErrors<Plain>, response::Of<NotFound>>();
 }
 
+// A middleware whose `Errors` is `()`, such as `Provide<T>` for state, adds
+// nothing to an endpoint's errors (#6). Before 1e57b88 it wrapped them in
+// `Merge<Err, Merge<(), ()>>`, so a handler that spelled out its return type
+// stopped compiling once its group gained state.
+
+/// Compiles only when `A` and `B` are the same type.
+trait Same<B> {}
+impl<T> Same<T> for T {}
+fn assert_same<A: Same<B>, B>() {}
+
+#[derive(Clone)]
+struct Config;
+
+#[derive(Clone)]
+struct Pool;
+
+#[derive(Clone)]
+struct Clock;
+
+/// API-wide middleware that only provides values.
+struct StatefulApi;
+impl ApiDef for StatefulApi {
+    type Middleware = (Ids, Provide<Config>);
+    type Policy = ();
+}
+
+/// A group whose only middleware is state, under no API.
+struct Stateful;
+impl GroupDef for Stateful {
+    const ID: &'static str = "stateful";
+    type Api = ();
+    type Middleware = (Provide<Pool>,);
+}
+
+/// A group with state under an API with state.
+struct StatefulInApi;
+impl GroupDef for StatefulInApi {
+    const ID: &'static str = "stateful_in_api";
+    type Api = StatefulApi;
+    type Middleware = (Provide<Pool>,);
+}
+
+type FindApi = Endpoint<Input, response::Ok<String>, response::Of<NotFound>, Stateful>;
+type StackedApi = Endpoint<
+    Input,
+    response::Ok<String>,
+    response::Of<NotFound>,
+    With<StatefulInApi, (Provide<Clock>,)>,
+>;
+type NoErrorsApi = Endpoint<Input, response::Ok<String>, (), Stateful>;
+
+#[test]
+fn unit_error_middleware_keep_a_group_endpoints_errors() {
+    assert_same::<ruse::MergedErrors<FindApi>, response::Of<NotFound>>();
+    assert_same::<
+        ReplyOf<FindApi>,
+        ruse::Result<Responses<response::Ok<String>>, Errors<response::Of<NotFound>>>,
+    >();
+
+    assert_same::<ruse::MergedErrors<NoErrorsApi>, ()>();
+    assert_same::<ReplyOf<NoErrorsApi>, ruse::Result<Responses<response::Ok<String>>>>();
+}
+
+#[test]
+fn unit_error_middleware_keep_an_api_group_endpoint_stacks_errors() {
+    assert_same::<ruse::MergedErrors<StackedApi>, response::Of<NotFound>>();
+    assert_same::<
+        ReplyOf<StackedApi>,
+        ruse::Result<Responses<response::Ok<String>>, Errors<response::Of<NotFound>>>,
+    >();
+}
+
+// Handlers that spell out their return type instead of using `ReplyOf`.
+
+async fn find(
+    req: RequestOf<FindApi>,
+) -> ruse::Result<Responses<response::Ok<String>>, Errors<response::Of<NotFound>>> {
+    let _: &Pool = req.provided.get::<Pool, _>();
+    Err(Errors::new(NotFound))
+}
+
+async fn no_errors(req: RequestOf<NoErrorsApi>) -> ruse::Result<Responses<response::Ok<String>>> {
+    let _: &Pool = req.provided.get::<Pool, _>();
+    Ok(Responses::new("ok".to_owned()))
+}
+
+#[tokio::test]
+async fn handlers_in_a_stateful_group_spell_out_their_reply() {
+    let group = Group::<Stateful>::new()
+        .with(FindApi::get("find", "/find").handle(find))
+        .with(NoErrorsApi::get("no_errors", "/no-errors").handle(no_errors))
+        .state(Pool);
+    let router = Router::new().group(group);
+    router.validate().unwrap();
+
+    let response = router
+        .handle(http::Request::get("/find").body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(response.status(), http::StatusCode::NOT_FOUND);
+    let response = router
+        .handle(
+            http::Request::get("/no-errors")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), http::StatusCode::OK);
+}
 #[tokio::test]
 async fn streamed_responses_pass_through_middleware() {
     use futures_util::stream;
@@ -364,7 +472,7 @@ async fn streamed_responses_pass_through_middleware() {
     impl GroupDef for Downloads {
         const ID: &'static str = "downloads";
         type Api = ();
-        type Middleware = (ruse::Provide<&'static str>,);
+        type Middleware = (Provide<&'static str>,);
     }
 
     type DownloadApi = Endpoint<Input, response::Ok<Body>, (), Downloads>;
