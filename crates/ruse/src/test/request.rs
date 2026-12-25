@@ -298,6 +298,20 @@ impl<'a, S: TestService> TestRequest<'a, S> {
         self
     }
 
+    /// Appends a request header with a value that may not be text, such as
+    /// non-UTF-8 bytes from `HeaderValue::from_bytes`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `name` isn't a valid header name.
+    #[track_caller]
+    pub fn header_value(mut self, name: &str, value: HeaderValue) -> Self {
+        let header_name = HeaderName::from_bytes(name.as_bytes())
+            .unwrap_or_else(|error| panic!("invalid header name `{name}`: {error}"));
+        self.headers.append(header_name, value);
+        self
+    }
+
     /// Sets `Authorization: Bearer <token>`.
     ///
     /// # Panics
@@ -596,7 +610,14 @@ impl<'a, S: TestService> TestRequest<'a, S> {
 
         let response = service.call(request).await;
         let (parts, body) = response.into_parts();
-        TestStream::new(method, path, parts.status, parts.headers, body)
+        TestStream::new(
+            method,
+            path,
+            parts.status,
+            parts.headers,
+            parts.extensions,
+            body,
+        )
     }
 }
 
@@ -626,6 +647,9 @@ pub struct TestResponse {
     pub status: StatusCode,
     /// The response headers the router returned.
     pub headers: HeaderMap,
+    /// The response extensions the router returned, such as the
+    /// [`Panicked`](crate::Panicked) marker.
+    pub extensions: http::Extensions,
     /// The buffered response body.
     pub body: Bytes,
 }
@@ -853,6 +877,11 @@ impl TestResponse {
     /// isn't printable ASCII.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    /// The response extension of type `T`, if the router inserted one.
+    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.extensions.get::<T>()
     }
 
     /// Every value of the header `name`, in order, skipping values that

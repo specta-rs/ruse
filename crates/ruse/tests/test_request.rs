@@ -938,7 +938,7 @@ async fn multipart_sends_a_typed_form() {
         )))
     }));
 
-    let response = TestRequest::post(&router, "/upload")
+    TestRequest::post(&router, "/upload")
         .multipart(&Upload {
             title: "Hello".to_owned(),
             tags: vec!["a".to_owned(), "b".to_owned()],
@@ -961,7 +961,7 @@ async fn header_all_reads_every_value_in_order() {
     };
     let response = TestRequest::get(&service, "/").send().await;
     assert_eq!(response.header_all("vary"), ["accept", "accept-encoding"]);
-    assert!(response.header_all("etag").is_empty());
+    assert_eq!(response.header_all("etag"), Vec::<&str>::new());
     response
         .assert_header_all("vary", &["accept", "accept-encoding"])
         .assert_header_all("etag", &[]);
@@ -980,4 +980,66 @@ async fn assert_header_all_names_the_header() {
         .send()
         .await
         .assert_header_all("vary", &["accept", "accept-encoding"]);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ResponseTag(&'static str);
+
+#[tokio::test]
+async fn response_extensions_are_kept() {
+    let service = |_request: http::Request<Body>| async {
+        let mut response = http::Response::new(Body::from("hello"));
+        response.extensions_mut().insert(ResponseTag("tagged"));
+        response
+    };
+    let stream = TestRequest::get(&service, "/").send_streaming().await;
+    assert_eq!(
+        stream.extension::<ResponseTag>(),
+        Some(&ResponseTag("tagged"))
+    );
+    let response = stream.collect().await;
+    assert_eq!(
+        response.extension::<ResponseTag>(),
+        Some(&ResponseTag("tagged"))
+    );
+    assert!(response.extension::<RequestTag>().is_none());
+}
+
+#[tokio::test]
+async fn size_hint_counts_the_unread_body() {
+    let service = |_request: http::Request<Body>| async {
+        http::Response::new(Body::from("data: 1\n\ndata: 2"))
+    };
+    let mut stream = TestRequest::get(&service, "/").send_streaming().await;
+    assert_eq!(stream.size_hint().exact(), Some(16));
+    assert_eq!(stream.next_event().await.unwrap().data, "1");
+    // The unfinished second event is buffered, not lost.
+    assert_eq!(stream.size_hint().exact(), Some(7));
+}
+
+#[tokio::test]
+async fn try_next_chunk_returns_the_body_error() {
+    let service = |_request: http::Request<Body>| async {
+        http::Response::new(Body::from_stream(stream::iter([
+            Ok(bytes::Bytes::from_static(b"first")),
+            Err(io::Error::other("the stream broke")),
+        ])))
+    };
+    let mut stream = TestRequest::get(&service, "/").send_streaming().await;
+    assert_eq!(stream.try_next_chunk().await.unwrap().unwrap(), "first");
+    let error = stream.try_next_chunk().await.unwrap().unwrap_err();
+    assert!(error.to_string().contains("the stream broke"), "{error}");
+}
+
+#[tokio::test]
+async fn header_value_sends_bytes_that_arent_text() {
+    let service = |request: http::Request<Body>| async move {
+        let raw = request.headers()["x-raw"].as_bytes().to_vec();
+        http::Response::new(Body::from(raw))
+    };
+    let response = TestRequest::get(&service, "/")
+        .header_value("x-raw", http::HeaderValue::from_bytes(b"caf\xe9").unwrap())
+        .send()
+        .await;
+    assert_eq!(&response.body[..], b"caf\xe9");
 }
