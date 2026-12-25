@@ -428,6 +428,84 @@ fn operation_ids_are_unique_within_a_group() {
     );
 }
 
+#[test]
+fn a_namespace_separates_copies_of_an_endpoint() {
+    let ping = || Endpoint::<Input>::get("ping", "/ping").handle(unit);
+    let router = Router::new()
+        .nest("/one", Router::new().with(ping().namespace("one")))
+        .nest(
+            "/two",
+            Router::new().with(ping().namespace(String::from("two"))),
+        );
+    router.validate().unwrap();
+    let ids: Vec<_> = router
+        .endpoints()
+        .iter()
+        .map(|endpoint| endpoint.operation_id().into_owned())
+        .collect();
+    assert_eq!(ids, ["one.ping", "two.ping"]);
+    assert_eq!(router.endpoints()[0].id(), "ping");
+    assert_eq!(router.endpoints()[0].id_namespace(), Some("one"));
+}
+
+#[test]
+fn a_namespace_goes_before_the_group() {
+    let grouped = Group::<A>::new().with(Unit::<A>::get("get", "/a").handle(unit).namespace("ns"));
+    let top_level = Group::<TopLevelG>::new().with(
+        Unit::<TopLevelG>::get("get", "/b")
+            .handle(unit)
+            .namespace("ns"),
+    );
+    let router = Router::new().group(grouped).group(top_level);
+    router.validate().unwrap();
+    assert_eq!(router.endpoints()[0].operation_id(), "ns.a.get");
+    assert_eq!(router.endpoints()[1].operation_id(), "ns.get");
+}
+
+#[test]
+fn the_last_namespace_wins() {
+    let endpoint = Endpoint::<Input>::get("ping", "/ping")
+        .handle(unit)
+        .namespace("first")
+        .namespace("second");
+    assert_eq!(endpoint.operation_id(), "second.ping");
+}
+
+#[test]
+fn operation_ids_are_unique_within_a_namespace() {
+    let router = Router::new()
+        .with(
+            Endpoint::<Input>::get("same", "/a")
+                .handle(unit)
+                .namespace("ns"),
+        )
+        .with(
+            Endpoint::<Input>::post("same", "/b")
+                .handle(unit)
+                .namespace("ns"),
+        );
+    assert_eq!(
+        router.validate().unwrap_err().kind(),
+        ValidationErrorKind::DuplicateIdentifier
+    );
+}
+
+#[tokio::test]
+async fn the_client_finds_a_namespaced_endpoint_by_its_id() {
+    const PING: Endpoint<Input, response::Ok<String>> = Endpoint::get("ping", "/ping");
+    let ping = PING
+        .handle(|_req| async { Ok(Responses::new("pong".to_owned())) })
+        .namespace("ns");
+    let client = ruse::test::client(Router::new().nest("/v1", Router::new().with(ping)));
+    let reply = PING
+        .call(
+            &client,
+            ruse::client::Args::new((), (), (), ruse::NoPayload),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.take::<String, _>().unwrap(), "pong");
+}
 // Decode error scopes -------------------------------------------------------
 
 #[derive(Serialize, Type)]

@@ -205,14 +205,53 @@ async fn the_root_path_serves_the_bundled_assets() {
 }
 
 // Regression: the docs endpoints' operation ids used to be built with
-// `format!` and leaked. They are fixed now and namespaced by the docs path,
-// so two docs routers can share a document.
+// `format!` and leaked. The docs path is now the endpoints' namespace, so the
+// ids stay `"{docs}.{id}"` and two docs routers can share a document.
 #[test]
 fn several_docs_routers_can_share_a_router() {
     let router = ruse_openapi::swagger::docs("/docs", "/openapi.json")
         .merge(ruse_openapi::swagger::docs("/reference", "/openapi.json"));
+    router.validate().unwrap();
     let spec = ruse_openapi::generate(&router, ruse_openapi::Info::new("Basic", "0.1.0")).unwrap();
     assert_eq!(spec.as_value()["paths"], serde_json::json!({}));
+
+    let ids: Vec<_> = router
+        .endpoints()
+        .iter()
+        .map(|endpoint| endpoint.operation_id().into_owned())
+        .collect();
+    let docs = ruse_openapi::swagger::docs("/docs", "/openapi.json");
+    let per_router = docs.endpoints().len();
+    assert_eq!(ids.len(), 2 * per_router);
+    assert_eq!(ids[0], "/docs.ruseSwaggerDocs");
+    assert_eq!(ids[per_router], "/reference.ruseSwaggerDocs");
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len());
+}
+
+#[cfg(all(feature = "swagger-bundled", not(feature = "swagger-cdn")))]
+#[test]
+fn the_bundled_operation_ids_are_namespaced_by_the_docs_path() {
+    let router = ruse_openapi::swagger::docs("/docs/", "/openapi.json");
+    let ids: Vec<_> = router
+        .endpoints()
+        .iter()
+        .map(|endpoint| endpoint.operation_id().into_owned())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "/docs.ruseSwaggerDocs",
+            "/docs.ruseSwaggerStyles",
+            "/docs.ruseSwaggerBundle"
+        ]
+    );
+    assert!(
+        router
+            .endpoints()
+            .iter()
+            .all(|endpoint| endpoint.id_namespace() == Some("/docs"))
+    );
 }
 
 #[tokio::test]
