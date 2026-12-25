@@ -291,11 +291,11 @@ async fn the_client_asks_for_one_representation_and_takes_it_by_codec() {
 async fn declared_errors_still_decode() {
     let client = ruse::test::client(router());
     let args = Args::default().accept::<codec::Text>();
-    let client = client.map_request(|mut request| {
+    let client = client.map_request(|_cx, mut request| {
         request
             .headers_mut()
             .insert("x-missing", "1".parse().unwrap());
-        request
+        std::future::ready(request)
     });
     match REPORT.call(&client, args).await {
         Err(ClientError::Declared(errors)) => {

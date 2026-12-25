@@ -306,7 +306,10 @@
 //! endpoint it applies to, and the [`security`] schemes a client must
 //! authenticate with. Its implementation is a [`Layer`] (or a
 //! [`security::SecurityLayer`]) supplied to the `Group`, `Api` or
-//! [`Endpoint::handle_with`]. The effective stack, outermost first, is the
+//! [`Endpoint::handle_with`]. On the typed client, a
+//! [`client::ClientLayer`] does the caller's side for one middleware, such
+//! as sending a credential or signing a request; security middleware, and
+//! any marked [`security::ClientRequired`], must have one. The effective stack, outermost first, is the
 //! API's, the group's, then the endpoint's own, and every mismatch (a missing
 //! layer, an unmet requirement, a client without credentials) is a compile
 //! error. See [`middleware`] and the [middleware example].

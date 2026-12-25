@@ -141,12 +141,12 @@ async fn strict_request(req: RequestOf<StrictRequestApi>) -> ReplyOf<StrictReque
 #[tokio::test]
 async fn a_request_decodes_only_its_declared_headers() {
     let client = ruse::test::client(Router::new().with(STRICT_REQUEST.handle(strict_request)))
-        .map_request(|mut request| {
+        .map_request(|_cx, mut request| {
             request.headers_mut().insert(
                 http::header::CONTENT_TYPE,
                 HeaderValue::from_static("application/json"),
             );
-            request
+            std::future::ready(request)
         });
     let token = STRICT_REQUEST
         .call(
@@ -200,11 +200,11 @@ async fn a_response_decodes_only_its_declared_headers() {
 #[tokio::test]
 async fn a_non_utf8_declared_header_is_a_decode_error() {
     let client = ruse::test::client(Router::new().with(TAGS_RESPONSE.handle(tags_response)))
-        .map_response(|mut response| {
+        .map_response(|_cx, mut response| {
             response
                 .headers_mut()
                 .insert("x-tag", HeaderValue::from_bytes(b"\xff").unwrap());
-            response
+            std::future::ready(response)
         });
     let error = TAGS_RESPONSE
         .call(&client, Args::default())
@@ -219,11 +219,11 @@ async fn a_non_utf8_declared_header_is_a_decode_error() {
 #[tokio::test]
 async fn an_undeclared_non_utf8_header_is_ignored() {
     let client = ruse::test::client(Router::new().with(TAGS_RESPONSE.handle(tags_response)))
-        .map_response(|mut response| {
+        .map_response(|_cx, mut response| {
             response
                 .headers_mut()
                 .insert("x-binary", HeaderValue::from_bytes(b"\xff").unwrap());
-            response
+            std::future::ready(response)
         });
     let WithHeaders(_, decoded) = TAGS_RESPONSE
         .call(&client, Args::default())

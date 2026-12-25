@@ -635,6 +635,10 @@ pub(crate) struct Slot {
     pub(crate) key: TypeId,
     pub(crate) name: &'static str,
     pub(crate) security: &'static [crate::security::SchemeMeta],
+    /// Whether a client must cover the middleware.
+    pub(crate) client_required: bool,
+    /// Whether the middleware's schemes include the scheme with a type id.
+    pub(crate) has_scheme: fn(TypeId) -> bool,
     pub(crate) scopes: &'static [&'static str],
     pub(crate) layer: Option<Arc<dyn ErasedLayer>>,
 }

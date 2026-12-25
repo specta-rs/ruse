@@ -6,15 +6,16 @@ use crate::{
     Endpoint,
     body::Body,
     client::{
-        Args, Client, ClientError, Transport,
+        Args, Client, ClientError, Covers, MaybeSync, Transport,
         args::{AcceptHeader, ClientPayload},
         decode,
         decode::DecodeBodyless,
         error::RequestError,
+        layer::{ClientEndpoint, ClientMiddleware},
         url,
     },
     method::Method,
-    middleware::{Authenticated, ErrorsWith, SecuredOf, Stack},
+    middleware::{ClientRequiredOf, ErrorsWith, Stack},
     union::{DecodeResponses, Errors, ResponseSet, Responses},
 };
 
@@ -134,18 +135,19 @@ where
     ///
     /// # Compile errors
     ///
-    /// The call doesn't compile when the client hasn't
-    /// [`authenticate`](Client::authenticate)d for a security middleware in
-    /// the endpoint's stack, when a response can't be decoded (use
+    /// The call doesn't compile when the client doesn't cover a
+    /// client-required middleware in the endpoint's stack (see
+    /// [`Covers`]; add [`authenticate`](Client::authenticate) or a
+    /// [`ClientLayer`](crate::client::ClientLayer) for it), when a response can't be decoded (use
     /// [`call_raw`](Self::call_raw)), or when the payload has no client
     /// encoder (`Multipart`, `MultipartStream` and `OneOf` payloads).
-    pub fn call<'a, T: Transport + Sync, A, Idx, Ac, AcIdx>(
+    pub fn call<'a, T: Transport + MaybeSync, A, Idx, Ac, AcIdx>(
         &'a self,
         client: &'a Client<T, A>,
         args: Args<In, Ac>,
     ) -> CallFuture<'a, Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>>
     where
-        A: Authenticated<SecuredOf<G>, Idx>,
+        A: Covers<ClientRequiredOf<G>, Idx>,
         Ac: AcceptHeader<Out, AcIdx> + 'a,
         AcIdx: 'a,
         Out: ResponseSet + DecodeResponses + DecodeBodyless + Send + Sync,
@@ -199,13 +201,13 @@ where
     ///
     /// The same as [`call`](Self::call); the raw parts are only returned with
     /// a decoded response.
-    pub async fn call_with_raw<T: Transport, A, Idx, Ac, AcIdx>(
+    pub async fn call_with_raw<T: Transport + MaybeSync, A, Idx, Ac, AcIdx>(
         &self,
         client: &Client<T, A>,
         args: Args<In, Ac>,
     ) -> Result<(Responses<Out>, http::response::Parts), ClientError<Errors<ErrorsWith<G, Err>>>>
     where
-        A: Authenticated<SecuredOf<G>, Idx>,
+        A: Covers<ClientRequiredOf<G>, Idx>,
         Ac: AcceptHeader<Out, AcIdx>,
         Out: ResponseSet + DecodeResponses + DecodeBodyless,
         ErrorsWith<G, Err>: DecodeResponses + DecodeBodyless,
@@ -261,13 +263,13 @@ where
     ///
     /// Only [`ClientError::Transport`], [`ClientError::Encode`] and
     /// [`ClientError::Route`]; every response the server sends is `Ok`.
-    pub async fn call_raw<T: Transport, A, Idx, Ac, AcIdx>(
+    pub async fn call_raw<T: Transport + MaybeSync, A, Idx, Ac, AcIdx>(
         &self,
         client: &Client<T, A>,
         args: Args<In, Ac>,
     ) -> Result<http::Response<Body>, ClientError<Errors<ErrorsWith<G, Err>>>>
     where
-        A: Authenticated<SecuredOf<G>, Idx>,
+        A: Covers<ClientRequiredOf<G>, Idx>,
         Out: ResponseSet,
         Ac: AcceptHeader<Out, AcIdx>,
     {
@@ -275,7 +277,7 @@ where
     }
 
     /// Builds the request and sends it.
-    async fn send<T: Transport, A, Ac, AcIdx>(
+    async fn send<T: Transport + MaybeSync, A, Ac, AcIdx>(
         &self,
         client: &Client<T, A>,
         args: Args<In, Ac>,
@@ -284,16 +286,17 @@ where
         Out: ResponseSet,
         Ac: AcceptHeader<Out, AcIdx>,
     {
-        let request = self.request(client, args)?;
-        Ok(client.execute(request).await?)
+        let (request, endpoint) = self.request(client, args)?;
+        Ok(client.execute(endpoint, request).await?)
     }
 
-    /// Builds the request a call sends.
+    /// Builds the request a call sends, and describes the endpoint for the
+    /// client's layers.
     fn request<T, A, Ac, AcIdx>(
         &self,
         client: &Client<T, A>,
         args: Args<In, Ac>,
-    ) -> Result<http::Request<Body>, RequestError>
+    ) -> Result<(http::Request<Body>, ClientEndpoint), RequestError>
     where
         Out: ResponseSet,
         Ac: AcceptHeader<Out, AcIdx>,
@@ -325,14 +328,6 @@ where
         let mut request = builder
             .body(body)
             .map_err(|error| RequestError::Encode(error.to_string()))?;
-        let mut slots = Vec::new();
-        G::slots(&mut slots);
-        let keys: Vec<_> = slots
-            .iter()
-            .filter(|slot| !slot.security.is_empty())
-            .map(|slot| slot.key)
-            .collect();
-        client.authenticate_request(&keys, &mut request);
         if !request.headers().contains_key(header::ACCEPT)
             && let Some(accept) = Ac::header(
                 &self.response_values().metas(),
@@ -354,7 +349,26 @@ where
             };
             request.headers_mut().insert(header::CONTENT_TYPE, value);
         }
-        Ok(request)
+        let mut slots = Vec::new();
+        G::slots(&mut slots);
+        let endpoint = ClientEndpoint {
+            id: self.id(),
+            group: G::GROUP,
+            top_level: G::TOP_LEVEL,
+            path: full_path,
+            middleware: slots
+                .into_iter()
+                .map(|slot| ClientMiddleware {
+                    key: slot.key,
+                    name: slot.name,
+                    security: slot.security,
+                    scopes: slot.scopes,
+                    required: slot.client_required,
+                    has_scheme: slot.has_scheme,
+                })
+                .collect(),
+        };
+        Ok((request, endpoint))
     }
 }
 

@@ -24,12 +24,17 @@
 //!
 //! - every endpoint behind it gets an `OpenAPI` security requirement, with
 //!   the middleware's [`SCOPES`](crate::Middleware::SCOPES);
-//! - a Rust [`Client`](crate::client::Client) must call
-//!   [`authenticate::<M>(credential)`](crate::client::Client::authenticate)
-//!   before it can call those endpoints. The client then sends the credential
-//!   the way the scheme says, and only to endpoints behind `M`. Forgetting it
-//!   fails to compile (see
-//!   [`Authenticated`](crate::middleware::Authenticated)).
+//! - a Rust [`Client`](crate::client::Client) must cover `M` before it can
+//!   call those endpoints: with
+//!   [`authenticate::<M>(credential)`](crate::client::Client::authenticate),
+//!   [`authenticate_with::<M>(provider)`](crate::client::Client::authenticate_with),
+//!   [`authenticate_scheme::<S>(provider)`](crate::client::Client::authenticate_scheme)
+//!   for every middleware accepting the scheme `S`, or a
+//!   [`ClientLayer`](crate::client::ClientLayer). The client then sends the
+//!   credential the way the scheme says, and only to endpoints behind `M`.
+//!   Forgetting it fails to compile (see [`Covers`](crate::client::Covers)).
+//!   [`ClientRequired`] makes another middleware required on the client too,
+//!   and [`ClientOptional`] lets a client skip a security middleware.
 //!
 //! As in Effect, a missing or malformed credential decodes to an empty one
 //! (an empty token, or empty [`Credentials`]); the layer decides whether
@@ -134,7 +139,7 @@
 //! [`ruse-openapi`](https://docs.rs/ruse-openapi) documents `session` as an
 //! HTTP bearer scheme and adds `security: [{"session": []}]` to `GET /me`,
 //! alongside its `401` response.
-use std::{array, fmt, future::Future, iter, marker::PhantomData};
+use std::{any::TypeId, array, fmt, future::Future, iter, marker::PhantomData};
 
 use base64::Engine as _;
 use http::{HeaderMap, Response as HttpResponse, header};
@@ -145,7 +150,7 @@ use crate::{
     cookie::{self, Cookie},
     middleware::{
         Context, Layer, LayerRequest, Middleware, Next, ProvideValues,
-        list::{Cons, Has, List, TypeList},
+        list::{Cons, Has, Here, List, There, TypeList},
     },
     one_of::{Four, Three, Two},
     union::Errors,
@@ -1129,16 +1134,28 @@ pub trait SchemeList: 'static {
     /// Sends the credential with an outgoing client request.
     fn apply(credential: &Self::Credential, request: &mut http::Request<Body>);
 
-    /// `Rest` with the middleware `M` in front when it has schemes: how
-    /// [`Middlewares::Secured`](crate::middleware::Middlewares::Secured)
-    /// keeps only security middleware.
+    /// Whether a client must cover a middleware with these schemes before
+    /// calling an endpoint behind it. True for any scheme, false for `()`;
+    /// [`ClientRequired`] and [`ClientOptional`] override it.
+    const CLIENT_REQUIRED: bool;
+
+    /// `Rest` with the middleware `M` in front when
+    /// [`CLIENT_REQUIRED`](Self::CLIENT_REQUIRED): how
+    /// [`Middlewares::ClientRequired`](crate::middleware::Middlewares::ClientRequired)
+    /// keeps only the middleware a client must cover.
     type Keep<M: 'static, Rest: List>: List;
+
+    /// Whether the scheme with the type id `scheme` is in the list, for
+    /// [`Client::authenticate_scheme`](crate::client::Client::authenticate_scheme).
+    #[doc(hidden)]
+    fn has_scheme(scheme: TypeId) -> bool;
 }
 
 impl SchemeList for () {
     const METAS: &'static [SchemeMeta] = &[];
     type Credential = ();
     type Decoded = iter::Once<()>;
+    const CLIENT_REQUIRED: bool = false;
     type Keep<M: 'static, Rest: List> = Rest;
 
     fn decode(_: &LayerRequest) -> Self::Decoded {
@@ -1146,12 +1163,17 @@ impl SchemeList for () {
     }
 
     fn apply((): &(), _: &mut http::Request<Body>) {}
+
+    fn has_scheme(_: TypeId) -> bool {
+        false
+    }
 }
 
 impl<A: Scheme> SchemeList for (A,) {
     const METAS: &'static [SchemeMeta] = &[A::META];
     type Credential = A::Credential;
     type Decoded = iter::Once<A::Credential>;
+    const CLIENT_REQUIRED: bool = true;
     type Keep<M: 'static, Rest: List> = Cons<M, Rest>;
 
     fn decode(request: &LayerRequest) -> Self::Decoded {
@@ -1161,6 +1183,10 @@ impl<A: Scheme> SchemeList for (A,) {
     fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
         A::apply(credential, request);
     }
+
+    fn has_scheme(scheme: TypeId) -> bool {
+        scheme == TypeId::of::<A>()
+    }
 }
 
 macro_rules! scheme_lists {
@@ -1169,7 +1195,12 @@ macro_rules! scheme_lists {
             const METAS: &'static [SchemeMeta] = &[$first::META $(, $rest::META)+];
             type Credential = $enum<$first::Credential $(, $rest::Credential)+>;
             type Decoded = iter::Flatten<array::IntoIter<Option<Self::Credential>, $len>>;
+            const CLIENT_REQUIRED: bool = true;
             type Keep<M: 'static, Rest: List> = Cons<M, Rest>;
+
+            fn has_scheme(scheme: TypeId) -> bool {
+                scheme == TypeId::of::<$first>() $(|| scheme == TypeId::of::<$rest>())+
+            }
 
             fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
                 match credential {
@@ -1204,6 +1235,116 @@ scheme_lists! {
     Three(3): A, B, C;
     Four(4): A, B, C, D;
 }
+
+/// Marks a middleware as one a client must cover, whatever its schemes.
+///
+/// A security middleware is required on the client by default: calling an
+/// endpoint behind it doesn't compile until the client
+/// [`authenticate`](crate::client::Client::authenticate)s for it. Wrap the
+/// schemes of any other middleware the server can't do without, such as
+/// request signing or idempotency keys, so the client must supply a
+/// [`ClientLayer`](crate::client::ClientLayer) for it:
+///
+/// ```
+/// use ruse::{Middleware, security::ClientRequired};
+///
+/// /// Every request must carry an `Idempotency-Key` header.
+/// struct Idempotent;
+/// impl Middleware for Idempotent {
+///     type Provides = ();
+///     type Requires = ();
+///     type Errors = ();
+///     // `ClientRequired` alone is `ClientRequired<()>`: no schemes.
+///     type Security = ClientRequired;
+/// }
+/// ```
+///
+/// `S` is the list of schemes, `()` by default. The wrapper changes
+/// nothing else: `OpenAPI`, decoding and the credential are those of `S`.
+pub struct ClientRequired<S = ()>(PhantomData<fn() -> S>);
+
+/// Marks a security middleware as one a client may call without covering.
+///
+/// Use it for a middleware whose endpoints also work anonymously, so the
+/// client compiles without credentials for it. A client that covers it
+/// anyway, with [`authenticate`](crate::client::Client::authenticate) or a
+/// [`ClientLayer`](crate::client::ClientLayer), still sends them:
+///
+/// ```
+/// use ruse::{Middleware, security::{Bearer, ClientOptional, Name}};
+///
+/// struct Token;
+/// impl Name for Token {
+///     const NAME: &'static str = "token";
+/// }
+///
+/// /// Personalises a public page when a token is present.
+/// struct MaybeSignedIn;
+/// impl Middleware for MaybeSignedIn {
+///     type Provides = ();
+///     type Requires = ();
+///     type Errors = ();
+///     type Security = ClientOptional<(Bearer<Token>,)>;
+/// }
+/// ```
+pub struct ClientOptional<S>(PhantomData<fn() -> S>);
+
+macro_rules! client_requirement {
+    ($($wrapper:ident$(<$default:ident>)?: $required:literal, $keep:ty;)+) => {$(
+        impl<S: SchemeList> SchemeList for $wrapper<S> {
+            const METAS: &'static [SchemeMeta] = S::METAS;
+            type Credential = S::Credential;
+            type Decoded = S::Decoded;
+            const CLIENT_REQUIRED: bool = $required;
+            type Keep<M: 'static, Rest: List> = $keep;
+
+            fn decode(request: &LayerRequest) -> Self::Decoded {
+                S::decode(request)
+            }
+
+            fn apply(credential: &Self::Credential, request: &mut http::Request<Body>) {
+                S::apply(credential, request);
+            }
+
+            fn has_scheme(scheme: TypeId) -> bool {
+                S::has_scheme(scheme)
+            }
+        }
+
+        impl<S, Target, I> HasScheme<Target, I> for $wrapper<S> where S: HasScheme<Target, I> {}
+
+        impl<S> fmt::Debug for $wrapper<S> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(stringify!($wrapper))
+            }
+        }
+    )+};
+}
+
+client_requirement! {
+    ClientRequired: true, Cons<M, Rest>;
+    ClientOptional: false, Rest;
+}
+
+/// The scheme list contains the scheme `S`, at the inferred index `I`.
+///
+/// It's how [`Client::authenticate_scheme::<S>`](crate::client::Client::authenticate_scheme)
+/// covers every middleware whose [`Security`](crate::Middleware::Security)
+/// lists `S`. Implemented for scheme tuples of up to four and the
+/// [`ClientRequired`] and [`ClientOptional`] wrappers; users never
+/// implement it.
+pub trait HasScheme<S, I> {}
+
+impl<S> HasScheme<S, Here> for (S,) {}
+impl<S, B> HasScheme<S, Here> for (S, B) {}
+impl<A, S> HasScheme<S, There<Here>> for (A, S) {}
+impl<S, B, C> HasScheme<S, Here> for (S, B, C) {}
+impl<A, S, C> HasScheme<S, There<Here>> for (A, S, C) {}
+impl<A, B, S> HasScheme<S, There<There<Here>>> for (A, B, S) {}
+impl<S, B, C, D> HasScheme<S, Here> for (S, B, C, D) {}
+impl<A, S, C, D> HasScheme<S, There<Here>> for (A, S, C, D) {}
+impl<A, B, S, D> HasScheme<S, There<There<Here>>> for (A, B, S, D) {}
+impl<A, B, C, S> HasScheme<S, There<There<There<Here>>>> for (A, B, C, S) {}
 /// The credential a security middleware `M`'s layer receives, and what a
 /// client passes to
 /// [`Client::authenticate::<M>`](crate::client::Client::authenticate).

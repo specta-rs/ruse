@@ -17,6 +17,10 @@
 //! - renaming yourself is rate limited (`RateLimit`, endpoint-level), which
 //!   reads the session `SessionAuth` provided;
 //! - `Public` has the login endpoint that hands out tokens.
+//!
+//! The tests show the client side: `authenticate` for a fixed token,
+//! `authenticate_scheme` for a token read on every request, and a
+//! `ClientLayer` for `RequestIds` that collects the server's request ids.
 
 use std::{
     collections::HashMap,
@@ -364,9 +368,11 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
+    use std::convert::Infallible;
+
     use ruse::{
         Input,
-        client::{Args, ClientError},
+        client::{Args, ClientCx, ClientError, ClientLayer, ClientLayerError, ClientNext},
         security::Redacted,
     };
 
@@ -422,6 +428,71 @@ mod tests {
             panic!("expected the rate limit");
         };
         assert_eq!(errors.take::<TooManyRequests, _>().unwrap().limit, 2);
+    }
+
+    /// Collects the `x-request-id` of every response from an endpoint behind
+    /// `RequestIds`: a client layer for an ordinary middleware.
+    struct CollectRequestIds(Arc<Mutex<Vec<String>>>);
+
+    impl ClientLayer<RequestIds> for CollectRequestIds {
+        type Error = Infallible;
+
+        async fn call(
+            &self,
+            _cx: &ClientCx,
+            request: http::Request<Body>,
+            next: ClientNext<'_>,
+        ) -> Result<HttpResponse<Body>, ClientLayerError<Infallible>> {
+            let response = next.run(request).await?;
+            if let Some(id) = response.headers().get("x-request-id") {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(id.to_str().unwrap_or_default().to_owned());
+            }
+            Ok(response)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_reads_its_token_per_request() {
+        let token = Arc::new(Mutex::new(String::new()));
+        let ids = Arc::new(Mutex::new(Vec::new()));
+        let current = Arc::clone(&token);
+        // One provider covers every middleware that accepts the bearer
+        // scheme. It runs before each request, so a new token is used at once.
+        let client = ruse::test::client(build(5))
+            .authenticate_scheme::<Bearer<SessionToken>>(move |_cx: ClientCx| {
+                let token = current.lock().unwrap().clone();
+                async move { Ok::<_, Infallible>(Redacted::new(token)) }
+            })
+            .layer::<RequestIds>(CollectRequestIds(Arc::clone(&ids)));
+
+        // No token yet.
+        let Err(ClientError::Declared(errors)) = ME.call(&client, none()).await else {
+            panic!("expected a 401");
+        };
+        assert!(errors.is::<errors::Unauthorized, _>());
+
+        let login = Args::new(
+            (),
+            (),
+            (),
+            Login {
+                name: "ferris".into(),
+            },
+        );
+        *token.lock().unwrap() = LOGIN
+            .call(&client, login)
+            .await
+            .unwrap()
+            .take::<Token, _>()
+            .unwrap()
+            .token;
+        let me = ME.call(&client, none()).await.unwrap();
+        assert_eq!(me.take::<User, _>().unwrap().name, "ferris");
+        // `RequestIds` is API-wide, so every call went through the layer.
+        assert_eq!(ids.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]

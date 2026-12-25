@@ -192,9 +192,9 @@
 //! }
 //!
 //! fn as_user(name: &'static str) -> Client<RouterTransport> {
-//!     ruse::test::client(app()).map_request(move |mut request| {
+//!     ruse::test::client(app()).map_request(move |_cx, mut request| {
 //!         request.headers_mut().insert("x-user", name.parse().unwrap());
-//!         request
+//!         std::future::ready(request)
 //!     })
 //! }
 //!
@@ -244,8 +244,9 @@
 //!   "expected `ErasedEndpoint`, found `Handled<G>`" ([`Handled`]);
 //! - a group slot that isn't `()`, a [`GroupDef`] or a [`With`] ([`Stack`]);
 //! - an API policy that rejects an endpoint ([`Admits`]);
-//! - calling a secured endpoint from a client that hasn't authenticated
-//!   ([`Authenticated`]).
+//! - calling an endpoint from a client that doesn't cover one of its
+//!   client-required middleware
+//!   ([`Covers`](crate::client::Covers)).
 #[rustfmt::skip] // generated impls, kept on one line each
 pub mod list;
 mod panic;
@@ -509,14 +510,17 @@ impl<Tail: List, T0, T1, T2, T3, T4, T5, T6, T7> PrependTuple<Tail> for (T0, T1,
 /// [`Provides`](Self::Provides) is every middleware's `Provides`, in order,
 /// and [`Errors`](Self::Errors) every middleware's `Errors`. Implemented for
 /// every list of [`Middleware`] types; users never implement it, and rarely
-/// name it outside the [`ErrorsWith`], [`ProvidesOf`] and [`SecuredOf`]
+/// name it outside the [`ErrorsWith`], [`ProvidesOf`] and [`ClientRequiredOf`]
 /// aliases.
 pub trait Middlewares: List {
     /// The values the middleware provide, outermost first.
     type Provides: List;
-    /// The middleware with security schemes, outermost first: the ones a
-    /// client must [`authenticate`](crate::client::Client::authenticate) for.
-    type Secured: List;
+    /// The middleware a client must cover, outermost first: security
+    /// middleware, and any whose
+    /// [`Security`](Middleware::Security) is
+    /// [`ClientRequired`](crate::security::ClientRequired). See
+    /// [`Covers`](crate::client::Covers).
+    type ClientRequired: List;
     /// The responses the middleware can fail with, outermost first.
     type Errors: ResponseSet;
     /// The middleware's error declarations, with their annotations.
@@ -540,7 +544,7 @@ pub trait Middlewares: List {
 
 impl Middlewares for Nil {
     type Provides = Nil;
-    type Secured = Nil;
+    type ClientRequired = Nil;
     type Errors = ();
 
     fn errors() -> Self::Errors {}
@@ -561,7 +565,7 @@ where
     M::Provides: PrependTuple<T::Provides>,
 {
     type Provides = <M::Provides as PrependTuple<T::Provides>>::Output;
-    type Secured = <M::Security as SchemeList>::Keep<M, T::Secured>;
+    type ClientRequired = <M::Security as SchemeList>::Keep<M, T::ClientRequired>;
     type Errors = <T::Errors as ResponseSet>::Joined<M::Errors>;
     type WithErrors<Err: ResponseSet> = <Self::Errors as ResponseSet>::Joined<Err>;
 
@@ -580,6 +584,8 @@ where
             key: std::any::TypeId::of::<M>(),
             name: std::any::type_name::<M>(),
             security: <M::Security as SchemeList>::METAS,
+            client_required: <M::Security as SchemeList>::CLIENT_REQUIRED,
+            has_scheme: <M::Security as SchemeList>::has_scheme,
             scopes: M::SCOPES,
             layer: None,
         });
@@ -975,9 +981,15 @@ pub trait Stack: sealed::Sealed + 'static {
     /// The values the effective middleware provide, outermost first.
     #[doc(hidden)]
     type Provides: List;
-    /// The middleware with security schemes, outermost first.
+    /// The middleware a client must cover, outermost first.
     #[doc(hidden)]
-    type Secured: List;
+    type ClientRequired: List;
+    /// The group's id, if the endpoint has a group.
+    #[doc(hidden)]
+    const GROUP: Option<&'static str>;
+    /// Whether the group is [`TOP_LEVEL`](GroupDef::TOP_LEVEL).
+    #[doc(hidden)]
+    const TOP_LEVEL: bool;
     /// The endpoint's errors followed by the effective middleware's.
     #[doc(hidden)]
     type WithErrors<Err: ResponseSet>: ResponseSet;
@@ -1004,7 +1016,9 @@ impl Stack for () {
     type Handled = crate::ErasedEndpoint;
     type Policy = ();
     type Provides = Nil;
-    type Secured = Nil;
+    type ClientRequired = Nil;
+    const GROUP: Option<&'static str> = None;
+    const TOP_LEVEL: bool = false;
     type WithErrors<Err: ResponseSet> = Err;
 
     fn with_errors<Err: ResponseSet>(errors: Err) -> Err {
@@ -1036,7 +1050,9 @@ where
     type Handled = Handled<G>;
     type Policy = <G::Api as ApiDef>::Policy;
     type Provides = <Self::Middleware as Middlewares>::Provides;
-    type Secured = <Self::Middleware as Middlewares>::Secured;
+    type ClientRequired = <Self::Middleware as Middlewares>::ClientRequired;
+    const GROUP: Option<&'static str> = Some(G::ID);
+    const TOP_LEVEL: bool = G::TOP_LEVEL;
     type WithErrors<Err: ResponseSet> = <Self::Middleware as Middlewares>::WithErrors<Err>;
 
     fn with_errors<Err: ResponseSet>(errors: Err) -> Self::WithErrors<Err> {
@@ -1073,7 +1089,9 @@ where
     type Handled = S::Handled;
     type Policy = S::Policy;
     type Provides = <Self::Middleware as Middlewares>::Provides;
-    type Secured = <Self::Middleware as Middlewares>::Secured;
+    type ClientRequired = <Self::Middleware as Middlewares>::ClientRequired;
+    const GROUP: Option<&'static str> = S::GROUP;
+    const TOP_LEVEL: bool = S::TOP_LEVEL;
     type WithErrors<Err: ResponseSet> = <Self::Middleware as Middlewares>::WithErrors<Err>;
 
     fn with_errors<Err: ResponseSet>(errors: Err) -> Self::WithErrors<Err> {
@@ -1400,70 +1418,11 @@ impl<P> std::fmt::Debug for Provided<P> {
     }
 }
 
-/// The security middleware of the group slot `S`, outermost first: the ones
-/// a client must [`authenticate`](crate::client::Client::authenticate) for
-/// to call an endpoint in it.
-pub type SecuredOf<S> = <S as Stack>::Secured;
-
-/// A client authenticated for `Self` (a list of security middleware) can
-/// call an endpoint whose stack has the security middleware `Required`.
-///
-/// Each [`Client::authenticate::<M>`](crate::client::Client::authenticate)
-/// adds `M` to the client's type; an endpoint's `call` requires every
-/// middleware in its [`SecuredOf`] to be there. Extra credentials are fine,
-/// and each is only sent to endpoints behind its middleware. `Idx` is
-/// inferred. Users never implement it.
-///
-/// # Compile errors
-///
-/// Calling an endpoint behind a security middleware the client hasn't
-/// authenticated for fails with "the client hasn't authenticated for this
-/// endpoint's security middleware", naming what the endpoint needs and what
-/// the client has:
-///
-/// ```compile_fail,E0277
-/// use ruse::{
-///     Endpoint, GroupDef, Middleware, Router, errors, response, security::{Bearer, Name}, Input,
-/// };
-///
-/// struct Token;
-/// impl Name for Token {
-///     const NAME: &'static str = "token";
-/// }
-///
-/// struct SessionAuth;
-/// impl Middleware for SessionAuth {
-///     type Provides = ();
-///     type Requires = ();
-///     type Errors = response::Of<errors::Unauthorized>;
-///     type Security = (Bearer<Token>,);
-/// }
-///
-/// struct Users;
-/// impl GroupDef for Users {
-///     const ID: &'static str = "users";
-///     type Api = ();
-///     type Middleware = (SessionAuth,);
-/// }
-///
-/// const ME: Endpoint<Input, response::Ok<()>, (), Users> = Endpoint::get("me", "/me");
-///
-/// async fn call() {
-///     let client = ruse::test::client(Router::new());
-///     // Fix: `.authenticate::<SessionAuth>(Redacted::new(token))` first.
-///     let _ = ME.call(&client, ruse::client::Args::default()).await;
-/// }
-/// ```
-#[diagnostic::on_unimplemented(
-    message = "the client hasn't authenticated for this endpoint's security middleware",
-    label = "missing credentials",
-    note = "the endpoint needs `{Required}`; the client has `{Self}`",
-    note = "call `.authenticate::<Middleware>(credential)` on the client for each one"
-)]
-pub trait Authenticated<Required, Idx> {}
-
-#[diagnostic::do_not_recommend]
-impl<A, Required, Idx> Authenticated<Required, Idx> for A where A: Subset<Required, Idx> {}
+/// The middleware a client must cover to call an endpoint in the group
+/// slot `S`, outermost first: its security middleware, and any marked
+/// [`ClientRequired`](crate::security::ClientRequired). See
+/// [`Covers`](crate::client::Covers).
+pub type ClientRequiredOf<S> = <S as Stack>::ClientRequired;
 
 /// Every middleware in the list has a layer: the list is empty.
 ///

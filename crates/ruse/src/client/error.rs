@@ -95,6 +95,29 @@ pub enum ClientError<E> {
     /// The endpoint isn't part of the client's [`Routes`](crate::client::Routes),
     /// or it is mounted more than once and the client can't choose.
     Route(String),
+    /// A [`ClientLayer`](crate::client::ClientLayer) failed with its own
+    /// error, such as a credential provider that couldn't produce a token.
+    /// Read it with [`layer_error`](Self::layer_error).
+    Layer(BoxError),
+}
+
+impl<E> ClientError<E> {
+    /// The [`ClientLayer`](crate::client::ClientLayer) error, if the call
+    /// failed with one of type `L`.
+    ///
+    /// ```
+    /// use ruse::client::ClientError;
+    ///
+    /// let error: ClientError<()> = ClientError::Layer(Box::new(std::fmt::Error));
+    /// assert!(error.layer_error::<std::fmt::Error>().is_some());
+    /// assert!(error.layer_error::<std::io::Error>().is_none());
+    /// ```
+    pub fn layer_error<L: std::error::Error + 'static>(&self) -> Option<&L> {
+        match self {
+            Self::Layer(error) => error.downcast_ref(),
+            _ => None,
+        }
+    }
 }
 
 impl<E> fmt::Debug for ClientError<E> {
@@ -117,6 +140,7 @@ impl<E> fmt::Debug for ClientError<E> {
             Self::Encode(message) => f.debug_tuple("Encode").field(message).finish(),
             Self::Decode(message) => f.debug_tuple("Decode").field(message).finish(),
             Self::Route(message) => f.debug_tuple("Route").field(message).finish(),
+            Self::Layer(error) => f.debug_tuple("Layer").field(error).finish(),
         }
     }
 }
@@ -138,6 +162,7 @@ impl<E> fmt::Display for ClientError<E> {
             Self::Encode(message) => write!(f, "the request couldn't be encoded: {message}"),
             Self::Decode(message) => write!(f, "the response couldn't be decoded: {message}"),
             Self::Route(message) => write!(f, "the route couldn't be resolved: {message}"),
+            Self::Layer(error) => write!(f, "a client layer failed: {error}"),
         }
     }
 }
@@ -146,7 +171,7 @@ impl<E> std::error::Error for ClientError<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::DecodeFailed(error) => Some(error),
-            Self::Transport(error) => Some(error.as_ref()),
+            Self::Transport(error) | Self::Layer(error) => Some(error.as_ref()),
             _ => None,
         }
     }
@@ -160,6 +185,30 @@ pub(crate) enum RequestError {
     Encode(String),
     /// The transport failed.
     Transport(BoxError),
+    /// A client layer failed with its own error.
+    Layer(BoxError),
+}
+
+impl fmt::Debug for RequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Route(message) => f.debug_tuple("Route").field(message).finish(),
+            Self::Encode(message) => f.debug_tuple("Encode").field(message).finish(),
+            Self::Transport(error) => f.debug_tuple("Transport").field(error).finish(),
+            Self::Layer(error) => f.debug_tuple("Layer").field(error).finish(),
+        }
+    }
+}
+
+impl fmt::Display for RequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Route(message) => write!(f, "the route couldn't be resolved: {message}"),
+            Self::Encode(message) => write!(f, "the request couldn't be encoded: {message}"),
+            Self::Transport(error) => write!(f, "the transport failed: {error}"),
+            Self::Layer(error) => write!(f, "a client layer failed: {error}"),
+        }
+    }
 }
 
 impl From<String> for RequestError {
@@ -174,6 +223,7 @@ impl<E> From<RequestError> for ClientError<E> {
             RequestError::Route(message) => Self::Route(message),
             RequestError::Encode(message) => Self::Encode(message),
             RequestError::Transport(error) => Self::Transport(error),
+            RequestError::Layer(error) => Self::Layer(error),
         }
     }
 }

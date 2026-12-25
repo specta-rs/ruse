@@ -263,7 +263,12 @@ async fn gets_a_user() {
 `errors.is::<T, _>()`. `call_with_raw` also returns the response parts
 (headers). Authenticate a client for security middleware with
 `client.authenticate::<SessionAuth>(Redacted::new(token))` (for a middleware
-with several schemes, pass the `one_of` variant: `Two::B(key)`). Ask for one
+with several schemes, pass the `one_of` variant: `Two::B(key)`), per request
+with `authenticate_with::<M>(|cx: ClientCx| async move { Ok::<_, E>(cred) })`,
+or for every middleware accepting a scheme with
+`authenticate_scheme::<Bearer<Token>>(provider)`. Anything else a middleware
+needs from the client is a `ClientLayer<M>` added with `client.layer::<M>(..)`;
+see `references/middleware.md`. Ask for one
 representation with `Args::default().accept::<codec::Yaml>()` and read a
 `Representations` entry with `reply.take_representation::<codec::Yaml, _>()`.
 `Args` has a second type parameter for this (`Args<In, A = AcceptDeclared>`);
@@ -281,7 +286,8 @@ routes/statuses, payload on GET) are checked at run time, not compile time.
 | `expected ErasedEndpoint, found Handled<G>` | Grouped endpoint passed to `Router::with` | `Group::<G>::new().with(..)` then `Router::group(..)` |
 | `the middleware ... still need layers` | A declared middleware has no implementation | `.middleware(layer)` / `.state(value)` on the group/API declaring it |
 | `` `T` is not in the list `Nil` `` / `Has<T, _>` | A middleware `Requires` a value nothing outside it provides | Order the stack so a provider runs first (API → group → endpoint) |
-| `the client hasn't authenticated for this endpoint's security middleware` | Calling a secured endpoint from the Rust client | `client.authenticate::<Mw>(credential)` |
+| `the client doesn't cover every middleware this endpoint requires` | Calling an endpoint behind a security (or `ClientRequired`) middleware the client has no layer for | `client.authenticate::<Mw>(credential)`, `.authenticate_scheme::<Scheme>(provider)` or `.layer::<Mw>(layer)` |
+| `type annotations needed` / `FindCover<Mw, _>` on `Endpoint::call` | The client covers a middleware twice (e.g. `authenticate::<Mw>` and `authenticate_scheme` for one of its schemes) | Cover each middleware once; choose between credentials inside one `ClientLayer` |
 | `` `Accept<C>` asks for a codec none of the endpoint's success responses declare `` | `Args::accept::<C>()` with a codec no `Json`/`Accepts`/`Representations` response lists | Pick a declared codec, or add it to the response |
 | `` `X` can't be an entry of `Representations` `` / `Representations<..>: ResponseBody` not satisfied | An entry with several codecs (`Accepts`) or a stream | One codec per entry: `Json<T>`, `Yaml<T>`, `Text`, … |
 | `this endpoint has no payload to annotate` | `.payload(..)` on an endpoint without a payload | Declare the payload as `In`'s fourth parameter or drop `.payload` |
