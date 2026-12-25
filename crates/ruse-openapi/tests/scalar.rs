@@ -1,29 +1,7 @@
 //! The docs router driven through the core router.
 #![cfg(any(feature = "scalar-bundled", feature = "scalar-cdn"))]
 
-use http::{HeaderMap, Request as HttpRequest, StatusCode};
-
-async fn send(router: &ruse::Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    send_with_headers(router, uri, &[]).await
-}
-
-async fn send_with_headers(
-    router: &ruse::Router,
-    uri: &str,
-    headers: &[(&str, &str)],
-) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut request = HttpRequest::builder().uri(uri);
-    for (name, value) in headers {
-        request = request.header(*name, *value);
-    }
-    let request = request.body(ruse::Body::empty()).unwrap();
-    let (parts, body) = router.handle(request).await.into_parts();
-    (
-        parts.status,
-        parts.headers,
-        body.collect().await.unwrap().to_vec(),
-    )
-}
+use ruse::{StatusCode, test::TestRequest};
 
 #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
 #[tokio::test]
@@ -33,14 +11,13 @@ async fn serves_the_page_and_the_bundled_script() {
         .theme("purple")
         .router();
 
-    let (status, headers, body) = send(&router, "/docs").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        headers.get("content-type").unwrap(),
-        "text/html; charset=utf-8"
-    );
-    assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
-    let html = String::from_utf8(body).unwrap();
+    let html = TestRequest::get(&router, "/docs")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "text/html; charset=utf-8")
+        .assert_header("cache-control", "no-cache")
+        .text();
     assert!(html.contains("<title>Basic &lt;API&gt;</title>"));
     assert!(html.contains("/docs/scalar.js?v="));
     assert!(html.contains(r#""url":"/openapi.json""#));
@@ -49,19 +26,16 @@ async fn serves_the_page_and_the_bundled_script() {
     assert!(html.contains("Scalar.createApiReference('#app', "));
     assert!(!html.contains("cdn.jsdelivr.net"));
 
-    let (status, headers, body) = send(&router, "/docs/scalar.js").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        headers.get("content-type").unwrap(),
-        "application/javascript; charset=utf-8"
-    );
-    assert_eq!(
-        headers.get("cache-control").unwrap(),
-        "public, max-age=31536000, immutable"
-    );
-    assert!(body.starts_with(b"(function(){try{"));
-    assert!(headers.get("content-encoding").is_none());
-    assert_eq!(headers.get("vary").unwrap(), "accept-encoding");
+    let response = TestRequest::get(&router, "/docs/scalar.js")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-type", "application/javascript; charset=utf-8")
+        .assert_header("cache-control", "public, max-age=31536000, immutable");
+    assert!(response.body.starts_with(b"(function(){try{"));
+    let response = response
+        .assert_no_header("content-encoding")
+        .assert_header("vary", "accept-encoding");
     let compressed = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/assets/scalar/standalone.js.br"
@@ -70,28 +44,23 @@ async fn serves_the_page_and_the_bundled_script() {
     let expected = ruse_static::precompressed::Precompressed::new(compressed.leak())
         .decompressed()
         .unwrap();
-    assert_eq!(body, expected);
+    assert_eq!(response.body, expected);
 
     // A client that accepts Brotli gets the embedded bytes as they are.
-    let (status, headers, body) = send_with_headers(
-        &router,
-        "/docs/scalar.js",
-        &[("accept-encoding", "gzip, deflate, br")],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get("content-encoding").unwrap(), "br");
-    assert_eq!(headers.get("vary").unwrap(), "accept-encoding");
-    assert_eq!(
-        headers.get("content-type").unwrap(),
-        "application/javascript; charset=utf-8"
-    );
+    let response = TestRequest::get(&router, "/docs/scalar.js")
+        .header("accept-encoding", "gzip, deflate, br")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-encoding", "br")
+        .assert_header("vary", "accept-encoding")
+        .assert_header("content-type", "application/javascript; charset=utf-8");
     let compressed = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/assets/scalar/standalone.js.br"
     ))
     .unwrap();
-    assert_eq!(body, compressed);
+    assert_eq!(response.body, compressed);
 }
 
 #[cfg(all(feature = "scalar-bundled", not(feature = "scalar-cdn")))]
@@ -100,41 +69,45 @@ async fn a_compression_layer_leaves_the_brotli_script_alone() {
     let router =
         ruse_openapi::scalar::docs("/docs", "/openapi.json").layer(ruse::Compression::new());
 
-    let (status, headers, body) =
-        send_with_headers(&router, "/docs/scalar.js", &[("accept-encoding", "br")]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get("content-encoding").unwrap(), "br");
-    assert_eq!(headers.get_all("vary").iter().count(), 1);
+    let response = TestRequest::get(&router, "/docs/scalar.js")
+        .header("accept-encoding", "br")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-encoding", "br");
+    assert_eq!(response.headers.get_all("vary").iter().count(), 1);
     let compressed = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/assets/scalar/standalone.js.br"
     ))
     .unwrap();
-    assert_eq!(body, compressed);
+    assert_eq!(response.body, compressed);
 
     // A gzip-only client gets the decompressed script, gzipped by the layer.
-    let (status, headers, _) =
-        send_with_headers(&router, "/docs/scalar.js", &[("accept-encoding", "gzip")]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get("content-encoding").unwrap(), "gzip");
-    assert_eq!(headers.get_all("vary").iter().count(), 1);
+    let response = TestRequest::get(&router, "/docs/scalar.js")
+        .header("accept-encoding", "gzip")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("content-encoding", "gzip");
+    assert_eq!(response.headers.get_all("vary").iter().count(), 1);
 }
 
 #[tokio::test]
 async fn the_page_revalidates_with_etag() {
     let router = ruse_openapi::scalar::docs("/docs", "/openapi.json");
 
-    let (status, headers, body) = send(&router, "/docs").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
-    let etag = headers
-        .get("etag")
+    let response = TestRequest::get(&router, "/docs")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("cache-control", "no-cache");
+    let etag = response
+        .header("etag")
         .expect("the page carries an ETag")
-        .to_str()
-        .unwrap()
         .to_owned();
     assert!(etag.starts_with('"') && etag.ends_with('"'));
-    assert_ne!(body.as_slice(), b"");
+    assert_ne!(response.body.as_ref(), b"");
 
     for value in [
         etag.clone(),
@@ -142,18 +115,23 @@ async fn the_page_revalidates_with_etag() {
         format!("\"stale\", W/{etag}"),
         String::from("*"),
     ] {
-        let (status, headers, body) =
-            send_with_headers(&router, "/docs", &[("if-none-match", value.as_str())]).await;
-        assert_eq!(status, StatusCode::NOT_MODIFIED, "{value}");
-        assert!(body.is_empty(), "{value}");
-        assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
-        assert_eq!(headers.get("etag").unwrap(), etag.as_str());
+        let response = TestRequest::get(&router, "/docs")
+            .header("if-none-match", &value)
+            .send()
+            .await;
+        assert_eq!(response.status, StatusCode::NOT_MODIFIED, "{value}");
+        assert!(response.body.is_empty(), "{value}");
+        response
+            .assert_header("cache-control", "no-cache")
+            .assert_header("etag", &etag);
     }
 
-    let (status, _, body) =
-        send_with_headers(&router, "/docs", &[("if-none-match", "\"stale\"")]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_ne!(body.as_slice(), b"");
+    let response = TestRequest::get(&router, "/docs")
+        .header("if-none-match", "\"stale\"")
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_ne!(response.body.as_ref(), b"");
 }
 
 #[tokio::test]
@@ -168,9 +146,11 @@ async fn custom_configuration_is_injected_and_overrides_defaults() {
         }))
         .router();
 
-    let (status, _, body) = send(&router, "/docs").await;
-    assert_eq!(status, StatusCode::OK);
-    let html = String::from_utf8(body).unwrap();
+    let html = TestRequest::get(&router, "/docs")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .text();
     assert!(html.contains(r#""url":"/custom.json""#));
     assert!(html.contains(r#""theme":"moon""#));
     assert!(html.contains(r#""showDeveloperTools":"always""#));
@@ -181,9 +161,11 @@ async fn custom_configuration_is_injected_and_overrides_defaults() {
 async fn normalizes_a_trailing_slash_and_escapes_the_configuration() {
     let router = ruse_openapi::scalar::Docs::new("/docs/", "/openapi.json?x=</script>").router();
 
-    let (status, _, body) = send(&router, "/docs").await;
-    assert_eq!(status, StatusCode::OK);
-    let html = String::from_utf8(body).unwrap();
+    let html = TestRequest::get(&router, "/docs")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .text();
     assert!(html.contains(r#""url":"/openapi.json?x=<\/script>""#));
 }
 
@@ -191,10 +173,12 @@ async fn normalizes_a_trailing_slash_and_escapes_the_configuration() {
 async fn the_root_path_serves_the_page() {
     let router = ruse_openapi::scalar::docs("/", "/openapi.json");
 
-    let (status, headers, body) = send(&router, "/").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
-    let html = String::from_utf8(body).unwrap();
+    let html = TestRequest::get(&router, "/")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("cache-control", "no-cache")
+        .text();
     assert!(html.contains("/openapi.json"));
     assert!(html.contains("Scalar.createApiReference('#app', "));
 }
@@ -204,13 +188,12 @@ async fn the_root_path_serves_the_page() {
 async fn the_root_path_serves_the_bundled_script() {
     let router = ruse_openapi::scalar::docs("/", "/openapi.json");
 
-    let (status, headers, body) = send(&router, "/scalar.js").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        headers.get("cache-control").unwrap(),
-        "public, max-age=31536000, immutable"
-    );
-    assert!(body.starts_with(b"(function(){try{"));
+    let response = TestRequest::get(&router, "/scalar.js")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .assert_header("cache-control", "public, max-age=31536000, immutable");
+    assert!(response.body.starts_with(b"(function(){try{"));
 }
 
 // Regression: the docs endpoints' operation ids used to be built with

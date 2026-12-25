@@ -3,6 +3,7 @@
 use ruse::{
     Accepts, Body, Bytes, Endpoint, File, Form, Input, Multipart, MultipartStream, OneOf, Payload,
     Request, Responses, Router, Sse, StatusCode, Text, WebSocket, codec, response,
+    test::TestRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -296,14 +297,13 @@ async fn a_binary_payload_accepts_any_content_type_and_documents_no_415() {
         "a buffered payload always has a limit: {document}"
     );
 
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/upload")
+    let response = TestRequest::post(&router, "/upload")
         .header("content-type", "application/json")
-        .body(Body::from("{}"))
-        .unwrap();
+        .body("{}")
+        .send()
+        .await;
     assert_eq!(
-        router.handle(request).await.status(),
+        response.status,
         StatusCode::OK,
         "a binary payload accepts every content type"
     );

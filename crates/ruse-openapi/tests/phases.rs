@@ -5,7 +5,9 @@
 //! `<name>_Deserialize` for requests. When only one direction is used, that
 //! component keeps the type's plain name.
 
-use ruse::{Endpoint, Input, Json, Request, Responses, Router, StatusCode, response};
+use ruse::{
+    Endpoint, Input, Json, Request, Responses, Router, StatusCode, response, test::TestRequest,
+};
 use ruse_openapi::{Info, generate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -67,12 +69,9 @@ async fn a_field_skipped_on_serialization_is_still_required_as_input() {
         "the request body rejects an empty object: {document}"
     );
 
-    let request = http::Request::builder()
-        .uri("/skip")
-        .body(ruse::Body::empty())
-        .unwrap();
+    let response = TestRequest::get(&router, "/skip").send().await;
     assert_eq!(
-        router.handle(request).await.status(),
+        response.status,
         StatusCode::BAD_REQUEST,
         "the router rejects the request the document says is valid"
     );

@@ -2,7 +2,7 @@
 
 use ruse::{
     DecodeError, DecodeLocation, Endpoint, Errors, HttpStatus, Input, Json, ReplyOf, Request,
-    RequestOf, Response, Responses, Router, StatusCode, response,
+    RequestOf, Response, Responses, Router, StatusCode, response, test::TestRequest,
 };
 use ruse_openapi::{Error, Info, OpenAPI, generate};
 use serde::{Deserialize, Serialize};
@@ -292,21 +292,15 @@ async fn a_bodyless_decode_error_replacement_is_served_bodyless() {
     assert!(response.is_object(), "{spec}");
     assert!(response["content"].is_null(), "{response}");
 
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/post")
+    let response = TestRequest::post(&router, "/post")
         .header("content-type", "application/json")
-        .body(ruse::Body::from("not json"))
-        .unwrap();
-    let response = router.handle(request).await;
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        .body("not json")
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT)
+        .assert_no_header("content-type");
     assert!(
-        response.headers().get("content-type").is_none(),
-        "a bodyless response carries a content type: {:?}",
-        response.headers()
-    );
-    assert!(
-        response.into_body().collect().await.unwrap().is_empty(),
+        response.body.is_empty(),
         "a bodyless response carries a body"
     );
 }
