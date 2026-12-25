@@ -6,8 +6,11 @@ use std::{
     fmt,
     future::Future,
     marker::PhantomData,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
+
+use futures_util::FutureExt;
 
 use http::{HeaderMap, Method, Response as HttpResponse, StatusCode, Uri};
 
@@ -521,6 +524,12 @@ impl<M: Middleware> Next<M> {
         &self.cx
     }
 
+    /// The request's chain, for registering a response hook after
+    /// [`run`](Self::run) has taken the request.
+    pub(crate) fn chain(&self) -> Arc<RequestChain> {
+        Arc::clone(&self.rest.chain)
+    }
+
     /// Runs the rest of the stack with the values this middleware provides.
     ///
     /// `provided` is the declaration's `Provides` tuple, so every value has
@@ -581,14 +590,21 @@ impl<L: Layer> ErasedLayer for LayerAdapter<L> {
                 _marker: PhantomData,
             };
             let request = LayerRequest::new(request, Arc::clone(&chain));
-            let response = match self.layer.call(request, next).await {
-                Ok(response) => response,
-                Err(errors) => encode_selected::<<L::Middleware as Middleware>::Errors>(
+            // A panic in this layer becomes a `500` here, so the layers
+            // outside it get a response and the hooks still run.
+            let result = match catch_unwind(AssertUnwindSafe(|| self.layer.call(request, next))) {
+                Ok(future) => AssertUnwindSafe(future).catch_unwind().await,
+                Err(payload) => Err(payload),
+            };
+            let response = match result {
+                Ok(Ok(response)) => response,
+                Ok(Err(errors)) => encode_selected::<<L::Middleware as Middleware>::Errors>(
                     &self.errors,
                     errors.into_parts(),
                     negotiation.as_deref(),
                     StatusCode::INTERNAL_SERVER_ERROR,
                 ),
+                Err(payload) => crate::panic::response(payload),
             };
             // Every inner layer and the handler have returned: this is the
             // stack's final response.
@@ -757,6 +773,11 @@ impl RequestChain {
             hooks: ResponseHooks::default(),
         })
     }
+
+    /// Registers a response hook, like [`LayerRequest::on_response`].
+    pub(crate) fn on_response(&self, hook: ResponseHook) {
+        self.hooks.push(hook);
+    }
 }
 
 /// The rest of the chain: layers from `index` on, then the handler.
@@ -779,7 +800,13 @@ impl Rest {
                     ..self
                 },
             )),
-            None => self.handler.call(request, self.decode_errors, cx),
+            // Decoding and a handler closure's synchronous part run here, in
+            // the poll of whichever layer called `Next::run`: catch them so
+            // that layer sees a `500` rather than the panic.
+            None => crate::panic::guard(
+                || self.handler.call(request, self.decode_errors, cx),
+                ResponseFuture::ready,
+            ),
         }
     }
 }

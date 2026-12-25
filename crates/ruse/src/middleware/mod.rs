@@ -248,8 +248,10 @@
 //!   ([`Authenticated`]).
 #[rustfmt::skip] // generated impls, kept on one line each
 pub mod list;
+mod panic;
 mod runtime;
 
+pub use panic::{CatchPanic, CatchPanicLayer};
 pub use runtime::{
     Context, Layer, LayerRequest, Layers, Next, ProvideValues, Supplied, TakeValues,
 };

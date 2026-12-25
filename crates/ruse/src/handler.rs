@@ -51,13 +51,14 @@ impl<'a> ResponseFuture<'a> {
         Self::Ready(Some(response))
     }
 
-    /// Boxes a pending future.
+    /// Boxes a pending future, turning a panic while polling it into an
+    /// empty `500` with a [`Panicked`](crate::Panicked) extension.
     #[inline(always)]
     pub(crate) fn new<F>(future: F) -> Self
     where
         F: Future<Output = HttpResponse<Body>> + Send + 'a,
     {
-        Self::Pending(Box::pin(future))
+        Self::Pending(Box::pin(crate::panic::catch(future)))
     }
 
     /// Wraps a future that is already boxed.

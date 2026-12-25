@@ -296,6 +296,19 @@
 //! layer, an unmet requirement, a client without credentials) is a compile
 //! error. See [`middleware`] and the [middleware example].
 //!
+//! ## Panics
+//!
+//! A panic in a handler, middleware, fallback or [`ServerLayer`] answers
+//! only that request, with an empty `500` carrying a [`Panicked`]
+//! extension; the router keeps serving and the message is never sent.
+//! Layers such as `ruse-tracing` read the extension. To make the panic part
+//! of the contract, declare [`CatchPanic<E>`](CatchPanic) middleware and
+//! supply a [`CatchPanicLayer`]: the panic becomes the declared error `E`
+//! (by default [`errors::InternalServerError`]), documented in `OpenAPI`
+//! and decoded by the client. A streamed body that panics after its status
+//! went out ends with a `Panicked` error instead. Catching needs
+//! `panic = "unwind"`, which `wasm32` targets such as Workers don't use.
+//!
 //! # Validation
 //!
 //! Some rules can't be expressed in types. [`Router::validate`] checks them,
@@ -410,6 +423,7 @@ pub mod middleware;
 #[cfg(feature = "multipart")]
 pub mod multipart;
 pub mod one_of;
+mod panic;
 mod payload;
 mod prefix;
 pub mod response;
@@ -456,12 +470,13 @@ pub use layer::{ServerFuture, ServerLayer, ServerRequest};
 pub use meta::{BodyKind, BodyMeta, Format, MediaType, PayloadMeta, ResponseMeta, Schema};
 pub use method::Method;
 pub use middleware::{
-    Admits, ApiDef, GroupDef, Handled, Layer, LayerRequest, Middleware, Next, Provided, ProvidesOf,
-    Stack, With,
+    Admits, ApiDef, CatchPanic, CatchPanicLayer, GroupDef, Handled, Layer, LayerRequest,
+    Middleware, Next, Provided, ProvidesOf, Stack, With,
 };
 #[cfg(feature = "multipart")]
 pub use multipart::{File, Multipart, MultipartStream};
 pub use one_of::OneOf;
+pub use panic::Panicked;
 pub use payload::{DEFAULT_MAX_SIZE, Limits, Payload};
 pub use response::{NoHeaders, Response, WithHeaders, WithStatus};
 pub use router::Router;

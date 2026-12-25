@@ -79,7 +79,9 @@ Use `App::new(router)?` (validates, returns `Result`) when nothing needs `Env`. 
 <https://docs.rs/worker> and
 <https://developers.cloudflare.com/workers/languages/rust/>.
 Timers inside handlers must be Workers-compatible (`worker::Delay`), not
-`tokio::time`.
+`tokio::time`. wasm32 builds use `panic = "abort"`, so the router's panic
+catch and `CatchPanic` do nothing there: a panic still fails the request
+(and the isolate) the way `workers-rs` handles it.
 
 ## OpenAPI (`ruse-openapi`)
 
@@ -127,7 +129,8 @@ let router = router.layer(ruse_tracing::Tracing::new());
 
 One span per request (including 404s), with the endpoint's operation id and
 route; see <https://docs.rs/ruse-tracing> for the exact fields and options
-(`.level(..)`, `.headers(..)`).
+(`.level(..)`, `.headers(..)`). A caught panic sets `panic.message` on the
+span and emits an `ERROR` event, `request panicked`.
 
 ## Static files (`ruse-static`, `ruse-static-build`)
 

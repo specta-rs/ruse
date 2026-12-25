@@ -21,7 +21,7 @@ hyper-util.workspace = true
 futures-channel = { workspace = true, features = ["sink"] }
 futures-core.workspace = true
 futures-sink.workspace = true
-futures-util = { workspace = true, features = ["alloc", "sink"] }
+futures-util = { workspace = true, features = ["alloc", "sink", "std"] }
 tokio-tungstenite = { workspace = true, optional = true }
 
 [dev-dependencies]

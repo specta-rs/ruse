@@ -204,6 +204,10 @@ Return `Reply<Out, Err>` = `Result<Responses<Out>, Errors<Err>>`:
 for an undocumented response, and `ResponseExt` (`.header(..)`,
 `.set_cookie(Cookie::new(..))`) on either union.
 
+A panicking handler answers an empty `500` (with a `ruse::Panicked`
+extension) and the server keeps going; declare `CatchPanic` middleware to
+send a typed error instead (`references/middleware.md`).
+
 State: move it into the closure (clone per request, `Arc` inside), or declare
 `Provide<AppState>` middleware on a group and supply it with
 `.state(value)`; per-endpoint: `G = With<(), (Provide<S>,)>` and
