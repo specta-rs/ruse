@@ -107,6 +107,10 @@
 //! client or the `OpenAPI` document.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![doc(
+    html_logo_url = "https://github.com/specta-rs/ruse/raw/main/assets/logo-light.svg",
+    html_favicon_url = "https://github.com/specta-rs/ruse/raw/main/assets/logo-light.svg"
+)]
 
 use std::fmt;
 
