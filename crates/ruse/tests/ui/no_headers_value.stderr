@@ -11,5 +11,7 @@ error[E0308]: mismatched types
 note: associated function defined here
   --> src/union/mod.rs
    |
+   | impl<L: ResponseSet> Responses<L> {
+...
    |     pub fn new<T, I>(value: T) -> Self
    |            ^^^

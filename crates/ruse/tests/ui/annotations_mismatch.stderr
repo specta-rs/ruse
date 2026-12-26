@@ -27,5 +27,7 @@ help: the return type of this call is `(Response<ruse::status::Code<200>, User>,
 note: method defined here
   --> src/endpoint.rs
    |
+   | impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
+...
    |     pub const fn responses(mut self, responses: Out) -> Self {
    |                  ^^^^^^^^^
