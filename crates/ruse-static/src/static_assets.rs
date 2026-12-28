@@ -707,15 +707,13 @@ impl StaticAssets {
 
         let method = request.method();
         if method != http::Method::GET && method != http::Method::HEAD {
-            let spa_available = if resolved.is_none() && !excluded {
-                match self.spa_index.map(|index| self.read(index)) {
+            let spa_available = resolved.is_none()
+                && !excluded
+                && match self.spa_index.map(|index| self.read(index)) {
                     Some(Ok(Some(_))) => true,
                     Some(Ok(None)) | None => false,
                     Some(Err(_)) => return empty(StatusCode::INTERNAL_SERVER_ERROR),
-                }
-            } else {
-                false
-            };
+                };
             if resolved.is_some() || spa_available {
                 let mut response = empty(StatusCode::METHOD_NOT_ALLOWED);
                 response

@@ -1130,7 +1130,7 @@ async fn cancelling_startup_leaves_the_active_process_serving() {
     wait_version(address, "old").await;
 
     {
-        let mut future = Box::pin(ruse_hyper::serve(
+        let mut future = std::pin::pin!(ruse_hyper::serve(
             ruse_restart::handoff(address).state_dir(dir.path()),
             version_router("cancelled"),
         ));

@@ -26,6 +26,7 @@ use crate::{
     middleware::{
         Context, Level, Provided, RequestChain, Rest, Slot, Supplied, TakeValues, list::Nil, supply,
     },
+    peer::PeerAddr,
     prefix,
     response::{EncodeCx, EncodeError, Encoding, ResponseInput},
     spawner::Spawner,
@@ -200,6 +201,12 @@ impl<In: InputType, P> Request<In, P> {
         &self.raw.0
     }
 
+    /// The address of the client's TCP connection, if an adapter accepted the
+    /// request over TCP. See [`PeerAddr`] for what it is and isn't.
+    pub fn peer_addr(&self) -> Option<PeerAddr> {
+        self.raw().extensions.get::<PeerAddr>().copied()
+    }
+
     /// The representation the request's `Accept` header selects from `C`.
     ///
     /// `C` is the endpoint's [`Representations`](crate::Representations)
@@ -338,6 +345,8 @@ pub fn take_adapter_extensions() -> Option<http::Extensions> {
 
 #[inline]
 fn recycle_adapter_extensions(extensions: &mut http::Extensions) {
+    // The peer belongs to one connection, so the pool must not keep it.
+    extensions.remove::<PeerAddr>();
     if extensions.len() != 3 || extensions.get::<AdapterMarker>().is_none() {
         return;
     }

@@ -113,6 +113,11 @@
 //!   handler and encode work runs in its own task and finishes even when the
 //!   client disconnects. Other endpoints are cancelled at their next `await`
 //!   when Hyper drops the response future on disconnect.
+//! - **Peer address.** A request accepted over TCP carries the connection's
+//!   [`PeerAddr`](ruse::PeerAddr), read with
+//!   [`Request::peer_addr`](ruse::Request::peer_addr) in a handler or
+//!   `peer_addr` on a layer's request. It is the address of the socket's
+//!   peer, not a client address from a header such as `X-Forwarded-For`.
 //! - **`WebSocket`s.** Enabled by the default `websocket` feature. When a
 //!   [`WebSocket`](ruse::WebSocket) endpoint accepts a handshake, the adapter
 //!   adds the `Sec-WebSocket-Accept` header to the router's `101` response and,

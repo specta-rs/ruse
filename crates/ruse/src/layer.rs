@@ -9,7 +9,7 @@ use std::{
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Response as HttpResponse, Uri, Version};
 
-use crate::{body::Body, handler::ErasedEndpoint};
+use crate::{body::Body, handler::ErasedEndpoint, peer::PeerAddr};
 
 /// A boxed response future a [`ServerLayer`] wraps.
 ///
@@ -24,11 +24,12 @@ pub type ServerFuture = Pin<Box<dyn Future<Output = HttpResponse<Body>> + Send +
 /// runs outside the typed request and never consumes the body. Method, URI,
 /// version and headers are copies taken before the request moves into the
 /// handler, because the wrapped future has to be `'static`. Extensions
-/// aren't copied.
+/// aren't copied, apart from the peer address.
 pub struct ServerRequest {
     method: Method,
     uri: Uri,
     version: Version,
+    peer_addr: Option<PeerAddr>,
     source: HeaderSource,
     headers: OnceLock<HeaderMap>,
 }
@@ -136,6 +137,7 @@ impl Clone for ServerRequest {
             method: self.method.clone(),
             uri: self.uri.clone(),
             version: self.version,
+            peer_addr: self.peer_addr,
             source: self.source.clone(),
             headers: OnceLock::new(),
         }
@@ -149,6 +151,7 @@ impl fmt::Debug for ServerRequest {
             .field("method", &self.method)
             .field("uri", &self.uri)
             .field("version", &self.version)
+            .field("peer_addr", &self.peer_addr)
             .field("headers", self.headers())
             .finish()
     }
@@ -161,6 +164,7 @@ impl ServerRequest {
             method: parts.method.clone(),
             uri: parts.uri.clone(),
             version: parts.version,
+            peer_addr: parts.extensions.get::<PeerAddr>().copied(),
             source: HeaderSource::new(&parts.headers),
             headers: OnceLock::new(),
         }
@@ -179,6 +183,12 @@ impl ServerRequest {
     /// The request's HTTP version.
     pub const fn version(&self) -> Version {
         self.version
+    }
+
+    /// The address of the client's TCP connection, if an adapter accepted the
+    /// request over TCP. See [`PeerAddr`] for what it is and isn't.
+    pub fn peer_addr(&self) -> Option<PeerAddr> {
+        self.peer_addr
     }
 
     /// The request's headers.

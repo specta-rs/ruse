@@ -33,6 +33,10 @@ pub type CallFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[cfg(target_arch = "wasm32")]
 pub type CallFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
+/// What [`Endpoint::call`] resolves to.
+type CallOutput<'a, Out, G, Err> =
+    CallFuture<'a, Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>>;
+
 impl<In, Out, Err, G> Endpoint<In, Out, Err, G>
 where
     In: crate::client::ClientInput,
@@ -145,7 +149,7 @@ where
         &'a self,
         client: &'a Client<T, A>,
         args: Args<In, Ac>,
-    ) -> CallFuture<'a, Result<Responses<Out>, ClientError<Errors<ErrorsWith<G, Err>>>>>
+    ) -> CallOutput<'a, Out, G, Err>
     where
         A: Covers<ClientRequiredOf<G>, Idx>,
         Ac: AcceptHeader<Out, AcIdx> + 'a,

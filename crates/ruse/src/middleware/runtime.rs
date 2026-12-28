@@ -23,6 +23,7 @@ use crate::{
         encode_selected,
     },
     meta::ResponseMeta,
+    peer::PeerAddr,
     union::{Errors, ResponseSet},
 };
 
@@ -282,6 +283,12 @@ impl LayerRequest {
     /// extension or rewrite the URI for the rest of the stack.
     pub fn parts_mut(&mut self) -> &mut http::request::Parts {
         &mut self.request.parts
+    }
+
+    /// The address of the client's TCP connection, if an adapter accepted the
+    /// request over TCP. See [`PeerAddr`] for what it is and isn't.
+    pub fn peer_addr(&self) -> Option<PeerAddr> {
+        self.parts().extensions.get::<PeerAddr>().copied()
     }
 
     /// The matched path parameter `name`, percent-decoded, or `None` if the

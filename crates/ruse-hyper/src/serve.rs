@@ -6,6 +6,7 @@ use std::{
     fmt,
     future::{Future, poll_fn},
     io,
+    net::SocketAddr,
     panic::AssertUnwindSafe,
     pin::Pin,
     sync::{
@@ -26,7 +27,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use ruse::{
-    Router, Spawner, Timer, ValidationError,
+    PeerAddr, Router, Spawner, Timer, ValidationError,
     bytes::{Bytes, BytesMut},
 };
 use tokio::{
@@ -529,8 +530,8 @@ async fn serve_listener(listener: TcpListener, router: Router) -> Result<(), Ser
     // the senders, which tells existing connection tasks to keep going.
     let _drain_tx = (drain_tx, hard_drain_tx);
     loop {
-        let stream = match listener.accept().await {
-            Ok((stream, _)) => stream,
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
             Err(error) if is_connection_error(&error) => continue,
             // Usually `EMFILE`/`ENFILE`: retrying at once would spin, so wait
             // for open connections to finish and free their descriptors.
@@ -542,7 +543,7 @@ async fn serve_listener(listener: TcpListener, router: Router) -> Result<(), Ser
         // Disable Nagle so a response is not held back waiting for an ACK
         // when it is written in more than one segment.
         let _ = stream.set_nodelay(true);
-        shards.assign(stream, &router);
+        shards.assign(stream, peer, &router);
     }
 }
 
@@ -571,8 +572,8 @@ where
             () = &mut shutdown => break,
             accepted = listener.accept() => accepted,
         };
-        let stream = match accepted {
-            Ok((stream, _)) => stream,
+        let (stream, peer) = match accepted {
+            Ok(accepted) => accepted,
             Err(error) if is_connection_error(&error) => continue,
             // Usually `EMFILE`/`ENFILE`: retrying at once would spin, so wait
             // for open connections to finish and free their descriptors while
@@ -586,7 +587,7 @@ where
             }
         };
         let _ = stream.set_nodelay(true);
-        shards.assign(stream, &router);
+        shards.assign(stream, peer, &router);
     }
     drop(listener);
     if matches!(options.upgrades, UpgradeDrain::Immediate) {
@@ -657,6 +658,7 @@ const CONNECTIONS_PER_SHARD: usize = 32;
 /// A connection accepted by the server, waiting in a shard's queue.
 type AssignedConnection = (
     TcpStream,
+    SocketAddr,
     ConnectionGuard,
     watch::Receiver<bool>,
     watch::Receiver<bool>,
@@ -699,7 +701,7 @@ impl ShardPool {
         }
     }
 
-    fn assign(&mut self, stream: TcpStream, router: &Arc<Router>) {
+    fn assign(&mut self, stream: TcpStream, peer: SocketAddr, router: &Arc<Router>) {
         self.joins.retain(|join| !join.is_finished());
         let active = self.active.fetch_add(1, Ordering::Relaxed) + 1;
         // Use two shards as soon as there are two connections so a lightly
@@ -740,6 +742,7 @@ impl ShardPool {
         let guard = ConnectionGuard::new(Arc::clone(&self.active), Arc::clone(&shard.active));
         let _ = shard.connections.send((
             stream,
+            peer,
             guard,
             self.drain.clone(),
             self.hard_drain.clone(),
@@ -765,7 +768,7 @@ async fn serve_shard(mut incoming: UnboundedReceiver<AssignedConnection>, router
             if incoming_open {
                 loop {
                     match incoming.poll_recv(cx) {
-                        Poll::Ready(Some((stream, guard, drain, hard_drain, tasks))) => {
+                        Poll::Ready(Some((stream, peer, guard, drain, hard_drain, tasks))) => {
                             let router = Arc::clone(&router);
                             connections.push(async move {
                                 let _guard = guard;
@@ -773,8 +776,9 @@ async fn serve_shard(mut incoming: UnboundedReceiver<AssignedConnection>, router
                                 // a `500`. Anything else that panics, such as
                                 // the adapter itself, drops only this
                                 // connection, not the shard's others.
-                                let connection =
-                                    serve_connection(stream, router, drain, hard_drain, tasks);
+                                let connection = serve_connection(
+                                    stream, peer, router, drain, hard_drain, tasks,
+                                );
                                 let _ = AssertUnwindSafe(connection).catch_unwind().await;
                             });
                             progress = true;
@@ -899,6 +903,7 @@ impl Tasks {
 
 async fn serve_connection(
     stream: TcpStream,
+    peer: SocketAddr,
     router: Arc<Router>,
     mut drain: watch::Receiver<bool>,
     mut hard_drain: watch::Receiver<bool>,
@@ -917,7 +922,7 @@ async fn serve_connection(
         let in_flight = Arc::clone(&service_in_flight);
         let service_drain = service_drain.clone();
         async move {
-            let mut response = match handle(&router, request, websocket, tasks).await {
+            let mut response = match handle(&router, request, peer, websocket, tasks).await {
                 Ok(response) => response,
                 Err(never) => match never {},
             };
@@ -1111,10 +1116,12 @@ fn detach_bytes(total: usize, fill: impl FnOnce(&mut BytesMut)) -> Bytes {
 /// [`Sse::keep_alive`](ruse::Sse::keep_alive), and Tokio's task spawner for
 /// [`Endpoint::uninterruptible`](ruse::Endpoint::uninterruptible): the work
 /// runs in its own task, so Hyper dropping the response future on disconnect
-/// does not cancel it.
+/// does not cancel it. The connection's peer address goes in as a
+/// [`PeerAddr`](ruse::PeerAddr).
 async fn handle(
     router: &Router,
     mut request: Request<Incoming>,
+    peer: SocketAddr,
     #[cfg_attr(not(feature = "websocket"), allow(unused_variables))] websocket: bool,
     tasks: Option<Arc<Tasks>>,
 ) -> Result<Response<ruse::Body>, std::convert::Infallible> {
@@ -1139,6 +1146,7 @@ async fn handle(
                 .clone(),
         );
     }
+    request.extensions_mut().insert(PeerAddr(peer));
     #[cfg(feature = "websocket")]
     let pending = if websocket {
         ws::prepare(&mut request)
