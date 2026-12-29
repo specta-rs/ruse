@@ -7,6 +7,11 @@ pub(crate) const DEFAULT_HANDOFF_DELAY: Duration = Duration::from_secs(2);
 pub(crate) const MAX_HANDOFF_DELAY: Duration = Duration::from_hours(24);
 
 pub(crate) fn default_state_dir() -> PathBuf {
+    let candidate = default_state_dir_candidate();
+    crate::platform::shorten_default_state_dir(candidate)
+}
+
+fn default_state_dir_candidate() -> PathBuf {
     #[cfg(unix)]
     {
         if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")

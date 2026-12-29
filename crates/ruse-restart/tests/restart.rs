@@ -1023,6 +1023,32 @@ async fn malformed_or_insecure_discovery_file_returns_state_error() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn too_long_explicit_state_dir_fails_before_creating_it() {
+    let root = TestDir::new();
+    let state_dir = root.path().join("a".repeat(200));
+    assert!(!state_dir.exists());
+    let error = server(
+        free_address(),
+        version_router("too-long"),
+        Config::new().state_dir(&state_dir),
+    )
+    .await
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("too long"), "{message}");
+    assert!(message.contains(".state_dir(...)"), "{message}");
+    assert!(
+        message.contains(&state_dir.display().to_string()),
+        "{message}"
+    );
+    assert!(
+        !state_dir.exists(),
+        "the rejected state directory must not be created"
+    );
+}
+
 #[tokio::test]
 async fn replacement_waits_for_the_old_processes_handoff_delay() {
     let dir = TestDir::new();

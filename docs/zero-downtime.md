@@ -79,10 +79,16 @@ Restart-specific options:
   the Unix control socket. Defaults to `ruse-restart` in `XDG_RUNTIME_DIR`,
   `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix, under
   `LOCALAPPDATA` on Windows, or a per-user fallback in the system temporary
-  directory. On Unix it is created/verified as owner-only (0700), and discovery
-  files are owner-only (0600). On Windows the state directory receives a
-  protected owner-only DACL and discovery files are validated before use. Keep
-  the path short on Unix because Unix socket paths have a small length limit.
+  directory. On Unix, when that default path is too long for the control
+  socket, the default becomes a short deterministic directory
+  (`ruse-<uid>-<hash>`) under the system temporary directory; an explicit
+  `state_dir` that is too long fails at startup with an error naming the path
+  and the limit. Unix socket paths are limited to 107 bytes on Linux and 103
+  bytes on other Unix targets, including the `s-<16 hex>.sock` control socket
+  filename. On Unix the directory is created/verified as owner-only (0700),
+  and discovery files are owner-only (0600). On Windows the state directory
+  receives a protected owner-only DACL and discovery files are validated
+  before use.
 - `handoff_delay`: how long a new process must stay connected after reporting
   ready before the old one commits and starts draining (default 2 seconds).
   During this window both processes serve from the shared listener; if the new

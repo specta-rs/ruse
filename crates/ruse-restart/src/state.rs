@@ -54,7 +54,10 @@ pub(crate) fn prepare_state_dir(state_dir: &Path) -> io::Result<()> {
         if metadata.uid() != uid {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "the state directory is owned by another user",
+                format!(
+                    "the state directory `{}` is owned by another user; set `.state_dir(...)` to a directory owned by the current user, such as `/run/my-app`",
+                    state_dir.display(),
+                ),
             ));
         }
         if metadata.permissions().mode() & 0o077 != 0 {
