@@ -88,9 +88,13 @@
 //!   Unix control socket. Defaults to `ruse-restart` in `XDG_RUNTIME_DIR`,
 //!   `XDG_STATE_HOME`, or `$HOME/.local/state` on Unix, under
 //!   `LOCALAPPDATA` on Windows, or a per-user fallback in the system temporary
-//!   directory. Both builds must use the same directory. On Unix it is
-//!   restricted to the current user (0700 / 0600); on Windows it receives a
-//!   protected owner-only DACL.
+//!   directory. Both builds must use the same directory. On Unix, if that
+//!   default path is too long for the control socket path, a short
+//!   deterministic directory under the system temporary directory is used
+//!   instead; an explicit path that is too long fails at startup, because Unix
+//!   socket paths have a small length limit (107 bytes on Linux, 103 on other
+//!   Unix targets). On Unix the directory is restricted to the current user
+//!   (0700 / 0600); on Windows it receives a protected owner-only DACL.
 //! - [`Handoff::handoff_delay`]: how long a replacement stays healthy before
 //!   the old process starts draining (default 2 seconds). The active old
 //!   process reports its own delay in the handshake, so builds may differ.

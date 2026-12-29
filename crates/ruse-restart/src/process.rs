@@ -97,6 +97,13 @@ impl Handoff {
     ///
     /// Old and new builds must use the same directory. The directory is
     /// restricted to the current user.
+    ///
+    /// On Unix the control socket lives inside this directory, so the path must
+    /// fit the platform's `sun_path` limit (107 bytes on Linux, 103 bytes on
+    /// other Unix targets). A longer explicit path fails at startup with an
+    /// error naming the path and the limit. The default directory falls back to
+    /// a short deterministic directory in the system temporary directory when
+    /// it is too long.
     #[must_use = "configured handoff sources must be passed to ruse_hyper::serve"]
     pub fn state_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.state_dir = Some(path.into());
@@ -126,6 +133,7 @@ impl Handoff {
             )));
         }
         let state_dir = self.state_dir.unwrap_or_else(config::default_state_dir);
+        platform::validate_state_dir(&state_dir)?;
         acquire_server(&candidates, &state_dir, self.delay, cancelled)
     }
 }

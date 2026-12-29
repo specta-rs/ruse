@@ -75,6 +75,7 @@ mod imp {
             SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
         },
     };
+    use sha2::{Digest as _, Sha256};
     use socket2::{Domain, Protocol, Socket, Type};
 
     use super::{CONNECT_TIMEOUT, Probe};
@@ -82,8 +83,64 @@ mod imp {
         protocol::{
             Hello, OldMessage, PROTOCOL_VERSION, encode_message, read_message, write_message,
         },
-        state::ControlEndpoint,
+        state::{ControlEndpoint, hex_encode},
     };
+
+    const CONTROL_SOCKET_PLACEHOLDER: &str = "s-0000000000000000.sock";
+
+    fn control_socket_max_path() -> usize {
+        if cfg!(target_os = "linux") { 107 } else { 103 }
+    }
+
+    fn control_socket_fits(state_dir: &Path) -> bool {
+        state_dir
+            .join(CONTROL_SOCKET_PLACEHOLDER)
+            .as_os_str()
+            .as_bytes()
+            .len()
+            <= control_socket_max_path()
+    }
+
+    fn state_dir_too_long(state_dir: &Path) -> io::Error {
+        let socket = state_dir.join(CONTROL_SOCKET_PLACEHOLDER);
+        let length = socket.as_os_str().as_bytes().len();
+        let limit = control_socket_max_path();
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "the state directory `{}` is too long for a Unix control socket path: `{}` is {length} bytes, over the {limit}-byte limit; set `.state_dir(...)` to a shorter path such as `/run/my-app`",
+                state_dir.display(),
+                socket.display(),
+            ),
+        )
+    }
+
+    pub(crate) fn validate_state_dir(state_dir: &Path) -> io::Result<()> {
+        if control_socket_fits(state_dir) {
+            Ok(())
+        } else {
+            Err(state_dir_too_long(state_dir))
+        }
+    }
+
+    pub(crate) fn shorten_default_state_dir(candidate: PathBuf) -> PathBuf {
+        short_state_dir_fallback(candidate, &std::env::temp_dir())
+    }
+
+    fn short_state_dir_fallback(candidate: PathBuf, temp_dir: &Path) -> PathBuf {
+        if control_socket_fits(&candidate) {
+            return candidate;
+        }
+        let digest = Sha256::digest(candidate.as_os_str().as_bytes());
+        let suffix = hex_encode(&digest[..8]);
+        let uid = rustix::process::geteuid().as_raw();
+        let fallback = temp_dir.join(format!("ruse-{uid}-{suffix}"));
+        if control_socket_fits(&fallback) {
+            fallback
+        } else {
+            candidate
+        }
+    }
 
     pub(crate) type ControlStream = UnixStream;
 
@@ -94,15 +151,9 @@ mod imp {
 
     impl ControlListener {
         pub(crate) fn bind(state_dir: &Path, token: &str) -> io::Result<(Self, ControlEndpoint)> {
+            validate_state_dir(state_dir)?;
             let suffix = &token[..token.len().min(16)];
             let path = state_dir.join(format!("s-{suffix}.sock"));
-            let max_path = if cfg!(target_os = "linux") { 107 } else { 103 };
-            if path.as_os_str().as_bytes().len() > max_path {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "the state directory is too long for a control socket path",
-                ));
-            }
             let listener = UnixListener::bind(&path)?;
             if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
                 .and_then(|()| listener.set_nonblocking(true))
@@ -496,6 +547,79 @@ mod imp {
     pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
         fs::rename(from, to)
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn state_dir_of_length(len: usize) -> PathBuf {
+            PathBuf::from("a".repeat(len))
+        }
+
+        #[test]
+        fn socket_length_check_is_exact() {
+            let max_dir = control_socket_max_path() - 1 - CONTROL_SOCKET_PLACEHOLDER.len();
+            assert!(control_socket_fits(&state_dir_of_length(max_dir)));
+            assert!(validate_state_dir(&state_dir_of_length(max_dir)).is_ok());
+            let too_long = state_dir_of_length(max_dir + 1);
+            assert!(!control_socket_fits(&too_long));
+            let error = validate_state_dir(&too_long).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            let message = error.to_string();
+            assert!(message.contains("too long"), "{message}");
+            assert!(message.contains(".state_dir(...)"), "{message}");
+            assert!(
+                message.contains(&control_socket_max_path().to_string()),
+                "{message}"
+            );
+        }
+
+        #[test]
+        fn short_default_is_preserved() {
+            assert!(control_socket_fits(Path::new(
+                "/run/user/1000/ruse-restart"
+            )));
+            assert_eq!(
+                short_state_dir_fallback(
+                    PathBuf::from("/run/user/1000/ruse-restart"),
+                    Path::new("/tmp")
+                ),
+                PathBuf::from("/run/user/1000/ruse-restart")
+            );
+        }
+
+        #[test]
+        fn long_default_falls_back_to_deterministic_short_temp_dir() {
+            let candidate = PathBuf::from("/very/long").join("a".repeat(200));
+            let temp_dir = Path::new("/tmp");
+            let fallback = short_state_dir_fallback(candidate.clone(), temp_dir);
+            assert!(fallback.starts_with(temp_dir));
+            assert!(control_socket_fits(&fallback));
+            assert_eq!(fallback, short_state_dir_fallback(candidate, temp_dir));
+            assert!(
+                fallback
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name
+                        .starts_with(&format!("ruse-{}-", rustix::process::geteuid().as_raw())))
+            );
+            let other = short_state_dir_fallback(
+                PathBuf::from("/very/long").join("b".repeat(200)),
+                temp_dir,
+            );
+            assert_ne!(fallback, other);
+        }
+
+        #[test]
+        fn long_default_stays_put_when_temp_dir_is_also_too_long() {
+            let candidate = PathBuf::from("/very/long").join("a".repeat(200));
+            let fallback = short_state_dir_fallback(
+                candidate.clone(),
+                &PathBuf::from("/very/long").join("t".repeat(200)),
+            );
+            assert_eq!(fallback, candidate);
+        }
+    }
 }
 #[cfg(windows)]
 mod imp {
@@ -510,7 +634,7 @@ mod imp {
             ffi::OsStrExt as _,
             io::{AsRawSocket as _, FromRawSocket as _, OwnedSocket, RawSocket},
         },
-        path::Path,
+        path::{Path, PathBuf},
         ptr,
         time::{Duration, Instant},
     };
@@ -926,6 +1050,14 @@ mod imp {
 
     pub(crate) fn state_dir_user_suffix() -> String {
         current_user_sid().map_or_else(|_| "unknown".to_owned(), |sid| hex_encode(&sid))
+    }
+
+    pub(crate) fn validate_state_dir(_state_dir: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub(crate) fn shorten_default_state_dir(candidate: PathBuf) -> PathBuf {
+        candidate
     }
 
     pub(crate) fn authenticated_peer_pid(stream: &ControlStream) -> Option<u32> {
