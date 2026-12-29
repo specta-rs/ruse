@@ -10,6 +10,35 @@ name: release
 #   repository   ruse
 #   workflow     release.yml
 #   environment  release
+#
+# Preparing a release:
+#   Always prepare releases from a clean worktree off `origin/main`; never from
+#   a shared checkout where unrelated uncommitted edits can leak into the
+#   release commit or tag:
+#     git fetch origin
+#     git worktree add ../ruse-release origin/main
+#     cd ../ruse-release
+#     # bump the workspace version, update Cargo.lock, test, commit, tag
+#     # vX.Y.Z, and push the tag from that clean worktree.
+#
+# New crates / first publish:
+#   Trusted publishing cannot create a new crate, and crates.io only mints a
+#   token when the trusted publisher above is configured. To release a crate
+#   that has never been published:
+#     1. Manually run `cargo publish --package <crate> --locked` once to create
+#        it on crates.io.
+#     2. Immediately add its trusted publisher on crates.io using the four
+#        values above (owner specta-rs, repository ruse, workflow release.yml,
+#        environment release).
+#     3. Re-run this workflow. If a crate still has no trusted publisher, cargo
+#        publish fails with 403; add the publisher and re-run.
+#   The publish job checks all selected crates first and fails before publishing
+#   anything if any selected crate has never been published.
+#
+# Resuming a partial release:
+#   Crate versions already on crates.io are skipped, and creating an existing
+#   GitHub release is a no-op, so a failed run can simply be re-run (or
+#   dispatched with the `packages` input to publish selected crates).
 on:
   push:
     tags: ["v*"]
@@ -35,7 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -87,34 +116,160 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install
 
       - name: Authenticate with crates.io
         id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
 
-      # `--workspace` publishes every crate in dependency order. `--locked`
-      # requires `Cargo.lock` to be committed and up to date, so a release can
-      # never drift from the versions CI tested. Trusted publishing cannot create
-      # a new crate, so the first publish of a new crate must be done manually.
-      # The `packages` dispatch input can resume a partial release by publishing
-      # individual crates.
-      - name: cargo publish
+      # `--locked` requires `Cargo.lock` to be committed and up to date, so a
+      # release can never drift from the versions CI tested. `cargo publish`
+      # itself is not idempotent (it fails if a selected version already exists
+      # on crates.io), so this step queries crates.io first, fails fast if a
+      # selected crate has never been published, skips versions that already
+      # exist, and delegates dependency ordering for the rest to
+      # `cargo publish --workspace --exclude ...`. The `packages` dispatch
+      # input still publishes only the named crates, in the order given.
+      - name: Publish unpublished crates
         run: |
-          set -euo pipefail
-          if [ -z "${PACKAGES:-}" ]; then
-            cargo publish --workspace --locked
-          else
-            for package in $PACKAGES; do
-              cargo publish --package "$package" --locked
-            done
-          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          API = "https://crates.io/api/v1"
+          USER_AGENT = "specta-rs-ruse-release-workflow (https://github.com/specta-rs/ruse)"
+
+
+          def crates_io_status(url):
+              request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+              for attempt in range(3):
+                  try:
+                      with urllib.request.urlopen(request, timeout=20) as response:
+                          return response.status
+                  except urllib.error.HTTPError as exc:
+                      if exc.code not in (429, 500, 502, 503, 504):
+                          return exc.code
+                      error = f"HTTP {exc.code}"
+                  except (urllib.error.URLError, TimeoutError) as exc:
+                      error = str(exc)
+                  if attempt < 2:
+                      time.sleep(1 << attempt)
+              sys.exit(f"::error::failed to query {url}: {error}")
+
+
+          metadata = json.loads(
+              subprocess.check_output(
+                  ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+                  text=True,
+              )
+          )
+          members = set(metadata["workspace_members"])
+          workspace_packages = {
+              package["name"]: package
+              for package in metadata["packages"]
+              if package["id"] in members
+          }
+          requested = os.environ.get("PACKAGES", "").split()
+          if requested:
+              selected = []
+              for name in requested:
+                  package = workspace_packages.get(name)
+                  if package is None:
+                      sys.exit(f"::error::{name} is not a workspace crate")
+                  if package["publish"] == []:
+                      sys.exit(f"::error::{name} has publish = false")
+                  selected.append((name, package["version"]))
+          else:
+              selected = sorted(
+                  (name, package["version"])
+                  for name, package in workspace_packages.items()
+                  if package["publish"] != []
+              )
+
+          already_published = set()
+          to_publish = []
+          never_published = []
+          for index, (name, version) in enumerate(selected):
+              if index:
+                  time.sleep(0.2)
+              quoted_name = urllib.parse.quote(name, safe="")
+              quoted_version = urllib.parse.quote(version, safe="")
+              version_status = crates_io_status(
+                  f"{API}/crates/{quoted_name}/{quoted_version}"
+              )
+              if version_status == 200:
+                  print(f"Skipping {name}@{version}: already published")
+                  already_published.add(name)
+                  continue
+              if version_status != 404:
+                  sys.exit(
+                      f"::error::crates.io returned HTTP {version_status} for {name}@{version}"
+                  )
+              time.sleep(0.2)
+              crate_status = crates_io_status(f"{API}/crates/{quoted_name}")
+              if crate_status == 404:
+                  never_published.append(f"{name}@{version}")
+                  continue
+              if crate_status != 200:
+                  sys.exit(
+                      f"::error::crates.io returned HTTP {crate_status} for crate {name}"
+                  )
+              to_publish.append((name, version))
+
+          if never_published:
+              print(
+                  "::error::Cannot publish crates that have never existed on crates.io: "
+                  + ", ".join(never_published)
+              )
+              print(
+                  "First publish each manually with `cargo publish --package <crate> --locked`,"
+              )
+              print(
+                  "then immediately add its crates.io trusted publisher (owner specta-rs,"
+              )
+              print(
+                  "repository ruse, workflow release.yml, environment release), and re-run."
+              )
+              sys.exit(1)
+
+          if not to_publish:
+              print("All selected crate versions already exist on crates.io; nothing to publish.")
+              sys.exit(0)
+
+          print("Publishing:")
+          for name, version in to_publish:
+              print(f"  {name}@{version}")
+
+          if requested:
+              for name, _version in to_publish:
+                  subprocess.run(
+                      ["cargo", "publish", "--package", name, "--locked"],
+                      check=True,
+                  )
+          else:
+              command = ["cargo", "publish", "--workspace", "--locked"]
+              for name in sorted(already_published):
+                  command.extend(["--exclude", name])
+              subprocess.run(command, check=True)
+          PY
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           PACKAGES: ${{ inputs.packages }}
 
       - name: Create the GitHub release
         if: github.ref_type == 'tag'
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "GitHub release $GITHUB_REF_NAME already exists; skipping"
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
